@@ -4,8 +4,10 @@ namespace App\Services\Reports;
 
 use App\Services\Pos\TillReportMetrics;
 use App\Services\Sales\CentrixSalesScope;
+use App\Support\EffectiveSaleDate;
 use App\Support\SqlLikeSearch;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -75,31 +77,34 @@ class PaymentsBreakdownService
             $sessionStatus,
         );
 
-        // One row per (sale, method) from Payment Module — mixed orders expand to each tender.
-        $paymentTenderSub = DB::table('sale_payments as sp')
+        // Filter sales before aggregating tenders. Aggregating every payment first made
+        // MySQL materialize the entire payment history for even a one-day report.
+        $filteredSales = (clone $salesBase)->select('s.id as sale_id');
+        $paymentTenderSub = DB::query()
+            ->fromSub($filteredSales, 'filtered_sales')
+            ->join('sale_payments as sp', 'sp.sale_id', '=', 'filtered_sales.sale_id')
             ->join('payment_methods as pm', 'pm.id', '=', 'sp.payment_method_id')
             ->where('sp.amount', '>', TillReportMetrics::MIN_COLLECTED)
-            ->select('sp.sale_id')
+            ->select('filtered_sales.sale_id')
             ->selectRaw($this->normalizedMethodCodeSql('pm.method_code').' as method_code')
             ->selectRaw('COALESCE(SUM(sp.amount), 0) as method_amount')
-            ->groupBy('sp.sale_id', DB::raw($this->normalizedMethodCodeSql('pm.method_code')));
+            ->groupBy('filtered_sales.sale_id', DB::raw($this->normalizedMethodCodeSql('pm.method_code')));
 
-        $saleIdsWithPayments = (clone $salesBase)
-            ->joinSub($paymentTenderSub, 'pt0', 'pt0.sale_id', '=', 's.id')
-            ->distinct()
-            ->pluck('s.id');
-
-        $expandedFromPayments = (clone $salesBase)
-            ->joinSub($paymentTenderSub, 'pt', 'pt.sale_id', '=', 's.id')
+        $expandedFromPayments = (clone $paymentTenderSub)
             ->select([
-                's.id as sale_id',
-                'pt.method_code',
-                'pt.method_amount',
+                'filtered_sales.sale_id',
+                DB::raw($this->normalizedMethodCodeSql('pm.method_code').' as method_code'),
+                DB::raw('COALESCE(SUM(sp.amount), 0) as method_amount'),
             ]);
 
         // Legacy paid sales with tender columns but no sale_payments rows.
         $legacySales = (clone $salesBase)
-            ->when($saleIdsWithPayments->isNotEmpty(), fn ($q) => $q->whereNotIn('s.id', $saleIdsWithPayments->all()))
+            ->whereNotExists(function ($query) {
+                $query->selectRaw('1')
+                    ->from('sale_payments as existing_payment')
+                    ->whereColumn('existing_payment.sale_id', 's.id')
+                    ->where('existing_payment.amount', '>', TillReportMetrics::MIN_COLLECTED);
+            })
             ->select([
                 's.id',
                 's.cash',
@@ -558,12 +563,7 @@ class PaymentsBreakdownService
             });
         }
 
-        if ($fromDate) {
-            $q->whereRaw('DATE(COALESCE(s.completed_at, s.created_at)) >= ?', [$fromDate]);
-        }
-        if ($toDate) {
-            $q->whereRaw('DATE(COALESCE(s.completed_at, s.created_at)) <= ?', [$toDate]);
-        }
+        EffectiveSaleDate::applyCompletedOrCreatedDateFilter($q, $fromDate, $toDate, 's');
         if ($cashierId) {
             $q->where('s.cashier_id', $cashierId);
         }
@@ -803,7 +803,7 @@ class PaymentsBreakdownService
     }
 
     /**
-     * @return \Illuminate\Support\Collection<int, object{sale_id: int, method_code: string, adjustment_type: string, method_amount: float}>
+     * @return Collection<int, object{sale_id: int, method_code: string, adjustment_type: string, method_amount: float}>
      */
     protected function adjustmentAggregatesForFilteredSales($salesBaseQuery)
     {
@@ -1013,7 +1013,7 @@ class PaymentsBreakdownService
     }
 
     /**
-     * @param  \Illuminate\Support\Collection<int, object>  $methodRows
+     * @param  Collection<int, object>  $methodRows
      * @param  array<string, array{method_code: string, method_name: string, requires_reference: bool}>  $catalog
      * @return list<array<string, mixed>>
      */
@@ -1067,6 +1067,7 @@ class PaymentsBreakdownService
             return 'Debtors';
         }
         $base = $catalogName !== '' ? $catalogName : $this->methodLabel($code, '');
+
         // Drop legacy "… alone" suffix for cleaner tabs.
         return (string) preg_replace('/\s+alone$/i', '', $base);
     }

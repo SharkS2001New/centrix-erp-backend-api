@@ -154,6 +154,26 @@ class CentrixSalesScope
 SQL;
     }
 
+    /**
+     * Per-sale line totals for a LATERAL join.
+     *
+     * Unlike saleLineTotalsSubquerySql(), this form is correlated to an already
+     * filtered sales row. MySQL can use sale_items.sale_id instead of aggregating
+     * the complete sale_items table before applying tenant and date predicates.
+     */
+    public static function saleLineTotalsLateralSubquerySql(string $salesAlias = 's'): string
+    {
+        return <<<SQL
+(
+    SELECT
+        SUM(line_totals.amount) AS line_gross,
+        SUM(line_totals.product_vat) AS line_vat
+    FROM sale_items line_totals
+    WHERE line_totals.sale_id = {$salesAlias}.id
+)
+SQL;
+    }
+
     /** @deprecated use saleLineTotalsSubquerySql() */
     public static function saleLineTotalsJoinSql(string $alias = 'ls'): string
     {

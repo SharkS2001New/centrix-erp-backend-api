@@ -5,12 +5,12 @@ namespace App\Services\Cache;
 use App\Models\Organization;
 use App\Models\Sale;
 use App\Models\User;
-use App\Services\Sales\MobileSalesService;
-use App\Services\Sales\SaleOrderPresentationService;
 use App\Services\Erp\ErpContext;
 use App\Services\Erp\OrderWorkflowService;
 use App\Services\Sales\BackofficeOrderLineEditService;
+use App\Services\Sales\MobileSalesService;
 use App\Services\Sales\PosOrderEditService;
+use App\Services\Sales\SaleOrderPresentationService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
 
@@ -250,6 +250,8 @@ class CompletedSalesCacheService
     public function warmOrganizationDate(Organization $organization, Carbon $date): int
     {
         $dateString = $date->toDateString();
+        $dayStart = $date->copy()->startOfDay();
+        $nextDayStart = $dayStart->copy()->addDay();
         $orgId = (int) $organization->id;
         $statuses = $this->terminalStatuses();
         $mobileService = app(MobileSalesService::class);
@@ -259,7 +261,8 @@ class CompletedSalesCacheService
             ->where('archived', 0)
             ->whereNull('deleted_at')
             ->whereIn('status', $statuses)
-            ->whereDate('created_at', $dateString)
+            ->where('created_at', '>=', $dayStart)
+            ->where('created_at', '<', $nextDayStart)
             ->with(['items.product', 'customer', 'cashier'])
             ->orderByDesc('created_at')
             ->orderByDesc('id')

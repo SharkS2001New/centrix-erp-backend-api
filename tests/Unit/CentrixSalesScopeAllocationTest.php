@@ -24,4 +24,12 @@ class CentrixSalesScopeAllocationTest extends TestCase
         $this->assertEquals(68.97, $scaled['total_vat']);
         $this->assertEquals(0.0, $scaled['order_discount']);
     }
+
+    public function test_lateral_line_totals_are_correlated_to_the_filtered_sale(): void
+    {
+        $sql = CentrixSalesScope::saleLineTotalsLateralSubquerySql('filtered_sale');
+
+        $this->assertStringContainsString('line_totals.sale_id = filtered_sale.id', $sql);
+        $this->assertStringNotContainsString('GROUP BY sale_id', $sql);
+    }
 }
