@@ -13,9 +13,9 @@ use App\Models\Sale;
 use App\Models\User;
 use App\Services\Erp\ErpContext;
 use App\Services\Kra\KraAgentBridge;
+use App\Services\Sales\CreditNoteService;
 use App\Services\Sales\PosOrderEditService;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -276,34 +276,145 @@ class PosOrderEditTest extends TestCase
         ]);
     }
 
+    public function test_inflight_credit_excludes_other_connections_and_does_not_block_cart_insert(): void
+    {
+        $this->setPosOrderEditEnabled(true);
+        $this->enableKraAgent();
+        $sale = $this->completePosSale($this->productCodeA, 1, ['submit_kra' => true]);
+        $primary = DB::getDefaultConnection();
+        config(['database.connections.credit_contender' => config('database.connections.'.$primary)]);
+        $observed = [];
+        $calls = 0;
+        $error = null;
+
+        config(['testing.kra_agent_command_handler' => function (string $path, array $body) use (&$calls, &$observed, &$error, $primary): array {
+            if ($path !== '/api/complete-workflow') {
+                return ['body' => ['success' => true]];
+            }
+            $calls++;
+            if ($calls === 1) {
+                try {
+                    $observed['transaction_level'] = DB::transactionLevel();
+                    $note = CreditNote::query()->latest('id')->firstOrFail();
+                    $observed['sent_number'] = data_get($body, 'sign_structure.TraderSystemInvoiceNumber');
+                    DB::setDefaultConnection('credit_contender');
+                    DB::statement('SET SESSION innodb_lock_wait_timeout = 1');
+                    $observed['stored_number'] = data_get(CreditNote::findOrFail($note->id)->kra_request_payload, 'sign_structure.TraderSystemInvoiceNumber');
+                    $observed['manual_status'] = app(CreditNoteService::class)->attemptKraForCreditNote((int) $note->id)->kra_status;
+                    $observed['retry'] = app(CreditNoteService::class)->retryPendingKraCredits(50, (int) $note->organization_id);
+                    $observed['retry_count'] = data_get(CreditNote::findOrFail($note->id)->kra_response_payload, 'auto_retry_count', 0);
+                    // Same FK checks as the reported cart INSERT, while KRA is in flight.
+                    $observed['cart_id'] = DB::table('temporary_carts')->insertGetId([
+                        'user_id' => $this->user->id,
+                        'organization_id' => $this->user->organization_id,
+                        'branch_id' => $this->user->branch_id,
+                        'channel' => 'mobile',
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                } catch (\Throwable $e) {
+                    $error = $e;
+                } finally {
+                    DB::setDefaultConnection($primary);
+                }
+            }
+
+            return ['body' => ['success' => true, 'invoice_number' => 'CN-CONCURRENT']];
+        }]);
+
+        try {
+            app(PosOrderEditService::class)->fiscalVoidBeforeEdit(
+                Sale::findOrFail($sale['id']), $this->user, app(ErpContext::class)->gateForUser($this->user),
+            );
+            if ($error) {
+                throw $error;
+            }
+            $this->assertSame(1, $calls);
+            $this->assertSame(0, $observed['transaction_level']);
+            $this->assertNotEmpty($observed['sent_number']);
+            $this->assertSame($observed['sent_number'], $observed['stored_number']);
+            $this->assertSame('pending', $observed['manual_status']);
+            $this->assertSame(0, $observed['retry']['attempted']);
+            $this->assertSame(1, $observed['retry']['skipped']);
+            $this->assertSame(0, $observed['retry_count']);
+            $this->assertGreaterThan(0, $observed['cart_id']);
+            $note = CreditNote::query()->where('sale_id', $sale['id'])->firstOrFail();
+            $this->assertSame('success', $note->kra_status);
+            $key = 'kra_credit:'.substr(hash('sha256', DB::getDatabaseName()), 0, 16).':'.$note->id;
+            $this->assertNull(DB::connection('credit_contender')->selectOne('SELECT IS_USED_LOCK(?) AS owner', [$key])->owner);
+        } finally {
+            DB::setDefaultConnection($primary);
+            DB::purge('credit_contender');
+        }
+    }
+
+    public function test_credit_retry_reuses_persisted_number_after_exception_and_reloads_stale_models(): void
+    {
+        $this->setPosOrderEditEnabled(true);
+        $this->enableKraAgent();
+        $sale = $this->completePosSale($this->productCodeA, 1, ['submit_kra' => true]);
+        $numbers = [];
+        config(['testing.kra_agent_command_handler' => function (string $path, array $body) use (&$numbers): array {
+            if ($path !== '/api/complete-workflow') {
+                return ['body' => ['success' => true]];
+            }
+            $numbers[] = data_get($body, 'sign_structure.TraderSystemInvoiceNumber');
+            if (count($numbers) === 1) {
+                throw new \RuntimeException('Connection timed out after sending credit');
+            }
+
+            return ['body' => ['success' => true, 'invoice_number' => 'CN-RETRY']];
+        }]);
+        app(PosOrderEditService::class)->fiscalVoidBeforeEdit(
+            Sale::findOrFail($sale['id']), $this->user, app(ErpContext::class)->gateForUser($this->user),
+        );
+        $stale = CreditNote::query()->where('sale_id', $sale['id'])->firstOrFail();
+        $this->assertSame('pending', $stale->kra_status);
+        $this->assertNotEmpty($numbers[0]);
+        $this->assertSame($numbers[0], data_get($stale->kra_request_payload, 'sign_structure.TraderSystemInvoiceNumber'));
+
+        $stats = app(CreditNoteService::class)->retryPendingKraCredits(50, (int) $this->user->organization_id);
+        $this->assertSame(1, $stats['succeeded']);
+        $this->assertCount(2, $numbers);
+        $this->assertSame($numbers[0], $numbers[1]);
+        $this->assertSame('success', app(CreditNoteService::class)->attemptKraForCreditNote($stale)->kra_status);
+        $this->assertCount(2, $numbers, 'A stale pending model must not resubmit a successful credit.');
+    }
+
+    public function test_pos_edit_outer_rollback_never_sends_credit(): void
+    {
+        $this->setPosOrderEditEnabled(true);
+        $this->enableKraAgent();
+        $sale = $this->completePosSale($this->productCodeA, 1, ['submit_kra' => true]);
+        $calls = 0;
+        config(['testing.kra_agent_command_handler' => function () use (&$calls): array {
+            $calls++;
+
+            return ['body' => ['success' => true]];
+        }]);
+        DB::beginTransaction();
+        try {
+            app(PosOrderEditService::class)->fiscalVoidBeforeEdit(
+                Sale::findOrFail($sale['id']), $this->user, app(ErpContext::class)->gateForUser($this->user),
+            );
+            $this->assertSame(0, $calls);
+        } finally {
+            DB::rollBack();
+        }
+        DB::transaction(static fn () => null);
+        $this->assertSame(0, $calls);
+        $this->assertDatabaseMissing('customer_returns', ['sale_id' => $sale['id'], 'return_kind' => 'pos_edit']);
+    }
+
     public function test_pos_edit_void_soft_fails_when_kra_device_is_down(): void
     {
         $this->setPosOrderEditEnabled(true);
-        $this->enableKraDevice();
-
-        Http::fake([
-            '192.168.1.50:8010/api/health' => Http::response([
-                'success' => true,
-                'message' => 'OK',
-                'reachable' => true,
-            ], 200),
-            '192.168.1.50:8010/api/complete-workflow' => Http::sequence()
-                ->push([
-                    'success' => true,
-                    'message' => 'OK',
-                    'invoice_number' => 'CU-EDIT-SOFT-001',
-                    'Receipt Signature' => 'SIG-EDIT-SOFT',
-                    'signature_link' => 'https://example.test/qr-soft',
-                    'serial_number' => 'DEJA02220240050',
-                    'timestamp' => '2026-06-11T12:00:00',
-                ], 200)
-                ->push([
-                    'success' => false,
-                    'message' => 'Device offline',
-                ], 200),
-        ]);
+        $this->enableKraAgent();
 
         $sale = $this->completePosSale($this->productCodeA, 1, ['submit_kra' => true]);
+        config(['testing.kra_agent_command_handler' => static fn () => [
+            'body' => ['success' => false, 'message' => 'Device offline'],
+        ]]);
 
         $this->assertDatabaseHas('kra_responses', [
             'sale_id' => $sale['id'],

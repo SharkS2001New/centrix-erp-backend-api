@@ -15,6 +15,7 @@ use App\Services\Kra\KraDeviceFailure;
 use App\Services\Kra\KraDeviceService;
 use App\Services\Kra\KraRefundReasonMapper;
 use App\Services\Kra\KraTraderInvoiceAllocator;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
 
@@ -151,9 +152,16 @@ class CreditNoteService
      */
     public function attemptKraForCreditNote(CreditNote|int $creditNote): CreditNote
     {
-        $creditNote = $creditNote instanceof CreditNote
-            ? $creditNote
-            : CreditNote::query()->findOrFail((int) $creditNote);
+        $id = $creditNote instanceof CreditNote ? (int) $creditNote->id : $creditNote;
+
+        return $this->withCreditSubmissionLock($id, fn () => $this->attemptKraForCreditNoteUnlocked($id))
+            ?? CreditNote::query()->findOrFail($id);
+    }
+
+    /** Caller owns the per-credit advisory lock; always discard stale caller models. */
+    protected function attemptKraForCreditNoteUnlocked(int $id): CreditNote
+    {
+        $creditNote = CreditNote::query()->findOrFail($id);
 
         if ((string) $creditNote->kra_status === 'success') {
             return $creditNote;
@@ -177,10 +185,10 @@ class CreditNoteService
 
         $finance = (new CapabilityGate($organization))->moduleSettings('finance') ?? [];
         if (empty($finance['enable_kra_device'])) {
-        return $creditNote;
+            return $creditNote;
         }
 
-        $updated = $this->submitToKra($creditNote, $return, $finance);
+        $updated = $this->submitToKraUnlocked($creditNote, $return, $finance);
 
         if (in_array((string) $updated->kra_status, ['failed', 'pending'], true)) {
             Log::warning('KRA soft-fail on return credit note — return stays approved', [
@@ -194,6 +202,42 @@ class CreditNoteService
         }
 
         return $updated;
+    }
+
+    /**
+     * A connection-scoped lock has no lease to expire during slow device I/O and
+     * is released if the worker disconnects. It holds no InnoDB row locks.
+     * Return null immediately when another attempt owns this credit note.
+     */
+    protected function withCreditSubmissionLock(int $id, callable $callback): mixed
+    {
+        $connection = DB::connection();
+        if ($connection->transactionLevel() > 0) {
+            throw new \LogicException('KRA credit submission must run after the database transaction commits.');
+        }
+
+        $key = 'kra_credit:'.substr(hash('sha256', $connection->getDatabaseName()), 0, 16).':'.$id;
+        $pdo = $connection->getPdo();
+        // MySQL named locks are re-entrant. Do not allow a second service instance
+        // on this same connection to submit recursively either.
+        $owner = $pdo->prepare('SELECT IS_USED_LOCK(?) = CONNECTION_ID()');
+        $owner->execute([$key]);
+        if ((int) $owner->fetchColumn() === 1) {
+            return null;
+        }
+        $lock = $pdo->prepare('SELECT GET_LOCK(?, 0)');
+        $lock->execute([$key]);
+        if ((int) $lock->fetchColumn() !== 1) {
+            return null;
+        }
+
+        try {
+            return $callback();
+        } finally {
+            // Release on the original session, never a transparently reconnected one.
+            $release = $pdo->prepare('SELECT RELEASE_LOCK(?)');
+            $release->execute([$key]);
+        }
     }
 
     /**
@@ -216,42 +260,56 @@ class CreditNoteService
 
         $notes = $query->get();
         foreach ($notes as $creditNote) {
-            if ((string) $creditNote->kra_status === 'failed'
-                && ! KraDeviceErrorTranslator::isTransientConnectivityFailure($creditNote->kra_error_message)) {
-                $stats['skipped']++;
+            $processed = $this->withCreditSubmissionLock((int) $creditNote->id, function () use ($creditNote, &$stats): bool {
+                $creditNote = $creditNote->fresh();
+                if (! $creditNote || ! in_array((string) $creditNote->kra_status, ['pending', 'failed'], true)) {
+                    $stats['skipped']++;
 
-                continue;
-            }
-
-            $retryMeta = KraAutoRetryPolicy::initializePayload(
-                is_array($creditNote->kra_response_payload) ? $creditNote->kra_response_payload : [],
-            );
-            if (! KraAutoRetryPolicy::shouldAutoRetry($retryMeta)) {
-                $stats['skipped']++;
-                if (KraAutoRetryPolicy::isExhausted($retryMeta)) {
-                    $creditNote->update([
-                        'kra_response_payload' => array_merge($retryMeta, ['auto_retry_exhausted' => true]),
-                    ]);
+                    return true;
                 }
-                continue;
-            }
+                if ((string) $creditNote->kra_status === 'failed'
+                    && ! KraDeviceErrorTranslator::isTransientConnectivityFailure($creditNote->kra_error_message)) {
+                    $stats['skipped']++;
 
-            $retryMeta = KraAutoRetryPolicy::markAttempt($retryMeta);
-            $creditNote->update(['kra_response_payload' => $retryMeta]);
+                    return true;
+                }
 
-            $stats['attempted']++;
-            $updated = $this->attemptKraForCreditNote($creditNote->fresh() ?? $creditNote);
-            if ((string) $updated->kra_status === 'success') {
-                $stats['succeeded']++;
-            } else {
-                $payload = is_array($updated->kra_response_payload) ? $updated->kra_response_payload : [];
-                foreach (['auto_retry_count', 'auto_retry_last_at', 'auto_retry_exhausted', 'auto_retry_exhausted_at'] as $key) {
-                    if (array_key_exists($key, $retryMeta)) {
-                        $payload[$key] = $retryMeta[$key];
+                $retryMeta = KraAutoRetryPolicy::initializePayload(
+                    is_array($creditNote->kra_response_payload) ? $creditNote->kra_response_payload : [],
+                );
+                if (! KraAutoRetryPolicy::shouldAutoRetry($retryMeta)) {
+                    $stats['skipped']++;
+                    if (KraAutoRetryPolicy::isExhausted($retryMeta)) {
+                        $creditNote->update([
+                            'kra_response_payload' => array_merge($retryMeta, ['auto_retry_exhausted' => true]),
+                        ]);
                     }
+
+                    return true;
                 }
-                $updated->update(['kra_response_payload' => $payload]);
-                $stats['still_pending']++;
+
+                $retryMeta = KraAutoRetryPolicy::markAttempt($retryMeta);
+                $creditNote->update(['kra_response_payload' => $retryMeta]);
+
+                $stats['attempted']++;
+                $updated = $this->attemptKraForCreditNoteUnlocked((int) $creditNote->id);
+                if ((string) $updated->kra_status === 'success') {
+                    $stats['succeeded']++;
+                } else {
+                    $payload = is_array($updated->kra_response_payload) ? $updated->kra_response_payload : [];
+                    foreach (['auto_retry_count', 'auto_retry_last_at', 'auto_retry_exhausted', 'auto_retry_exhausted_at'] as $key) {
+                        if (array_key_exists($key, $retryMeta)) {
+                            $payload[$key] = $retryMeta[$key];
+                        }
+                    }
+                    $updated->update(['kra_response_payload' => $payload]);
+                    $stats['still_pending']++;
+                }
+
+                return true;
+            });
+            if ($processed === null) {
+                $stats['skipped']++;
             }
         }
 
@@ -336,6 +394,18 @@ class CreditNoteService
 
     public function submitToKra(CreditNote $creditNote, CustomerReturn $return, array $financeSettings): CreditNote
     {
+        return $this->withCreditSubmissionLock((int) $creditNote->id, function () use ($creditNote, $return, $financeSettings): CreditNote {
+            $creditNote = $creditNote->fresh();
+            if ((string) $creditNote->kra_status === 'success') {
+                return $creditNote;
+            }
+
+            return $this->submitToKraUnlocked($creditNote, $return, $financeSettings);
+        }) ?? $creditNote->fresh();
+    }
+
+    protected function submitToKraUnlocked(CreditNote $creditNote, CustomerReturn $return, array $financeSettings): CreditNote
+    {
         $relevantInvoice = $this->resolveRelevantInvoiceNumber($return);
         if ($relevantInvoice === '') {
             if ($return->return_kind === 'legacy') {
@@ -409,6 +479,14 @@ class CreditNoteService
             }
 
             $invoiceNumber = $service->traderInvoiceForCreditNote($creditNote, $financeSettings);
+            $requestPayload = is_array($creditNote->kra_request_payload) ? $creditNote->kra_request_payload : [];
+            data_set($requestPayload, 'sign_structure.TraderSystemInvoiceNumber', $invoiceNumber);
+            $creditNote->update([
+                'kra_request_payload' => $requestPayload,
+                // A previous definitive rejection may have required a new number.
+                // Clear it now so an interrupted retry does not rotate again.
+                'kra_error_message' => null,
+            ]);
             $buyerPin = $return->customer?->kra_pin ?? $return->sale?->customer?->kra_pin ?? null;
 
             $remaining = static function () use ($startedAt, $maxSeconds): int {
@@ -498,7 +576,7 @@ class CreditNoteService
                 'kra_signature_link' => $mapped['signature_link'] ?? null,
                 'kra_serial_number' => $mapped['serial_number'] ?? null,
                 'kra_timestamp' => $mapped['timestamp'] ?? null,
-                'kra_request_payload' => $result['payload'] ?? null,
+                'kra_request_payload' => $result['payload'] ?? $creditNote->kra_request_payload,
                 'kra_response_payload' => array_merge($mapped, [
                     'document_type' => 'credit_note',
                     'online_upload_status' => $mapped['online_upload_status']
@@ -578,6 +656,7 @@ class CreditNoteService
         ?array $requestPayload,
         ?array $responsePayload,
     ): CreditNote {
+        $requestPayload ??= $creditNote->kra_request_payload;
         $payload = is_array($responsePayload) ? $responsePayload : [];
         if (in_array($status, ['pending', 'failed'], true)) {
             $payload = KraAutoRetryPolicy::initializePayload($payload);
