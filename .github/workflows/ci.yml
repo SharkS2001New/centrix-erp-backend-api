@@ -293,6 +293,14 @@ jobs:
             exit 0
           fi
 
+          # Divergent histories can still contain identical file trees when the
+          # same changes were merged into both branches independently.
+          if [[ "$(git rev-parse "${MAIN_SHA}^{tree}")" == "$(git rev-parse "${MASTER_SHA}^{tree}")" ]]; then
+            echo "main and master have identical trees; aligning master with main."
+            sync_master_to "${MAIN_SHA}" "${MASTER_SHA}"
+            exit 0
+          fi
+
           git checkout -B promote-temp "${MASTER_SHA}"
 
           if ! git rebase "${MAIN_SHA}"; then
