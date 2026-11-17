@@ -595,17 +595,37 @@ class CustomerReturnService
             $return = $return->fresh(['lines', 'sale', 'customer']);
             $creditNote = $this->creditNoteService->createForReturn($return, $user, $finance, deferKra: true);
             if ((string) ($creditNote->kra_status ?? '') === 'pending') {
-                if ($attemptKraInline) {
-                    // Already running afterResponse for POS edit — attempt KRA here (no second hop).
-                    $this->creditNoteService->attemptKraForCreditNote($creditNote);
-                } else {
-                    $creditNoteId = (int) $creditNote->id;
-                }
+                $creditNoteId = (int) $creditNote->id;
             }
         });
 
-        if ($creditNoteId) {
-            \App\Jobs\FinalizeReturnKraCreditJob::dispatch($creditNoteId)->afterResponse();
+        if (! $creditNoteId) {
+            return;
+        }
+
+        if ($attemptKraInline) {
+            $attempt = fn () => $this->creditNoteService->attemptKraForCreditNote($creditNoteId);
+
+            // POS edit restore normally runs afterResponse and can attempt the fiscal void
+            // immediately. The checkout safety net may call this inside its transaction,
+            // so wait for the outer commit before touching the device.
+            // Waiting on the on-prem agent with row locks held stalls unrelated sales writes.
+            if (DB::transactionLevel() > 0) {
+                DB::afterCommit($attempt);
+            } else {
+                $attempt();
+            }
+
+            return;
+        }
+
+        $dispatch = static fn () => \App\Jobs\FinalizeReturnKraCreditJob::dispatch($creditNoteId)
+            ->afterResponse();
+
+        if (DB::transactionLevel() > 0) {
+            DB::afterCommit($dispatch);
+        } else {
+            $dispatch();
         }
     }
 

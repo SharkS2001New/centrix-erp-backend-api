@@ -11,6 +11,9 @@ use App\Models\Product;
 use App\Models\Role;
 use App\Models\Sale;
 use App\Models\User;
+use App\Services\Erp\ErpContext;
+use App\Services\Kra\KraAgentBridge;
+use App\Services\Sales\PosOrderEditService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Laravel\Sanctum\Sanctum;
@@ -169,11 +172,15 @@ class PosOrderEditTest extends TestCase
     public function test_pos_edit_creates_kra_credit_note_when_sale_was_fiscalized(): void
     {
         $this->setPosOrderEditEnabled(true);
-        $this->enableKraDevice();
+        $this->enableKraAgent();
 
-        Http::fake([
-            '192.168.1.50:8010/*' => Http::sequence()
-                ->push([
+        $deviceTransactionLevels = [];
+        config(['testing.kra_agent_command_handler' => function () use (&$deviceTransactionLevels) {
+            $deviceTransactionLevels[] = DB::transactionLevel();
+
+            return [
+                'status' => 200,
+                'body' => [
                     'success' => true,
                     'message' => 'OK',
                     'invoice_number' => 'CU-EDIT-001',
@@ -181,13 +188,9 @@ class PosOrderEditTest extends TestCase
                     'signature_link' => 'https://example.test/qr',
                     'serial_number' => 'DEJA02220240050',
                     'timestamp' => '2026-06-11T12:00:00',
-                ], 200)
-                ->push([
-                    'success' => true,
-                    'message' => 'Credit note OK',
-                    'invoice_number' => 'CN-EDIT-001',
-                ], 200),
-        ]);
+                ],
+            ];
+        }]);
 
         $sale = $this->completePosSale($this->productCodeA, 1, ['submit_kra' => true]);
 
@@ -214,6 +217,62 @@ class PosOrderEditTest extends TestCase
         $this->assertNotNull($return);
         $this->assertDatabaseHas('credit_notes', [
             'customer_return_id' => $return->id,
+            'kra_status' => 'success',
+        ]);
+        $this->assertNotEmpty($deviceTransactionLevels);
+        $this->assertSame(
+            [0],
+            array_values(array_unique($deviceTransactionLevels)),
+            'KRA device I/O must not run while a database transaction holds sales locks.',
+        );
+    }
+
+    public function test_pos_edit_kra_void_waits_for_outer_transaction_commit(): void
+    {
+        $this->setPosOrderEditEnabled(true);
+        $this->enableKraAgent();
+
+        $deviceTransactionLevels = [];
+        config(['testing.kra_agent_command_handler' => function () use (&$deviceTransactionLevels) {
+            $deviceTransactionLevels[] = DB::transactionLevel();
+
+            return [
+                'status' => 200,
+                'body' => [
+                    'success' => true,
+                    'message' => 'OK',
+                    'invoice_number' => 'CU-EDIT-NESTED-001',
+                    'Receipt Signature' => 'SIG-EDIT-NESTED',
+                    'signature_link' => 'https://example.test/qr',
+                    'serial_number' => 'DEJA02220240050',
+                    'timestamp' => '2026-06-11T12:00:00',
+                ],
+            ];
+        }]);
+
+        $sale = $this->completePosSale($this->productCodeA, 1, ['submit_kra' => true]);
+        $deviceTransactionLevels = [];
+        $saleModel = Sale::findOrFail($sale['id']);
+        $gate = app(ErpContext::class)->gateForUser($this->user);
+
+        DB::transaction(function () use ($saleModel, $gate): void {
+            $this->assertGreaterThan(0, DB::transactionLevel());
+            app(PosOrderEditService::class)->fiscalVoidBeforeEdit($saleModel, $this->user, $gate);
+        });
+
+        $this->assertNotEmpty($deviceTransactionLevels);
+        $this->assertSame(
+            [0],
+            array_values(array_unique($deviceTransactionLevels)),
+            'The checkout safety-net must defer KRA agent I/O until its outer transaction commits.',
+        );
+        $this->assertDatabaseHas('customer_returns', [
+            'sale_id' => $sale['id'],
+            'return_kind' => 'pos_edit',
+            'status' => 'approved',
+        ]);
+        $this->assertDatabaseHas('credit_notes', [
+            'kra_status' => 'success',
         ]);
     }
 
@@ -549,6 +608,22 @@ class PosOrderEditTest extends TestCase
             'default_submit_kra' => true,
         ]);
         $org->update(['module_settings' => $settings]);
+    }
+
+    protected function enableKraAgent(): void
+    {
+        $this->enableKraDevice();
+
+        $org = Organization::findOrFail($this->user->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['finance'] = array_merge($settings['finance'] ?? [], [
+            'enable_kra_agent' => true,
+        ]);
+        $org->update(['module_settings' => $settings]);
+
+        $bridge = app(KraAgentBridge::class);
+        $agent = $bridge->resolveOrCreateForOrganization((int) $org->id, $settings['finance']);
+        $bridge->touchAgent($agent, 'test', true, '');
     }
 
     protected function onHandShop(string $productCode): float
