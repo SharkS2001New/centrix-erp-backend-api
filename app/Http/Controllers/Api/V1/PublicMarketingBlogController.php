@@ -7,6 +7,7 @@ use App\Models\PlatformMarketingBlog;
 use App\Services\Platform\MarketingBlogCacheService;
 use App\Services\Platform\PlatformMarketingBlogService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -94,5 +95,32 @@ class PublicMarketingBlogController extends Controller
         \Illuminate\Support\Facades\Cache::put($key, $payload, now()->addHours(6));
 
         return response()->json($payload);
+    }
+
+    public function recordView(string $slug)
+    {
+        if (! Schema::hasTable('platform_marketing_blogs')) {
+            return response()->json(['message' => 'Not found.'], 404);
+        }
+
+        $updated = DB::table('platform_marketing_blogs')
+            ->where('slug', $slug)
+            ->where('status', PlatformMarketingBlog::STATUS_PUBLISHED)
+            ->whereNotNull('published_at')
+            ->where('published_at', '<=', now())
+            ->increment('view_count');
+
+        if ($updated === 0) {
+            return response()->json(['message' => 'Not found.'], 404);
+        }
+
+        $viewCount = DB::table('platform_marketing_blogs')
+            ->where('slug', $slug)
+            ->value('view_count');
+
+        return response()->json([
+            'recorded' => true,
+            'view_count' => (int) $viewCount,
+        ]);
     }
 }

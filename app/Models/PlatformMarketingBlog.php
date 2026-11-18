@@ -73,6 +73,7 @@ class PlatformMarketingBlog extends Model
         return [
             'published_at' => 'datetime',
             'read_time' => 'integer',
+            'view_count' => 'integer',
         ];
     }
 

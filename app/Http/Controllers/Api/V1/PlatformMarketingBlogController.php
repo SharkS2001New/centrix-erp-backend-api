@@ -44,7 +44,7 @@ class PlatformMarketingBlogController extends Controller
             })
             ->orderByDesc('id')
             ->limit(200)
-            ->get(['id', 'title', 'slug', 'excerpt', 'cover_image_url', 'category', 'status', 'author_name', 'read_time', 'seo_title', 'seo_description', 'published_at', 'created_at', 'updated_at', 'created_by', 'published_by', 'updated_by']);
+            ->get(['id', 'title', 'slug', 'excerpt', 'cover_image_url', 'category', 'status', 'author_name', 'read_time', 'view_count', 'seo_title', 'seo_description', 'published_at', 'created_at', 'updated_at', 'created_by', 'published_by', 'updated_by']);
 
         return response()->json([
             'data' => $blogs

@@ -103,6 +103,56 @@ class PlatformMarketingBlogTest extends TestCase
             ->assertJsonPath('data.slug', 'second-title');
     }
 
+    public function test_public_blog_view_tracking_increments_published_post_and_admin_lists_count(): void
+    {
+        $superAdmin = User::where('username', 'superadmin')->firstOrFail();
+        Sanctum::actingAs($superAdmin);
+
+        $create = $this->postJson('/api/v1/admin/marketing-blogs', [
+            'title' => 'Views guide',
+            'body' => '<p>Track article views.</p>',
+        ])->assertCreated();
+        $id = $create->json('data.id');
+        $slug = $create->json('data.slug');
+
+        $this->postJson("/api/v1/admin/marketing-blogs/{$id}/publish")->assertOk();
+        $this->postJson("/api/v1/public/marketing-blogs/{$slug}/view")
+            ->assertOk()
+            ->assertJsonPath('recorded', true)
+            ->assertJsonPath('view_count', 1);
+        $this->getJson("/api/v1/public/marketing-blogs/{$slug}")
+            ->assertOk()
+            ->assertJsonPath('data.view_count', 1);
+
+        $this->assertSame(
+            1,
+            PlatformMarketingBlog::query()->findOrFail($id)->view_count,
+        );
+        $this->getJson('/api/v1/admin/marketing-blogs')
+            ->assertOk()
+            ->assertJsonPath('data.0.view_count', 1);
+    }
+
+    public function test_public_blog_view_tracking_does_not_count_drafts(): void
+    {
+        $superAdmin = User::where('username', 'superadmin')->firstOrFail();
+        Sanctum::actingAs($superAdmin);
+
+        $create = $this->postJson('/api/v1/admin/marketing-blogs', [
+            'title' => 'Draft guide',
+            'body' => '<p>Not published.</p>',
+        ])->assertCreated();
+        $id = $create->json('data.id');
+        $slug = $create->json('data.slug');
+
+        $this->postJson("/api/v1/public/marketing-blogs/{$slug}/view")->assertNotFound();
+
+        $this->assertSame(
+            0,
+            PlatformMarketingBlog::query()->findOrFail($id)->view_count,
+        );
+    }
+
     public function test_super_admin_can_create_blog_category_and_use_it(): void
     {
         $superAdmin = User::where('username', 'superadmin')->firstOrFail();

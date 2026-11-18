@@ -235,6 +235,8 @@ Route::prefix('v1')->group(function () {
 
     Route::prefix('public/marketing-blogs')->middleware('throttle:api')->group(function () {
         Route::get('/', [\App\Http\Controllers\Api\V1\PublicMarketingBlogController::class, 'index']);
+        Route::post('{slug}/view', [\App\Http\Controllers\Api\V1\PublicMarketingBlogController::class, 'recordView'])
+            ->where('slug', '[A-Za-z0-9\-]+');
         Route::get('{slug}', [\App\Http\Controllers\Api\V1\PublicMarketingBlogController::class, 'show'])
             ->where('slug', '[A-Za-z0-9\-]+');
     });
