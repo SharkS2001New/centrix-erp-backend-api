@@ -81,4 +81,23 @@ class SetupProfileBusinessTypesTest extends TestCase
             ->assertJsonPath('business_type_owners.Supermarket.key', 'supermarket')
             ->assertJsonPath('business_type_owners.Wholesale shop.key', 'wholesale_retail');
     }
+
+    public function test_setup_profile_can_limit_individual_sidebar_features(): void
+    {
+        Sanctum::actingAs(User::where('username', 'superadmin')->firstOrFail());
+
+        $response = $this->putJson('/api/v1/admin/setup-profiles/small_shop', [
+            'sidebar_features' => [
+                '/products' => false,
+                '/categories' => true,
+            ],
+            'limit_sidebar_features' => true,
+        ])->assertOk();
+
+        $this->assertSame(
+            ['/products' => false, '/categories' => true],
+            $response->json('data.menu_groups.sidebar_features'),
+        );
+        $this->assertTrue($response->json('data.menu_groups.limit_sidebar_features'));
+    }
 }

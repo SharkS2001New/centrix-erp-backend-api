@@ -139,7 +139,7 @@ class SetupProfileMenuService
 
     /**
      * @param  array<string, mixed>|null  $raw
-     * @return array{backoffice: array<string, bool>, hr: array<string, bool>, accounting: array<string, bool>}
+     * @return array{backoffice: array<string, bool>, hr: array<string, bool>, accounting: array<string, bool>, sidebar_features: array<string, bool>, limit_sidebar_features: bool}
      */
     public function normalize(?array $raw): array
     {
@@ -149,6 +149,8 @@ class SetupProfileMenuService
             'backoffice' => BackofficeSections::normalize(is_array($raw['backoffice'] ?? null) ? $raw['backoffice'] : $defaults['backoffice']),
             'hr' => self::normalizeGroup(self::HR_KEYS, is_array($raw['hr'] ?? null) ? $raw['hr'] : null),
             'accounting' => self::normalizeGroup(self::ACCOUNTING_KEYS, is_array($raw['accounting'] ?? null) ? $raw['accounting'] : null),
+            'sidebar_features' => $this->normalizeSidebarFeatureMap($raw['sidebar_features'] ?? null),
+            'limit_sidebar_features' => filter_var($raw['limit_sidebar_features'] ?? false, FILTER_VALIDATE_BOOLEAN),
         ];
     }
 
@@ -190,7 +192,7 @@ class SetupProfileMenuService
     }
 
     /**
-     * @return array{backoffice: array<string, bool>, hr: array<string, bool>, accounting: array<string, bool>}
+     * @return array{backoffice: array<string, bool>, hr: array<string, bool>, accounting: array<string, bool>, sidebar_features: array<string, bool>, limit_sidebar_features: bool}
      */
     public function forProfile(string $profileKey): array
     {
@@ -564,6 +566,15 @@ class SetupProfileMenuService
 
         $existing = $this->storedDocument($profileKey);
         $menu = $this->normalize($payload);
+        if (! array_key_exists('sidebar_features', $payload)) {
+            $menu['sidebar_features'] = $this->normalizeSidebarFeatureMap($existing['sidebar_features'] ?? null);
+        }
+        if (! array_key_exists('limit_sidebar_features', $payload)) {
+            $menu['limit_sidebar_features'] = filter_var(
+                $existing['limit_sidebar_features'] ?? false,
+                FILTER_VALIDATE_BOOLEAN,
+            );
+        }
         $applications = array_key_exists('applications', $payload)
             ? $this->normalizeApplications(
                 $profileKey,
@@ -727,9 +738,9 @@ class SetupProfileMenuService
     /**
      * Menu groups stay off unless that application is included in the setup type.
      *
-     * @param  array{backoffice: array<string, bool>, hr: array<string, bool>, accounting: array<string, bool>}  $menu
+     * @param  array{backoffice: array<string, bool>, hr: array<string, bool>, accounting: array<string, bool>, sidebar_features: array<string, bool>, limit_sidebar_features: bool}  $menu
      * @param  array<string, bool>  $applications
-     * @return array{backoffice: array<string, bool>, hr: array<string, bool>, accounting: array<string, bool>}
+     * @return array{backoffice: array<string, bool>, hr: array<string, bool>, accounting: array<string, bool>, sidebar_features: array<string, bool>, limit_sidebar_features: bool}
      */
     protected function applyApplicationGate(array $menu, array $applications): array
     {
@@ -746,6 +757,25 @@ class SetupProfileMenuService
         }
 
         return $menu;
+    }
+
+    /**
+     * @return array<string, bool>
+     */
+    protected function normalizeSidebarFeatureMap(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $features = [];
+        foreach ($raw as $key => $enabled) {
+            if (is_string($key) && $key !== '') {
+                $features[$key] = filter_var($enabled, FILTER_VALIDATE_BOOLEAN);
+            }
+        }
+
+        return $features;
     }
 
     /**

@@ -104,6 +104,8 @@ class OrganizationPlatformConfigServiceTest extends TestCase
                     'accounting' => \App\Services\Erp\SetupProfileMenuService::defaultGroup(
                         \App\Services\Erp\SetupProfileMenuService::ACCOUNTING_KEYS,
                     ),
+                    'sidebar_features' => ['/products' => false],
+                    'limit_sidebar_features' => true,
                 ]);
             $mock->shouldReceive('salesPlatformSettingsForProfile')
                 ->once()
@@ -140,6 +142,8 @@ class OrganizationPlatformConfigServiceTest extends TestCase
         );
         $this->assertFalse($config['hr_sections']['hr_payroll']);
         $this->assertFalse($config['accounting_sections']['accounting']);
+        $this->assertSame(['/products' => false], $config['sidebar_features']);
+        $this->assertTrue($config['limit_sidebar_features']);
     }
 
     public function test_setup_profile_payroll_defaults_override_platform_defaults(): void
