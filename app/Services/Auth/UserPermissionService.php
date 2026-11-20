@@ -64,6 +64,34 @@ class UserPermissionService
     }
 
     /** @return list<int> */
+    protected function effectiveDenyIds(int $userId): array
+    {
+        $deniedIds = $this->denyIds($userId);
+        if ($deniedIds === []) {
+            return [];
+        }
+
+        // Role and override caches can straddle a committed rename. A denial of
+        // either name must cover both IDs, regardless of cache eviction order.
+        // Read fresh: a request's catalog may predate creation of the replacement.
+        $remaps = PermissionMatrixService::legacyPermissionRemaps();
+        $ids = Permission::query()
+            ->whereIn('permission_code', array_merge(array_keys($remaps), array_values($remaps)))
+            ->pluck('id', 'permission_code');
+        $denied = array_fill_keys($deniedIds, true);
+        foreach ($remaps as $from => $to) {
+            $fromId = $ids[$from] ?? null;
+            $toId = $ids[$to] ?? null;
+            if ($fromId && $toId && (isset($denied[$fromId]) || isset($denied[$toId]))) {
+                $denied[(int) $fromId] = true;
+                $denied[(int) $toId] = true;
+            }
+        }
+
+        return array_keys($denied);
+    }
+
+    /** @return list<int> */
     protected function overrideIds(int $userId, string $effect): array
     {
         return $this->rememberRequest('user_permission_overrides.'.$userId.'.'.$effect, function () use ($userId, $effect) {
@@ -87,7 +115,7 @@ class UserPermissionService
         return $this->rememberRequest('role_assigned_permission_ids.'.$user->id, function () use ($user) {
             $roleIds = collect($this->rolePermissionIds($user->role_id));
             $grants = collect($this->grantIds((int) $user->id));
-            $denies = collect($this->denyIds((int) $user->id));
+            $denies = collect($this->effectiveDenyIds((int) $user->id));
 
             return $roleIds
                 ->merge($grants)
@@ -111,7 +139,7 @@ class UserPermissionService
 
             $roleIds = collect($this->rolePermissionIds($user->role_id));
             $grants = collect($this->grantIds((int) $user->id));
-            $denies = collect($this->denyIds((int) $user->id));
+            $denies = collect($this->effectiveDenyIds((int) $user->id));
 
             return $roleIds
                 ->merge($grants)

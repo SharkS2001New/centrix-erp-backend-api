@@ -73,11 +73,9 @@ class PermissionMatrixService
     public static function ensureCached(): void
     {
         $key = 'erp:permission_matrix:ensure_done:'.self::registryCacheVersion();
-        Cache::remember($key, 86400 * 7, function () {
+        if (! Cache::get($key)) {
             self::ensure();
-
-            return true;
-        });
+        }
     }
 
     /**
@@ -138,15 +136,13 @@ class PermissionMatrixService
             // Without this, hotel tenants only see Administration after the is_admin
             // least-privilege change (operational access comes from the role matrix).
             self::ensureAdministratorIndustryCatalogPermissions();
-        } finally {
-            self::$ensuring = false;
             // Mark ensureCached() satisfied so read paths (matrix / role sync payload)
             // do not re-run role-grant migrations and undo an intentional sync.
-            Cache::put(
-                'erp:permission_matrix:ensure_done:'.self::registryCacheVersion(),
-                true,
-                86400 * 7,
-            );
+            // Only successful syncs may suppress retries for the next seven days.
+            $key = 'erp:permission_matrix:ensure_done:'.self::registryCacheVersion();
+            DB::afterCommit(fn () => Cache::put($key, true, 86400 * 7));
+        } finally {
+            self::$ensuring = false;
             // ensure() mutates `permissions` and `role_permissions`. Flush the
             // request-scoped catalog so later reads in the same request/process
             // see the new rows. In a finally so a partial failure can't leave
@@ -178,40 +174,7 @@ class PermissionMatrixService
             return 0;
         }
 
-        // One SELECT for existing pairs, then chunked insertOrIgnore — avoids hundreds
-        // of remote MySQL round-trips (was ~14s on a 390-code × N-role heal).
-        $existing = [];
-        foreach (
-            DB::table('role_permissions')
-                ->whereIn('role_id', $roleIds)
-                ->whereIn('permission_id', $permissionIds)
-                ->get(['role_id', 'permission_id']) as $row
-        ) {
-            $existing[(int) $row->role_id.':'.(int) $row->permission_id] = true;
-        }
-
-        $rows = [];
-        foreach ($roleIds as $roleId) {
-            foreach ($permissionIds as $permissionId) {
-                $key = $roleId.':'.$permissionId;
-                if (! isset($existing[$key])) {
-                    $rows[] = [
-                        'role_id' => $roleId,
-                        'permission_id' => $permissionId,
-                    ];
-                }
-            }
-        }
-
-        foreach (array_chunk($rows, 500) as $chunk) {
-            DB::table('role_permissions')->insertOrIgnore($chunk);
-        }
-
-        if ($rows !== []) {
-            self::forgetRolePermissionCaches($roleIds);
-        }
-
-        return count($rows);
+        return self::grantMissingRolePermissions($roleIds, $permissionIds);
     }
 
     /**
@@ -222,6 +185,12 @@ class PermissionMatrixService
      */
     protected static function forgetRolePermissionCaches(array $roleIds): void
     {
+        if (DB::transactionLevel() > 0) {
+            DB::afterCommit(fn () => self::forgetRolePermissionCaches($roleIds));
+
+            return;
+        }
+
         foreach ($roleIds as $roleId) {
             Cache::forget('role_permission_ids:'.$roleId);
         }
@@ -249,19 +218,120 @@ class PermissionMatrixService
         }
     }
 
+    /**
+     * Grant only missing pairs; a completed migration should issue no INSERTs.
+     *
+     * @param  list<int>  $roleIds
+     * @param  list<int>  $permissionIds
+     */
+    protected static function grantMissingRolePermissions(array $roleIds, array $permissionIds): int
+    {
+        $roleIds = array_values(array_unique(array_map('intval', $roleIds)));
+        $permissionIds = array_values(array_unique(array_map('intval', $permissionIds)));
+        if ($roleIds === [] || $permissionIds === []) {
+            return 0;
+        }
+
+        $inserted = 0;
+        // Bound both SELECT bindings and INSERT sizes on MySQL and SQLite.
+        foreach (array_chunk($roleIds, 400) as $roleChunk) {
+            foreach (array_chunk($permissionIds, 400) as $permissionChunk) {
+                $inserted += self::grantMissingRolePermissionBatch($roleChunk, $permissionChunk);
+            }
+        }
+
+        return $inserted;
+    }
+
+    /** @param list<int> $roleIds
+     * @param  list<int>  $permissionIds
+     */
+    protected static function grantMissingRolePermissionBatch(array $roleIds, array $permissionIds): int
+    {
+        $existing = [];
+        foreach (DB::table('role_permissions')
+            ->whereIn('role_id', $roleIds)
+            ->whereIn('permission_id', $permissionIds)
+            ->get(['role_id', 'permission_id']) as $row) {
+            $existing[(int) $row->role_id.':'.(int) $row->permission_id] = true;
+        }
+
+        $missing = [];
+        $changedRoleIds = [];
+        foreach ($roleIds as $roleId) {
+            foreach ($permissionIds as $permissionId) {
+                if (! isset($existing[$roleId.':'.$permissionId])) {
+                    $missing[] = ['role_id' => $roleId, 'permission_id' => $permissionId];
+                    $changedRoleIds[$roleId] = $roleId;
+                }
+            }
+        }
+
+        if ($missing === []) {
+            return 0;
+        }
+
+        $inserted = 0;
+        try {
+            foreach (array_chunk($missing, 400) as $chunk) {
+                $inserted += DB::table('role_permissions')->insertOrIgnore($chunk);
+            }
+        } finally {
+            self::forgetRolePermissionCaches(array_values($changedRoleIds));
+        }
+
+        return $inserted;
+    }
+
     public static function ensureRegistryPermissions(): void
     {
+        $rows = [];
         foreach (config('permission_registry.groups', []) as $moduleKey => $group) {
             foreach ($group['features'] as $featureKey => $feature) {
                 foreach ($feature['actions'] as $action) {
                     $code = "{$moduleKey}.{$featureKey}.{$action}";
                     $name = "{$group['label']} / {$feature['label']} — ".ucfirst($action);
-                    Permission::firstOrCreate(
-                        ['permission_code' => $code],
-                        ['permission_name' => $name, 'module' => $moduleKey]
-                    );
+                    $rows[] = ['permission_code' => $code, 'permission_name' => $name, 'module' => $moduleKey];
                 }
             }
+        }
+
+        self::insertMissingPermissions($rows);
+    }
+
+    /** @param  list<array{permission_code: string, permission_name: string, module: string}>  $rows */
+    protected static function insertMissingPermissions(array $rows): void
+    {
+        if ($rows === []) {
+            return;
+        }
+
+        // Preserve existing IDs and edited labels/modules, just like firstOrCreate.
+        // Reading once avoids a database round trip for every configured code.
+        $existing = array_fill_keys(Permission::query()->pluck('permission_code')->all(), true);
+        $missing = [];
+        foreach ($rows as $row) {
+            if (! isset($existing[$row['permission_code']])) {
+                $missing[] = $row;
+                $existing[$row['permission_code']] = true;
+            }
+        }
+
+        if ($missing === []) {
+            return;
+        }
+
+        try {
+            foreach ($missing as $row) {
+                // Retain model events, validation errors, and firstOrCreate's
+                // unique-code race handling for genuinely new permissions.
+                Permission::firstOrCreate(
+                    ['permission_code' => $row['permission_code']],
+                    ['permission_name' => $row['permission_name'], 'module' => $row['module']],
+                );
+            }
+        } finally {
+            app(PermissionCatalog::class)->flush();
         }
     }
 
@@ -300,20 +370,21 @@ class PermissionMatrixService
             'products.manage' => 'catalogue',
         ];
 
+        $rows = [];
         foreach (config('permissions', []) as $code => $description) {
             if (! is_string($description)) {
                 continue;
             }
 
             $module = $moduleByCode[$code] ?? explode('.', $code)[0];
-            Permission::firstOrCreate(
-                ['permission_code' => $code],
-                [
-                    'permission_name' => $description,
-                    'module' => $module,
-                ]
-            );
+            $rows[] = [
+                'permission_code' => $code,
+                'permission_name' => $description,
+                'module' => $module,
+            ];
         }
+
+        self::insertMissingPermissions($rows);
     }
 
     /** @return array<string, list<string>> */
@@ -861,10 +932,10 @@ class PermissionMatrixService
         return $group;
     }
 
-    /** Remap role assignments from retired mobile.* codes to mobile_sales.* / mobile_driver.* */
-    public static function remapLegacyPermissionAssignments(): void
+    /** @return array<string, string> Retired permission code => replacement code. */
+    public static function legacyPermissionRemaps(): array
     {
-        $map = [
+        return [
             'mobile.dashboard.view' => 'mobile_sales.dashboard.view',
             'mobile.orders.view' => 'mobile_sales.orders.view',
             'mobile.orders.create' => 'mobile_sales.orders.create',
@@ -885,7 +956,12 @@ class PermissionMatrixService
             'catalogue.kra_invoices.view' => 'pricing_tax.kra_invoices.view',
             'hr.attendance.waive.approve' => 'hr.attendance_waive.approve',
         ];
+    }
 
+    /** Move legacy grants and overrides to their replacement permissions. */
+    public static function remapLegacyPermissionAssignments(): void
+    {
+        $map = self::legacyPermissionRemaps();
         $permissions = Permission::query()
             ->whereIn('permission_code', array_merge(array_keys($map), array_values($map)))
             ->pluck('id', 'permission_code');
@@ -897,24 +973,80 @@ class PermissionMatrixService
                 continue;
             }
 
-            $roleIds = DB::table('role_permissions')
-                ->where('permission_id', $fromId)
-                ->pluck('role_id');
-
-            foreach ($roleIds as $roleId) {
-                DB::table('role_permissions')->insertOrIgnore([
-                    'role_id' => $roleId,
-                    'permission_id' => $toId,
-                ]);
+            // Discover candidates without locks so a completed remap never blocks
+            // new grants through foreign keys or empty index ranges. Only rows
+            // rechecked under locks below may be migrated and deleted.
+            $roleIds = DB::table('role_permissions')->where('permission_id', $fromId)
+                ->orderBy('role_id')->pluck('role_id')->all();
+            $userIds = DB::table('user_permission_overrides')->where('permission_id', $fromId)
+                ->orderBy('user_id')->pluck('user_id')->all();
+            if ($roleIds === [] && $userIds === []) {
+                continue;
             }
 
-            DB::table('role_permissions')
-                ->where('permission_id', $fromId)
-                ->delete();
+            DB::transaction(function () use ($fromId, $toId, $roleIds, $userIds) {
+                $changedUserIds = [];
+                foreach (array_chunk($userIds, 250) as $userChunk) {
+                    $sources = DB::table('user_permission_overrides')
+                        ->when(in_array(DB::getDriverName(), ['mysql', 'mariadb'], true), fn ($query) => $query->forceIndex('PRIMARY'))
+                        ->whereIn('user_id', $userChunk)->where('permission_id', $fromId)
+                        ->orderBy('user_id')->lockForUpdate()->get(['user_id', 'effect']);
+                    if ($sources->isEmpty()) {
+                        continue;
+                    }
 
-            DB::table('user_permission_overrides')
-                ->where('permission_id', $fromId)
-                ->update(['permission_id' => $toId]);
+                    foreach ($sources->groupBy('effect') as $effect => $overrides) {
+                        $rows = $overrides->map(fn ($row) => [
+                            'user_id' => (int) $row->user_id,
+                            'permission_id' => (int) $toId,
+                            'effect' => $effect,
+                        ])->all();
+
+                        // A source deny replaces either effect. A source grant only
+                        // fills an empty slot, preserving any deny present at write time.
+                        $onConflict = $effect === 'deny' ? ['effect'] : ['permission_id'];
+                        DB::table('user_permission_overrides')->upsert($rows, ['user_id', 'permission_id'], $onConflict);
+                    }
+                    $migratedUserIds = $sources->pluck('user_id')->all();
+                    DB::table('user_permission_overrides')->whereIn('user_id', $migratedUserIds)
+                        ->where('permission_id', $fromId)->delete();
+                    array_push($changedUserIds, ...$migratedUserIds);
+                }
+
+                $changedRoleIds = [];
+                foreach (array_chunk($roleIds, 400) as $roleChunk) {
+                    $lockedRoleIds = DB::table('role_permissions')
+                        ->when(in_array(DB::getDriverName(), ['mysql', 'mariadb'], true), fn ($query) => $query->forceIndex('PRIMARY'))
+                        ->whereIn('role_id', $roleChunk)->where('permission_id', $fromId)
+                        ->orderBy('role_id')->lockForUpdate()->pluck('role_id')->all();
+                    if ($lockedRoleIds === []) {
+                        continue;
+                    }
+
+                    // A plain SELECT can see an older transaction snapshot. Always
+                    // materialize the replacement for each currently locked source.
+                    $rows = array_map(
+                        fn ($roleId) => ['role_id' => (int) $roleId, 'permission_id' => (int) $toId],
+                        $lockedRoleIds,
+                    );
+                    // A duplicate is harmless. A missing foreign key must abort
+                    // the transaction before any source grants are removed.
+                    DB::table('role_permissions')->upsert($rows, ['role_id', 'permission_id'], ['permission_id']);
+                    DB::table('role_permissions')->whereIn('role_id', $lockedRoleIds)
+                        ->where('permission_id', $fromId)->delete();
+                    array_push($changedRoleIds, ...$lockedRoleIds);
+                }
+
+                DB::afterCommit(function () use ($changedRoleIds, $changedUserIds) {
+                    foreach ($changedUserIds as $userId) {
+                        foreach (['grant', 'deny'] as $effect) {
+                            Cache::forget('user_permission_overrides:'.$userId.':'.$effect);
+                            request()->attributes->remove('user_permission_service.user_permission_overrides.'.$userId.'.'.$effect);
+                        }
+                    }
+                    self::forgetRolePermissionCaches($changedRoleIds);
+                });
+            });
         }
     }
 
@@ -964,23 +1096,9 @@ class PermissionMatrixService
             return;
         }
 
-        foreach ($codes as $code) {
-            if (! isset($industryCodes[$code])) {
-                continue;
-            }
-            $permissionId = Permission::query()
-                ->where('permission_code', $code)
-                ->value('id');
-            if (! $permissionId) {
-                continue;
-            }
-            foreach ($roleIds as $roleId) {
-                DB::table('role_permissions')->insertOrIgnore([
-                    'role_id' => $roleId,
-                    'permission_id' => $permissionId,
-                ]);
-            }
-        }
+        $codes = array_values(array_filter($codes, static fn (string $code) => isset($industryCodes[$code])));
+        $permissionIds = Permission::query()->whereIn('permission_code', $codes)->pluck('id');
+        self::grantMissingRolePermissions($roleIds->all(), $permissionIds->all());
     }
 
     /**
@@ -1008,12 +1126,7 @@ class PermissionMatrixService
             ->whereIn('role_name', ['Administrator', 'Admin'])
             ->pluck('id');
 
-        foreach ($roleIds->merge($adminRoleIds)->unique() as $roleId) {
-            DB::table('role_permissions')->insertOrIgnore([
-                'role_id' => $roleId,
-                'permission_id' => $notificationId,
-            ]);
-        }
+        self::grantMissingRolePermissions($roleIds->merge($adminRoleIds)->all(), [(int) $notificationId]);
     }
 
     /** Grant shop-debtor queue permissions to Administrator / Admin roles. */
@@ -1031,14 +1144,7 @@ class PermissionMatrixService
             ->whereIn('role_name', ['Administrator', 'Admin'])
             ->pluck('id');
 
-        foreach ($adminRoleIds as $roleId) {
-            foreach ($shopDebtorsIds as $permissionId) {
-                DB::table('role_permissions')->insertOrIgnore([
-                    'role_id' => $roleId,
-                    'permission_id' => $permissionId,
-                ]);
-            }
-        }
+        self::grantMissingRolePermissions($adminRoleIds->all(), $shopDebtorsIds->all());
     }
 
     /** Grant Centrix Payments permissions to Administrator / Admin roles. */
@@ -1056,14 +1162,7 @@ class PermissionMatrixService
             ->whereIn('role_name', ['Administrator', 'Admin'])
             ->pluck('id');
 
-        foreach ($adminRoleIds as $roleId) {
-            foreach ($permissionIds as $permissionId) {
-                DB::table('role_permissions')->insertOrIgnore([
-                    'role_id' => $roleId,
-                    'permission_id' => $permissionId,
-                ]);
-            }
-        }
+        self::grantMissingRolePermissions($adminRoleIds->all(), $permissionIds->all());
     }
 
     /** Copy legacy customers.* shop-debtors grants onto shop_debtors.* queue permissions. */
@@ -1091,14 +1190,7 @@ class PermissionMatrixService
                 ->where('permission_id', $legacyId)
                 ->pluck('role_id');
 
-            foreach ($roleIds as $roleId) {
-                foreach ($newIds as $permissionId) {
-                    DB::table('role_permissions')->insertOrIgnore([
-                        'role_id' => $roleId,
-                        'permission_id' => $permissionId,
-                    ]);
-                }
-            }
+            self::grantMissingRolePermissions($roleIds->all(), $newIds->all());
         }
     }
 
@@ -1124,12 +1216,7 @@ class PermissionMatrixService
             ->where('permission_id', $checkoutId)
             ->pluck('role_id');
 
-        foreach ($roleIds->unique() as $roleId) {
-            DB::table('role_permissions')->insertOrIgnore([
-                'role_id' => $roleId,
-                'permission_id' => $collectId,
-            ]);
-        }
+        self::grantMissingRolePermissions($roleIds->all(), [(int) $collectId]);
     }
 
     /**
@@ -1174,9 +1261,7 @@ class PermissionMatrixService
             ->whereIn('permission_code', array_values(array_unique($codes)))
             ->pluck('id', 'permission_code');
 
-        $rows = [];
-        $seen = [];
-
+        $inserted = 0;
         foreach ($map as $trigger => $adds) {
             $triggerId = $permissions[$trigger] ?? null;
             if (! $triggerId) {
@@ -1186,56 +1271,16 @@ class PermissionMatrixService
             $roleIds = DB::table('role_permissions')
                 ->where('permission_id', $triggerId)
                 ->pluck('role_id');
-
-            foreach ($roleIds as $roleId) {
-                foreach ($adds as $code) {
-                    $permissionId = $permissions[$code] ?? null;
-                    if (! $permissionId) {
-                        continue;
-                    }
-
-                    $key = ((int) $roleId).':'.((int) $permissionId);
-                    if (isset($seen[$key])) {
-                        continue;
-                    }
-                    $seen[$key] = true;
-                    $rows[] = [
-                        'role_id' => (int) $roleId,
-                        'permission_id' => (int) $permissionId,
-                    ];
+            $permissionIds = [];
+            foreach ($adds as $code) {
+                if (isset($permissions[$code])) {
+                    $permissionIds[] = (int) $permissions[$code];
                 }
             }
+
+            $inserted += self::grantMissingRolePermissions($roleIds->all(), $permissionIds);
         }
 
-        if ($rows === []) {
-            return 0;
-        }
-
-        $roleIds = array_values(array_unique(array_column($rows, 'role_id')));
-        $permissionIds = array_values(array_unique(array_column($rows, 'permission_id')));
-        $existing = [];
-        foreach (
-            DB::table('role_permissions')
-                ->whereIn('role_id', $roleIds)
-                ->whereIn('permission_id', $permissionIds)
-                ->get(['role_id', 'permission_id']) as $row
-        ) {
-            $existing[(int) $row->role_id.':'.(int) $row->permission_id] = true;
-        }
-
-        $missing = array_values(array_filter(
-            $rows,
-            static fn (array $row) => ! isset($existing[$row['role_id'].':'.$row['permission_id']]),
-        ));
-
-        foreach (array_chunk($missing, 500) as $chunk) {
-            DB::table('role_permissions')->insertOrIgnore($chunk);
-        }
-
-        if ($missing !== []) {
-            self::forgetRolePermissionCaches($roleIds);
-        }
-
-        return count($missing);
+        return $inserted;
     }
 }
