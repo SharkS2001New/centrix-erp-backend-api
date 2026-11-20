@@ -73,7 +73,7 @@ services:
       RUN_MIGRATIONS_ON_START: "false"
       RUN_PERMISSIONS_SYNC_ON_START: "false"
       AI_PROVIDER: ${AI_PROVIDER:-gemini}
-    command: ["php", "artisan", "queue:work", "--memory=512", "--timeout=3600", "--sleep=1", "--tries=1"]
+    command: ["php", "artisan", "queue:work", "--queue=checkout,kra,exports,default", "--memory=512", "--timeout=7200", "--sleep=1", "--tries=1"]
 
 volumes:
   mysql-data:

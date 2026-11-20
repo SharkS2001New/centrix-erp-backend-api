@@ -2,12 +2,15 @@
 
 namespace App\Models\Driving;
 
+use App\Models\Driving\Concerns\HasBranch;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class DrivingCourse extends Model
 {
+    use HasBranch;
+
     protected $fillable = [
         'organization_id', 'branch_id', 'code', 'name', 'licence_category', 'description',
         'theory_lessons', 'practical_lessons', 'lesson_minutes', 'price', 'registration_fee',

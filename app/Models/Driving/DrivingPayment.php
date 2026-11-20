@@ -2,14 +2,17 @@
 
 namespace App\Models\Driving;
 
+use App\Models\Driving\Concerns\HasBranch;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class DrivingPayment extends Model
 {
+    use HasBranch;
+
     protected $fillable = [
-        'organization_id', 'invoice_id', 'student_id', 'amount', 'method', 'reference',
+        'organization_id', 'branch_id', 'invoice_id', 'student_id', 'amount', 'method', 'reference',
         'received_on', 'received_by', 'provider_confirmed',
     ];
 

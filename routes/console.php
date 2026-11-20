@@ -118,6 +118,11 @@ Schedule::command('erp:send-debt-reminders')
     ->withoutOverlapping()
     ->appendOutputTo(storage_path('logs/debt-reminders.log'));
 
+Schedule::command('erp:send-driving-reminders')
+    ->everyFifteenMinutes()
+    ->withoutOverlapping()
+    ->appendOutputTo(storage_path('logs/driving-reminders.log'));
+
 Schedule::command('erp:close-idle-mobile-rep-attendance')
     ->dailyAt('00:05')
     ->withoutOverlapping()

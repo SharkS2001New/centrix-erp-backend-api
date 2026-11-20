@@ -19,6 +19,7 @@ return [
         'accounting',
         'hr',
         'distribution',
+        'driving',
         'admin',
     ],
 
@@ -272,6 +273,11 @@ return [
                 'pos' => 'Till operations',
                 'reports' => 'Logistics reports',
             ],
+        ],
+        'driving' => [
+            'label' => 'Driving School',
+            'description' => 'Students, lessons, staff, salaries, branches, users, and school settings.',
+            'registry_modules' => ['driving'],
         ],
         'admin' => [
             'label' => 'Administration',
