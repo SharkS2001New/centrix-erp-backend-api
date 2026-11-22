@@ -33,6 +33,15 @@ class LpoSupplierInvoiceController extends Controller
             $query->whereHas('lpo', fn ($lpo) => $lpo->where('organization_id', $orgId));
         }
 
+        $limitedBranch = $this->access()->branchId($user);
+        if ($limitedBranch !== null) {
+            $query->whereHas('lpo', fn ($lpo) => $lpo->where('branch_id', $limitedBranch));
+        } elseif (($rawBranch = $request->input('filter.branch_id', $request->input('branch_id'))) !== null && $rawBranch !== '') {
+            $branchId = (int) $rawBranch;
+            $this->access()->assertBranchInOrganization($user, $branchId, $request);
+            $query->whereHas('lpo', fn ($lpo) => $lpo->where('branch_id', $branchId));
+        }
+
         return $query;
     }
 
@@ -50,6 +59,7 @@ class LpoSupplierInvoiceController extends Controller
             if ($orgId) {
                 $query->where('organization_id', $orgId);
             }
+            $this->access()->applyBranchListFilter($query, $user, $request);
         }
 
         return $query->firstOrFail();

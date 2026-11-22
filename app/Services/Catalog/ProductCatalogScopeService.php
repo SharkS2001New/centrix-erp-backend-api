@@ -141,7 +141,9 @@ class ProductCatalogScopeService
         if ($catalogScope === '') {
             $catalogScope = $existing
                 ? $this->catalogScopeForProduct($existing)
-                : (($data['branch_id'] ?? null) ? 'branch' : 'organization');
+                : ($this->access->branchId($user) !== null || ($data['branch_id'] ?? null)
+                    ? 'branch'
+                    : 'organization');
         }
 
         if ($catalogScope === 'organization') {

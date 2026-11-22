@@ -42,6 +42,10 @@ class BackofficeOrderLineEditController extends Controller
         $sale = Sale::query()
             ->where('organization_id', $user->organization_id)
             ->findOrFail($saleId);
+        app(\App\Services\Auth\UserAccessService::class)->assertBranchAccess(
+            $user,
+            $sale->branch_id !== null ? (int) $sale->branch_id : null,
+        );
 
         $updated = $this->lineEdits->updateLineQuantities(
             $sale,

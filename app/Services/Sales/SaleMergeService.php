@@ -144,6 +144,11 @@ class SaleMergeService
             throw new InvalidArgumentException('Orders must belong to your organization.');
         }
 
+        $limitedBranch = app(\App\Services\Auth\UserAccessService::class)->branchId($user);
+        if ($limitedBranch !== null && (int) ($sale->branch_id ?? 0) !== $limitedBranch) {
+            throw new InvalidArgumentException('Orders must belong to your assigned branch.');
+        }
+
         if (! $this->isMobileOrder($sale)) {
             throw new InvalidArgumentException('Only mobile orders can be merged.');
         }

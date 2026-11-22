@@ -284,6 +284,10 @@ class CustomerReturnController extends Controller
         if ($sale->organization_id !== $request->user()->organization_id) {
             abort(403);
         }
+        app(UserAccessService::class)->assertBranchAccess(
+            $request->user(),
+            $sale->branch_id !== null ? (int) $sale->branch_id : null,
+        );
 
         return response()->json([
             'sale' => $sale,

@@ -110,7 +110,7 @@ class EmployeeController extends BaseResourceController
             $query = Employee::query()->where('is_driving_school_staff', false);
             if ($user) {
                 $this->access()->scopeOrganization($query, $user, 'organization_id', $request);
-                $this->access()->scopeBranchIfLimited($query, $user);
+                $this->access()->applyBranchListFilter($query, $user, $request);
             }
 
             $row = (clone $query)->selectRaw(
@@ -157,7 +157,8 @@ class EmployeeController extends BaseResourceController
         };
 
         if ($orgId) {
-            $branchKey = $this->access()->branchId($user) ?? 'all';
+            $branchKey = $this->access()->branchId($user)
+                ?? ((string) data_get($request->input('filter'), 'branch_id', $request->input('branch_id', '')) ?: 'all');
 
             return response()->json(
                 OrganizationCache::remember(

@@ -21,7 +21,7 @@ class JournalEntryController extends BaseResourceController
     public function index(Request $request)
     {
         $query = JournalEntry::query()
-            ->where('organization_id', $request->user()->organization_id);
+            ->where('organization_id', $this->access()->organizationId($request->user(), $request));
 
         $this->access()->applyBranchListFilter($query, $request->user(), $request);
 
@@ -67,11 +67,8 @@ class JournalEntryController extends BaseResourceController
 
     public function show(Request $request, string $id)
     {
-        $entry = JournalEntry::query()
-            ->with(['lines.account'])
-            ->where('organization_id', $request->user()->organization_id)
-            ->where($this->routeKeyColumn(), $id)
-            ->firstOrFail();
+        $entry = $this->findOrgEntry($request, $id);
+        $entry->load(['lines.account']);
 
         $pendingRequest = ActionRequest::query()
             ->where('organization_id', $request->user()->organization_id)
@@ -120,9 +117,12 @@ class JournalEntryController extends BaseResourceController
 
     protected function findOrgEntry(Request $request, string $id): JournalEntry
     {
-        return JournalEntry::query()
-            ->where('organization_id', $request->user()->organization_id)
-            ->where($this->routeKeyColumn(), $id)
-            ->firstOrFail();
+        $user = $request->user();
+        $query = JournalEntry::query()
+            ->where('organization_id', $this->access()->organizationId($user, $request))
+            ->where($this->routeKeyColumn(), $id);
+        $this->access()->applyBranchListFilter($query, $user, $request);
+
+        return $query->firstOrFail();
     }
 }

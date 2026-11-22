@@ -116,7 +116,8 @@ class CustomerController extends BaseResourceController
         };
 
         if ($orgId) {
-            $branchKey = $this->access()->branchId($user) ?? 'all';
+            $branchKey = $this->access()->branchId($user)
+                ?? ((string) data_get($request->input('filter'), 'branch_id', $request->input('branch_id', '')) ?: 'all');
             $typeKey = $customerTypeFilter !== '' ? $customerTypeFilter : 'all';
 
             return response()->json(

@@ -16,12 +16,14 @@ class JournalEntryLineController extends BaseResourceController
 
     protected function baseQuery(Request $request): Builder
     {
-        $orgId = (int) $request->user()->organization_id;
-
-        return JournalEntryLine::query()
+        $user = $request->user();
+        $query = JournalEntryLine::query()
             ->select('journal_entry_lines.*')
             ->join('journal_entries', 'journal_entries.id', '=', 'journal_entry_lines.journal_entry_id')
-            ->where('journal_entries.organization_id', $orgId);
+            ->where('journal_entries.organization_id', $this->access()->organizationId($user, $request));
+        $this->access()->applyBranchListFilter($query, $user, $request, 'journal_entries.branch_id');
+
+        return $query;
     }
 
     public function store(Request $request)

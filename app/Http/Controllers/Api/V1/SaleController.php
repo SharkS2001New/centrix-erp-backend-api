@@ -43,7 +43,7 @@ class SaleController extends BaseResourceController
         if ($user) {
             $this->access()->scopeOrganization($query, $user, 'sales.organization_id', $request);
             if ($this->scopesByBranch()) {
-                $this->access()->scopeBranchIfLimited($query, $user, 'sales.branch_id');
+                $this->access()->applyBranchListFilter($query, $user, $request, 'sales.branch_id');
             }
         }
 
