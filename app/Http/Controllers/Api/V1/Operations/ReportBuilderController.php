@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1\Operations;
 
 use App\Http\Controllers\Controller;
 use App\Models\CustomReportTemplate;
+use App\Services\Background\BackgroundTaskBranchContext;
 use App\Services\Reports\ReportBuilderService;
 use App\Services\Reports\ReportBuilderSuggestService;
 use Illuminate\Database\QueryException;
@@ -15,6 +16,7 @@ class ReportBuilderController extends Controller
     public function __construct(
         protected ReportBuilderService $builder,
         protected ReportBuilderSuggestService $suggestService,
+        protected BackgroundTaskBranchContext $branchContext,
     ) {}
 
     public function schema(Request $request)
@@ -193,6 +195,7 @@ class ReportBuilderController extends Controller
             'workspace_id' => 'nullable|string|max:50',
         ]);
 
+        $data = $this->branchContext->apply($data, $request);
         $workspaceId = $this->workspaceIdFromRequest($request);
         $spec = $this->builder->validateSpec($data['spec'], $workspaceId);
 
@@ -215,7 +218,10 @@ class ReportBuilderController extends Controller
         $template = $this->findTemplate($request, $templateId);
         $workspaceId = $this->workspaceForTemplate($template, $preferredWorkspace);
         $this->assertTemplateSourceAllowed($template, $workspaceId);
-        $filters = $request->only(['from_date', 'to_date', 'branch_id', 'per_page', 'page']);
+        $filters = $this->branchContext->apply(
+            $request->only(['from_date', 'to_date', 'branch_id', 'per_page', 'page']),
+            $request,
+        );
         $result = $this->builder->run($request->user(), $template->spec, $filters, $workspaceId);
 
         return response()->json($result);

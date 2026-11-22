@@ -1407,9 +1407,8 @@ class DrivingTheoryController extends Controller
                 'student:id,student_number,full_name,branch_id',
             ]);
 
-        if ($branch = (int) $request->input('branch_id', 0)) {
-            $this->driving->assertBranchAccess($request->user(), $branch);
-            $query->whereHas('student', fn ($inner) => $inner->where('branch_id', $branch));
+        if (($branchId = $this->driving->branchFilterId($request->user(), $request)) !== null) {
+            $query->whereHas('student', fn ($inner) => $inner->where('branch_id', $branchId));
         }
         if ($assessmentId = (int) $request->input('assessment_id', 0)) {
             $query->where('assessment_id', $assessmentId);
@@ -1528,6 +1527,11 @@ class DrivingTheoryController extends Controller
             ->orderBy('course_id')
             ->orderBy('sort_order')
             ->orderBy('id');
+        if (($branchId = $this->driving->branchFilterId($request->user(), $request)) !== null) {
+            $query->whereHas('course', fn ($course) => $course->where(function ($scope) use ($branchId) {
+                $scope->where('branch_id', $branchId)->orWhereNull('branch_id');
+            }));
+        }
         if ($courseId = (int) $request->input('course_id')) {
             $query->where('course_id', $courseId);
         }

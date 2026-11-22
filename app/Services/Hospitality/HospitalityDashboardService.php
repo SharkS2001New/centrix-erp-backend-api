@@ -24,9 +24,11 @@ class HospitalityDashboardService
         $isSingleDay = $from === $to;
         $isToday = $isSingleDay && $from === now()->toDateString();
         $priorDay = Carbon::parse($from)->subDay()->toDateString();
+        $branchId = isset($filters['branch_id']) ? (int) $filters['branch_id'] : null;
 
         $roomCounts = HospitalityRoom::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->where('is_active', true)
             ->selectRaw('status, COUNT(*) as cnt')
             ->groupBy('status')
@@ -43,12 +45,14 @@ class HospitalityDashboardService
         $arrivalsQuery = HospitalityReservation::query()
             ->with(['room:id,room_number', 'roomType:id,name'])
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereNotIn('status', ['cancelled', 'no_show', 'checked_out']);
         $this->constrainDateColumn($arrivalsQuery, 'arrival_date', $from, $to);
 
         $departuresQuery = HospitalityReservation::query()
             ->with(['room:id,room_number', 'roomType:id,name'])
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereIn('status', ['checked_in', 'booked']);
         $this->constrainDateColumn($departuresQuery, 'departure_date', $from, $to);
 
@@ -71,17 +75,20 @@ class HospitalityDashboardService
 
         $openFolios = HospitalityFolio::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->where('status', 'open')
             ->count();
 
         $folioBalance = (float) HospitalityFolio::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->where('status', 'open')
             ->sum('balance');
 
         $openFoliosList = HospitalityFolio::query()
             ->with('room:id,room_number')
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->where('status', 'open')
             ->orderByDesc('balance')
             ->limit(8)
@@ -98,6 +105,7 @@ class HospitalityDashboardService
 
         $fnbPaidQuery = HospitalityCheck::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereIn('status', HospitalityCheckService::PAID_STATUSES);
         $this->constrainDateColumn($fnbPaidQuery, 'closed_at', $from, $to);
         $fnbPeriod = $fnbPaidQuery
@@ -106,6 +114,7 @@ class HospitalityDashboardService
 
         $openFnb = HospitalityCheck::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereIn('status', HospitalityCheckService::EDITABLE_STATUSES)
             ->selectRaw('COUNT(*) as cnt, COALESCE(SUM(total),0) as amount, COALESCE(SUM(total - amount_paid),0) as balance')
             ->first();
@@ -113,6 +122,7 @@ class HospitalityDashboardService
         $openChecksList = HospitalityCheck::query()
             ->with('outlet:id,name,code')
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereIn('status', HospitalityCheckService::EDITABLE_STATUSES)
             ->orderByDesc('updated_at')
             ->limit(8)
@@ -131,6 +141,7 @@ class HospitalityDashboardService
         $fnbByOutletQuery = DB::table('hospitality_checks as c')
             ->leftJoin('hospitality_outlets as o', 'o.id', '=', 'c.outlet_id')
             ->where('c.organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('c.branch_id', $branchId))
             ->whereIn('c.status', ['paid', 'settled', 'partially_paid']);
         $this->constrainRawDate(
             $fnbByOutletQuery,
@@ -161,11 +172,13 @@ class HospitalityDashboardService
         $roomNights = 0;
         if (Schema::hasTable('hospitality_folio_charges')) {
             $roomChargeQuery = DB::table('hospitality_folio_charges')
-                ->where('organization_id', $org->id)
+                ->join('hospitality_folios as f', 'f.id', '=', 'hospitality_folio_charges.folio_id')
+                ->where('hospitality_folio_charges.organization_id', $org->id)
+                ->when($branchId !== null, fn ($query) => $query->where('f.branch_id', $branchId))
                 ->where('charge_type', 'room');
             $this->constrainRawDate(
                 $roomChargeQuery,
-                'COALESCE(business_date, posted_at, created_at)',
+                'COALESCE(hospitality_folio_charges.business_date, hospitality_folio_charges.posted_at, hospitality_folio_charges.created_at)',
                 $from,
                 $to,
             );
@@ -176,6 +189,7 @@ class HospitalityDashboardService
         if ($roomNights <= 0 && $isToday) {
             $roomNights = (int) HospitalityFolio::query()
                 ->where('organization_id', $org->id)
+                ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
                 ->where('status', 'open')
                 ->whereNotNull('room_id')
                 ->count();
@@ -209,6 +223,7 @@ class HospitalityDashboardService
 
         $inHouse = HospitalityReservation::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->where('status', 'checked_in')
             ->count();
 

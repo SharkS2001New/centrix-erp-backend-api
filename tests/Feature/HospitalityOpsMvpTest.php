@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Http\Middleware\EnsureOrganizationLicenseActive;
+use App\Models\Branch;
+use App\Models\HospitalityReservation;
 use App\Models\HospitalityRoom;
 use App\Models\HospitalityRoomType;
 use App\Models\Organization;
@@ -165,6 +167,88 @@ class HospitalityOpsMvpTest extends TestCase
         $this->assertSame(10, (int) $range['period_days']);
         $this->assertArrayHasKey('kpis', $range);
         $this->assertArrayHasKey('fnb_today', $range);
+    }
+
+    public function test_global_branch_filter_scopes_hospitality_reservations_dashboard_and_reports(): void
+    {
+        $branchA = Branch::query()->create([
+            'organization_id' => $this->org->id,
+            'branch_code' => 'HOSP-A-'.uniqid(),
+            'branch_name' => 'Hospitality A',
+            'is_active' => true,
+        ]);
+        $branchB = Branch::query()->create([
+            'organization_id' => $this->org->id,
+            'branch_code' => 'HOSP-B-'.uniqid(),
+            'branch_name' => 'Hospitality B',
+            'is_active' => true,
+        ]);
+        $type = HospitalityRoomType::query()->create([
+            'organization_id' => $this->org->id,
+            'code' => 'BR'.random_int(100, 999),
+            'name' => 'Branch room',
+            'base_rate' => 100,
+            'max_occupancy' => 2,
+            'is_active' => true,
+        ]);
+
+        foreach ([[$branchA, 'A'], [$branchB, 'B']] as [$branch, $suffix]) {
+            $room = HospitalityRoom::query()->create([
+                'organization_id' => $this->org->id,
+                'branch_id' => $branch->id,
+                'room_type_id' => $type->id,
+                'room_number' => 'BR-'.$suffix,
+                'status' => 'vacant',
+                'is_active' => true,
+            ]);
+            HospitalityReservation::query()->create([
+                'organization_id' => $this->org->id,
+                'branch_id' => $branch->id,
+                'room_type_id' => $type->id,
+                'room_id' => $room->id,
+                'confirmation_code' => 'HOSP-'.$suffix.'-'.uniqid(),
+                'guest_name' => 'Guest '.$suffix,
+                'arrival_date' => now()->toDateString(),
+                'departure_date' => now()->addDay()->toDateString(),
+                'status' => 'booked',
+            ]);
+        }
+
+        $reservations = $this->getJson('/api/v1/hospitality/reservations?branch_id='.$branchA->id)
+            ->assertOk()
+            ->json('data');
+        $this->assertCount(1, $reservations);
+        $this->assertSame('Guest A', $reservations[0]['guest_name']);
+
+        $dashboard = $this->getJson('/api/v1/hospitality/dashboard?branch_id='.$branchA->id)
+            ->assertOk()
+            ->json();
+        $this->assertSame(1, $dashboard['rooms']['total']);
+        $this->assertSame(1, $dashboard['arrivals_today']);
+
+        $reportRows = $this->getJson('/api/v1/reports/hospitality-occupancy?branch_id='.$branchA->id)
+            ->assertOk()
+            ->json('data');
+        $this->assertCount(1, $reportRows);
+        $this->assertSame('BR-A', $reportRows[0]['room_number']);
+
+        $managerFlashRows = $this->getJson('/api/v1/reports/hospitality-manager-flash?branch_id='.$branchA->id)
+            ->assertOk()
+            ->json('data');
+        $this->assertCount(1, $managerFlashRows);
+
+        $this->user->forceFill([
+            'access_scope' => 'branch',
+            'branch_id' => $branchA->id,
+            'is_admin' => false,
+        ])->save();
+        Sanctum::actingAs($this->user);
+
+        $limitedUserReservations = $this->getJson('/api/v1/hospitality/reservations?branch_id='.$branchB->id)
+            ->assertOk()
+            ->json('data');
+        $this->assertCount(1, $limitedUserReservations);
+        $this->assertSame('Guest A', $limitedUserReservations[0]['guest_name']);
     }
 
     public function test_front_desk_check_in_without_folios_occupies_room(): void

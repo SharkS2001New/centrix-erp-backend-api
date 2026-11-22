@@ -17,6 +17,7 @@ class HospitalityReservationService
         $query = HospitalityReservation::query()
             ->with(['room:id,room_number', 'roomType:id,code,name,base_rate', 'ratePlan:id,code,name,amount'])
             ->where('organization_id', $org->id)
+            ->when(isset($filters['branch_id']), fn ($query) => $query->where('branch_id', (int) $filters['branch_id']))
             ->orderBy('arrival_date')
             ->orderBy('id');
 

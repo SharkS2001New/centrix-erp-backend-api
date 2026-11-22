@@ -24,7 +24,7 @@ class HospitalityPosRoomSaleService
     /**
      * @return list<array<string, mixed>>
      */
-    public function listSellableRooms(Organization $org, ?string $q = null): array
+    public function listSellableRooms(Organization $org, ?string $q = null, ?int $branchId = null): array
     {
         if (! HospitalityServices::enabled($org, 'rooms')) {
             return [];
@@ -33,6 +33,7 @@ class HospitalityPosRoomSaleService
         $query = HospitalityRoom::query()
             ->with(['roomType:id,code,name,base_rate'])
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->where('is_active', true)
             ->whereIn('status', ['vacant', 'clean'])
             ->whereNull('sold_check_id')

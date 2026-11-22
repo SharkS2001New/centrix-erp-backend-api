@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Jobs\GenerateReportExportJob;
+use App\Models\Branch;
 use App\Models\BackgroundTask;
 use App\Models\User;
 use App\Services\Background\BackgroundTaskService;
@@ -82,6 +83,31 @@ class BackgroundTaskRecoveryTest extends TestCase
             ],
             'search_params' => ['page' => 1, 'per_page' => 25],
         ])->assertStatus(409);
+    }
+
+    public function test_queued_export_keeps_the_global_branch_filter(): void
+    {
+        Queue::fake();
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $branch = Branch::query()->create([
+            'organization_id' => (int) $admin->organization_id,
+            'branch_code' => 'EXPORT-'.Str::upper(Str::random(6)),
+            'branch_name' => 'Export branch',
+            'is_active' => true,
+        ]);
+        Sanctum::actingAs($admin);
+
+        $response = $this->postJson('/api/v1/background-tasks/report-export?branch_id='.$branch->id, [
+            'format' => 'csv',
+            'source' => 'product_catalog',
+            'columns' => [
+                ['key' => 'product_code', 'label' => 'Code'],
+            ],
+        ])->assertAccepted();
+
+        $task = BackgroundTask::query()->findOrFail($response->json('task_id'));
+        $this->assertSame($branch->id, $task->payload['search_params']['branch_id']);
     }
 
     public function test_product_catalog_export_job_completes(): void

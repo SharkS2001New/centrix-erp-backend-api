@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Organization;
 use App\Services\Erp\ErpContext;
 use App\Services\Hospitality\HospitalityReservationService;
+use App\Services\Hospitality\HospitalityBranchScope;
 use App\Services\Hospitality\HospitalityServices;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -15,6 +16,7 @@ class HospitalityReservationController extends Controller
     public function __construct(
         protected ErpContext $erp,
         protected HospitalityReservationService $reservations,
+        protected HospitalityBranchScope $branches,
     ) {}
 
     public function index(Request $request)
@@ -30,6 +32,7 @@ class HospitalityReservationController extends Controller
             'overlap_to' => $request->input('overlap_to'),
             'q' => $request->input('q'),
             'per_page' => $request->input('per_page', 50),
+            'branch_id' => $this->branches->filterId($request),
         ]));
     }
 
@@ -52,7 +55,7 @@ class HospitalityReservationController extends Controller
         $row = $this->reservations->create(
             $org,
             $data,
-            $request->user()?->branch_id ? (int) $request->user()->branch_id : null,
+            $this->branches->operationBranchId($request),
         );
 
         return response()->json(['reservation' => $this->reservations->toArray($row)], 201);
@@ -63,6 +66,7 @@ class HospitalityReservationController extends Controller
         $org = $this->org($request);
         $this->assertEnabled($org);
         $row = $this->reservations->find($org, $id);
+        $this->branches->assertRecordBranch($request, $row->branch_id ? (int) $row->branch_id : null);
 
         return response()->json(['reservation' => $this->reservations->toArray($row)]);
     }
@@ -83,6 +87,8 @@ class HospitalityReservationController extends Controller
             'adults' => ['nullable', 'integer', 'min:1', 'max:20'],
             'notes' => ['nullable', 'string', 'max:500'],
         ]);
+        $existing = $this->reservations->find($org, $id);
+        $this->branches->assertRecordBranch($request, $existing->branch_id ? (int) $existing->branch_id : null);
         $row = $this->reservations->update($org, $id, $data);
 
         return response()->json(['reservation' => $this->reservations->toArray($row)]);
@@ -95,6 +101,8 @@ class HospitalityReservationController extends Controller
         $data = $request->validate([
             'status' => ['required', 'in:cancelled,no_show'],
         ]);
+        $existing = $this->reservations->find($org, $id);
+        $this->branches->assertRecordBranch($request, $existing->branch_id ? (int) $existing->branch_id : null);
         $row = $this->reservations->setStatus($org, $id, $data['status']);
 
         return response()->json(['reservation' => $this->reservations->toArray($row)]);

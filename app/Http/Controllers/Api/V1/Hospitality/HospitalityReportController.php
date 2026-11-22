@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1\Hospitality;
 
 use App\Http\Controllers\Controller;
 use App\Services\Erp\ErpContext;
+use App\Services\Hospitality\HospitalityBranchScope;
 use App\Services\Hospitality\HospitalityReportService;
 use Illuminate\Http\Request;
 
@@ -12,6 +13,7 @@ class HospitalityReportController extends Controller
     public function __construct(
         protected ErpContext $erp,
         protected HospitalityReportService $reports,
+        protected HospitalityBranchScope $branches,
     ) {}
 
     public function occupancy(Request $request)
@@ -104,7 +106,7 @@ class HospitalityReportController extends Controller
         $from = $request->input('from') ?? $request->input('sale_date') ?? $request->input('from_date');
         $to = $request->input('to') ?? $request->input('sale_date') ?? $request->input('to_date') ?? $from;
 
-        $result = $this->reports->run($org, $slug, $from, $to);
+        $result = $this->reports->run($org, $slug, $from, $to, $this->branches->filterId($request));
 
         return response()->json([
             'data' => $result['rows'] ?? [],

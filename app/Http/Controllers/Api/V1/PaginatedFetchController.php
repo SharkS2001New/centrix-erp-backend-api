@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Jobs\PaginatedFetchJob;
+use App\Services\Background\BackgroundTaskBranchContext;
 use App\Services\Background\BackgroundTaskService;
 use App\Services\Background\InternalApiPaginator;
 use App\Services\Background\ReportExportSearchParams;
@@ -14,6 +15,7 @@ class PaginatedFetchController extends Controller
     public function __construct(
         protected BackgroundTaskService $tasks,
         protected InternalApiPaginator $paginator,
+        protected BackgroundTaskBranchContext $branchContext,
     ) {}
 
     /** POST /background-tasks/paginated-fetch */
@@ -29,12 +31,13 @@ class PaginatedFetchController extends Controller
         if (isset($data['search_params']) && is_array($data['search_params'])) {
             $data['search_params'] = ReportExportSearchParams::sanitize($data['search_params']);
         }
+        $searchParams = $this->branchContext->apply($data['search_params'] ?? [], $request);
 
         $this->tasks->assertNoBlockingTask($request->user());
 
         $task = $this->tasks->create('paginated_fetch', $request->user(), [
             'path' => $data['path'],
-            'search_params' => $data['search_params'] ?? [],
+            'search_params' => $searchParams,
         ]);
 
         $this->tasks->dispatch(PaginatedFetchJob::class, $task);

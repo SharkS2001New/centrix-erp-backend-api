@@ -977,6 +977,7 @@ class HospitalityCheckService
                 'folio.room:id,room_number',
             ])
             ->where('organization_id', $organizationId)
+            ->when(isset($filters['branch_id']), fn ($query) => $query->where('branch_id', (int) $filters['branch_id']))
             ->orderByDesc('updated_at')
             ->orderByDesc('id');
 
@@ -1111,7 +1112,7 @@ class HospitalityCheckService
      *
      * @return list<HospitalityCheck>
      */
-    public function listCollectible(int $organizationId, ?int $outletId = null): array
+    public function listCollectible(int $organizationId, ?int $outletId = null, ?int $branchId = null): array
     {
         $query = HospitalityCheck::query()
             ->with([
@@ -1121,6 +1122,7 @@ class HospitalityCheckService
                 'payments:id,check_id,method_code,amount,reference,created_at',
             ])
             ->where('organization_id', $organizationId)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereIn('status', self::COLLECTIBLE_STATUSES)
             ->orderByDesc('updated_at')
             ->limit(80);
@@ -1133,9 +1135,9 @@ class HospitalityCheckService
     }
 
     /** @deprecated use listCollectible */
-    public function listHeld(int $organizationId, ?int $outletId = null): array
+    public function listHeld(int $organizationId, ?int $outletId = null, ?int $branchId = null): array
     {
-        return $this->listCollectible($organizationId, $outletId);
+        return $this->listCollectible($organizationId, $outletId, $branchId);
     }
 
     public function recalculate(HospitalityCheck $check): HospitalityCheck
