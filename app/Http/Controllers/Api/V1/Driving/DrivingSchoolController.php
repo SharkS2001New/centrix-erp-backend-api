@@ -3,12 +3,15 @@
 namespace App\Http\Controllers\Api\V1\Driving;
 
 use App\Http\Controllers\Controller;
+use App\Models\Branch;
 use App\Models\Driving\DrivingAssessment;
 use App\Models\Driving\DrivingAttendanceLog;
 use App\Models\Driving\DrivingCourse;
 use App\Models\Driving\DrivingCourseResource;
+use App\Models\Driving\DrivingCurriculumTemplate;
 use App\Models\Driving\DrivingEnrolment;
 use App\Models\Driving\DrivingExamBooking;
+use App\Models\Driving\DrivingExamSetting;
 use App\Models\Driving\DrivingExpense;
 use App\Models\Driving\DrivingFuelLog;
 use App\Models\Driving\DrivingInstructor;
@@ -18,7 +21,11 @@ use App\Models\Driving\DrivingLessonCredit;
 use App\Models\Driving\DrivingNotification;
 use App\Models\Driving\DrivingPayment;
 use App\Models\Driving\DrivingSkillRating;
+use App\Models\Driving\DrivingStaff;
+use App\Models\Driving\DrivingStaffAttendance;
+use App\Models\Driving\DrivingStaffPayItem;
 use App\Models\Driving\DrivingStudent;
+use App\Models\Driving\DrivingStudentDocument;
 use App\Models\Driving\DrivingVehicle;
 use App\Models\Driving\DrivingVehicleService;
 use App\Models\Organization;
@@ -27,14 +34,20 @@ use App\Services\Audit\AuditLogger;
 use App\Services\Driving\DrivingCertificateService;
 use App\Services\Driving\DrivingSchoolService;
 use App\Services\Erp\CapabilityGate;
+use App\Services\Mpesa\MpesaSettingsResolver;
 use App\Services\Notifications\AfricasTalkingSmsService;
 use App\Services\Notifications\NotificationSettingsResolver;
 use App\Services\Notifications\OrganizationMailSender;
+use App\Support\OrganizationPublicStorage;
+use App\Support\StoredPublicFile;
+use App\Support\UploadedImageProcessor;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class DrivingSchoolController extends Controller
@@ -62,7 +75,35 @@ class DrivingSchoolController extends Controller
         $org = $this->organization($request);
 
         return response()->json([
-            'data' => $this->driving->branches($request->user(), $org->id),
+            'data' => $this->driving->branches($request->user(), $org->id)
+                ->map(fn ($branch) => $branch->only([
+                    'id',
+                    'organization_id',
+                    'branch_name',
+                    'branch_code',
+                    'branch_address',
+                    'branch_phone',
+                    'branch_email',
+                    'manager_employee_id',
+                    'branch_type',
+                    'is_active',
+                ]))
+                ->values(),
+        ]);
+    }
+
+    public function branchPerformance(Request $request)
+    {
+        $validated = $request->validate([
+            'from' => ['nullable', 'date'],
+            'to' => ['nullable', 'date'],
+        ]);
+        $org = $this->organization($request);
+        $from = $validated['from'] ?? now()->startOfMonth()->toDateString();
+        $to = $validated['to'] ?? now()->toDateString();
+
+        return response()->json([
+            'data' => $this->driving->branchPerformance($request->user(), $org->id, $from, $to),
         ]);
     }
 
@@ -88,7 +129,7 @@ class DrivingSchoolController extends Controller
         $lean = $request->boolean('lean');
         $query->with([
             'enrolments' => fn ($inner) => $inner->orderByDesc('id'),
-            'enrolments.course:id,code,name',
+            'enrolments.course:id,code,name,licence_category',
             'enrolments.package:id,name',
         ])->orderByDesc('id');
         if ($request->input('format') === 'csv') {
@@ -120,6 +161,100 @@ class DrivingSchoolController extends Controller
         return response()->json($page);
     }
 
+    /**
+     * Active students who genuinely need an outreach reminder today:
+     * a lesson scheduled for today, an overdue balance, or a learner permit
+     * that has expired (or expires within two weeks).
+     */
+    public function studentReminders(Request $request)
+    {
+        $this->organization($request);
+        $students = $this->driving->scoped(DrivingStudent::query(), $request->user(), $request)
+            ->where('status', 'active')
+            ->orderBy('full_name')
+            ->get(['id', 'full_name', 'phone', 'student_number', 'branch_id', 'learner_permit_expires_on']);
+
+        $ids = $students->map(fn (DrivingStudent $student) => (int) $student->id)->all();
+        if ($ids === []) {
+            return response()->json(['data' => []]);
+        }
+
+        $balances = $this->driving->studentBalancesForIds($ids);
+
+        $todayLessons = DrivingLesson::query()
+            ->whereIn('student_id', $ids)
+            ->whereBetween('starts_at', [now()->startOfDay(), now()->endOfDay()])
+            ->whereIn('status', ['scheduled', 'confirmed', 'in_progress'])
+            ->orderBy('starts_at')
+            ->get(['student_id', 'starts_at', 'lesson_type'])
+            ->groupBy('student_id');
+
+        $overdueInvoices = DrivingInvoice::query()
+            ->whereIn('student_id', $ids)
+            ->where('status', 'open')
+            ->whereDate('issued_on', '<=', now()->subDays(14)->toDateString())
+            ->selectRaw('student_id, MIN(issued_on) as oldest_issued_on')
+            ->groupBy('student_id')
+            ->get()
+            ->keyBy('student_id');
+
+        $today = now()->startOfDay();
+        $rows = [];
+        foreach ($students as $student) {
+            $id = (int) $student->id;
+            $lesson = ($todayLessons[$id] ?? collect())->first();
+            $outstanding = round((float) ($balances[$id] ?? 0), 2);
+            $overdue = $overdueInvoices[$id] ?? null;
+            $permitDays = $student->learner_permit_expires_on
+                ? (int) $today->diffInDays($student->learner_permit_expires_on->copy()->startOfDay(), false)
+                : null;
+
+            $reasons = [];
+            if ($lesson) {
+                $reasons[] = 'lesson_today';
+            }
+            if ($outstanding > 0 && $overdue) {
+                $reasons[] = 'overdue_payment';
+            }
+            if ($permitDays !== null && $permitDays <= 14) {
+                $reasons[] = $permitDays < 0 ? 'permit_expired' : 'permit_expiring';
+            }
+            if ($reasons === []) {
+                continue;
+            }
+
+            $rows[] = [
+                'id' => $id,
+                'full_name' => $student->full_name,
+                'phone' => $student->phone,
+                'student_number' => $student->student_number,
+                'branch_id' => $student->branch_id,
+                'reasons' => $reasons,
+                'detail' => [
+                    'lesson_at' => $lesson?->starts_at?->toIso8601String(),
+                    'lesson_type' => $lesson?->lesson_type,
+                    'overdue_outstanding' => $overdue ? $outstanding : 0.0,
+                    'oldest_invoice_on' => $overdue ? Carbon::parse($overdue->oldest_issued_on)->toDateString() : null,
+                    'permit_expires_on' => $student->learner_permit_expires_on?->toDateString(),
+                    'permit_days' => $permitDays,
+                ],
+            ];
+        }
+
+        usort($rows, function (array $a, array $b) {
+            $rank = fn (array $row) => match (true) {
+                in_array('lesson_today', $row['reasons'], true) => 0,
+                in_array('permit_expired', $row['reasons'], true) => 1,
+                in_array('overdue_payment', $row['reasons'], true) => 2,
+                default => 3,
+            };
+
+            return [$rank($a), $a['full_name']] <=> [$rank($b), $b['full_name']];
+        });
+
+        return response()->json(['data' => $rows]);
+    }
+
     public function showStudent(Request $request, DrivingStudent $student)
     {
         $this->findStudent($request, $student);
@@ -133,6 +268,7 @@ class DrivingSchoolController extends Controller
             'assessments.instructor:id,full_name',
             'attendanceLogs' => fn ($query) => $query->latest('recorded_at')->limit(20),
             'credits' => fn ($query) => $query->with('invoice:id,invoice_number,amount,status')->latest('id')->limit(20),
+            'documents' => fn ($query) => $query->latest('id'),
         ]);
         $outstanding = $this->driving->invoiceOutstandingsById($student->invoices);
         $student->invoices->each(function (DrivingInvoice $invoice) use ($outstanding) {
@@ -155,6 +291,88 @@ class DrivingSchoolController extends Controller
         );
 
         return response()->json(['data' => $student]);
+    }
+
+    public function studentDocuments(Request $request, DrivingStudent $student)
+    {
+        $this->findStudent($request, $student);
+
+        return response()->json(['data' => $student->documents()->latest('id')->get()]);
+    }
+
+    public function storeStudentDocument(Request $request, DrivingStudent $student)
+    {
+        $org = $this->organization($request);
+        $this->findStudent($request, $student);
+        $data = $request->validate([
+            'document_type' => ['nullable', Rule::in(['national_id', 'learner_permit', 'passport_photo', 'medical_report', 'certificate', 'other'])],
+            'title' => ['required', 'string', 'max:200'],
+            'notes' => ['nullable', 'string', 'max:500'],
+            'file' => ['required', 'file', 'max:10240', 'mimes:pdf,jpeg,jpg,png,webp,doc,docx'],
+        ]);
+
+        $file = $request->file('file');
+        $directory = OrganizationPublicStorage::path(
+            $org,
+            'driving',
+            'students',
+            (string) $student->id,
+            'documents',
+        );
+        $processor = UploadedImageProcessor::forDocument();
+        if ($processor->isProcessableImage($file)) {
+            $stored = $processor->storePublicImage($file, $directory);
+            $path = $stored['path'];
+            $fileName = $stored['file_name'];
+            $mimeType = $stored['mime_type'];
+            $fileSize = $stored['size'];
+        } else {
+            $path = $file->store($directory, 'public');
+            $fileName = $file->getClientOriginalName();
+            $mimeType = $file->getMimeType();
+            $fileSize = $file->getSize();
+        }
+
+        $document = DrivingStudentDocument::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $student->branch_id,
+            'student_id' => $student->id,
+            'document_type' => $data['document_type'] ?? 'other',
+            'title' => $data['title'],
+            'notes' => $data['notes'] ?? null,
+            'file_path' => $path,
+            'file_name' => $fileName,
+            'mime_type' => $mimeType,
+            'file_size' => $fileSize,
+            'uploaded_by' => $request->user()?->id,
+        ]);
+        $this->audit->logModel($request->user(), 'create', $document);
+
+        return response()->json(['data' => $document], 201);
+    }
+
+    public function deleteStudentDocument(Request $request, DrivingStudent $student, int $document)
+    {
+        $this->findStudent($request, $student);
+        $record = $student->documents()->findOrFail($document);
+        Storage::disk('public')->delete($record->file_path);
+        $this->audit->logModel($request->user(), 'delete', $record);
+        $record->delete();
+
+        return response()->json(['message' => 'Document deleted.']);
+    }
+
+    public function studentDocumentFile(Request $request, DrivingStudent $student, int $document)
+    {
+        $this->findStudent($request, $student);
+        $record = $student->documents()->findOrFail($document);
+        if (! StoredPublicFile::exists($record->file_path)) {
+            abort(Response::HTTP_NOT_FOUND);
+        }
+
+        return StoredPublicFile::response($record->file_path, $record->mime_type ?: 'application/octet-stream', [
+            'Content-Disposition' => 'inline; filename="'.$record->file_name.'"',
+        ]);
     }
 
     public function studentCredits(Request $request, DrivingStudent $student)
@@ -314,27 +532,30 @@ class DrivingSchoolController extends Controller
     public function storeCourse(Request $request)
     {
         $org = $this->organization($request);
-        $data = $request->validate([
-            'code' => ['required', 'string', 'max:40', Rule::unique('driving_courses', 'code')->where('organization_id', $org->id)],
-            'name' => ['required', 'string', 'max:160'],
-            'licence_category' => ['nullable', 'string', 'max:80'],
-            'description' => ['nullable', 'string', 'max:2000'],
-            'theory_lessons' => ['nullable', 'integer', 'min:0', 'max:500'],
-            'practical_lessons' => ['nullable', 'integer', 'min:0', 'max:500'],
-            'lesson_minutes' => ['nullable', 'integer', 'min:15', 'max:480'],
-            'price' => ['required', 'numeric', 'min:0'],
-            'registration_fee' => ['nullable', 'numeric', 'min:0'],
-            'instalment_count' => ['nullable', 'integer', 'min:1', 'max:36'],
-            'branch_id' => ['nullable', 'integer'],
-            'is_active' => ['nullable', 'boolean'],
-        ]);
+        $data = $request->validate($this->courseRules($org->id));
+        $instructorIds = $this->validInstructorIds($request, $org->id, $data['instructor_ids'] ?? []);
+        $templateName = $data['curriculum_template'] ?? null;
+        unset($data['instructor_ids'], $data['curriculum_template']);
         $course = DrivingCourse::query()->create([
             ...$data,
             'organization_id' => $org->id,
             'branch_id' => $this->driving->branchIdForShared($request->user(), $data, $request),
             'is_active' => $data['is_active'] ?? true,
+            'currency' => strtoupper($data['currency'] ?? 'KES'),
         ]);
         $this->audit->logModel($request->user(), 'create', $course);
+        if ($instructorIds) {
+            $course->instructors()->sync($this->instructorPivot($org->id, $instructorIds));
+        }
+        if ($templateName !== null && trim((string) $templateName) !== '') {
+            $template = DrivingCurriculumTemplate::query()->create([
+                'organization_id' => $org->id,
+                'course_id' => $course->id,
+                'name' => trim((string) $templateName),
+                'is_active' => true,
+            ]);
+            $this->audit->logModel($request->user(), 'create', $template);
+        }
         $package = $this->driving->openPackage($course, [
             'name' => 'Standard',
             'price' => $course->price,
@@ -344,34 +565,121 @@ class DrivingSchoolController extends Controller
         ]);
         $this->audit->logModel($request->user(), 'create', $package);
 
-        return response()->json(['data' => $course->load('packages')], 201);
+        return response()->json(['data' => $course->load('packages', 'instructors:id,full_name')], 201);
     }
 
     public function updateCourse(Request $request, DrivingCourse $course)
     {
         $this->owns($request, (int) $course->organization_id, $course->branch_id);
-        $data = $request->validate([
-            'code' => ['sometimes', 'string', 'max:40', Rule::unique('driving_courses', 'code')->where('organization_id', $course->organization_id)->ignore($course->id)],
-            'name' => ['sometimes', 'string', 'max:160'],
-            'licence_category' => ['nullable', 'string', 'max:80'],
-            'description' => ['nullable', 'string', 'max:2000'],
-            'theory_lessons' => ['nullable', 'integer', 'min:0', 'max:500'],
-            'practical_lessons' => ['nullable', 'integer', 'min:0', 'max:500'],
-            'lesson_minutes' => ['nullable', 'integer', 'min:15', 'max:480'],
-            'price' => ['sometimes', 'numeric', 'min:0'],
-            'registration_fee' => ['nullable', 'numeric', 'min:0'],
-            'instalment_count' => ['nullable', 'integer', 'min:1', 'max:36'],
-            'branch_id' => ['nullable', 'integer'],
-            'is_active' => ['nullable', 'boolean'],
-        ]);
+        $data = $request->validate($this->courseRules((int) $course->organization_id, (int) $course->id));
+        $instructorIds = array_key_exists('instructor_ids', $data)
+            ? $this->validInstructorIds($request, (int) $course->organization_id, $data['instructor_ids'] ?? [])
+            : null;
+        $templateName = $data['curriculum_template'] ?? null;
+        unset($data['instructor_ids'], $data['curriculum_template']);
         if (array_key_exists('branch_id', $data)) {
             $data['branch_id'] = $this->driving->branchIdForShared($request->user(), $data, $request);
+        }
+        if (isset($data['currency'])) {
+            $data['currency'] = strtoupper($data['currency']);
         }
         $old = $course->getAttributes();
         $course->update($data);
         $this->audit->logModel($request->user(), 'update', $course, $old);
+        if ($instructorIds !== null) {
+            $course->instructors()->sync($this->instructorPivot((int) $course->organization_id, $instructorIds));
+        }
+        if ($templateName !== null && trim((string) $templateName) !== '') {
+            $template = $course->curriculumTemplates()->firstOrCreate(
+                ['name' => trim((string) $templateName)],
+                ['organization_id' => $course->organization_id, 'is_active' => true],
+            );
+            $course->curriculumTemplates()->whereKeyNot($template->id)->update(['is_active' => false]);
+        }
+
+        return response()->json(['data' => $course->fresh()->load('instructors:id,full_name')]);
+    }
+
+    public function archiveCourse(Request $request, DrivingCourse $course)
+    {
+        $this->owns($request, (int) $course->organization_id, $course->branch_id);
+        $data = $request->validate(['archived' => ['required', 'boolean']]);
+        $old = $course->getAttributes();
+        $course->update([
+            'archived_at' => $data['archived'] ? now() : null,
+            'is_active' => $data['archived'] ? false : $course->is_active,
+        ]);
+        $this->audit->logModel($request->user(), $data['archived'] ? 'archive' : 'restore', $course, $old);
 
         return response()->json(['data' => $course->fresh()]);
+    }
+
+    protected function courseRules(int $organizationId, ?int $ignoreId = null): array
+    {
+        $required = $ignoreId === null ? 'required' : 'sometimes';
+
+        return [
+            'code' => [$required, 'string', 'max:40', Rule::unique('driving_courses', 'code')->where('organization_id', $organizationId)->ignore($ignoreId)],
+            'name' => [$required, 'string', 'max:160'],
+            'licence_category' => ['nullable', 'string', 'max:80'],
+            'category' => ['nullable', 'string', 'max:80'],
+            'subcategory' => ['nullable', 'string', 'max:80'],
+            'description' => ['nullable', 'string', 'max:2000'],
+            'image_url' => ['nullable', 'string', 'max:500'],
+            'theory_lessons' => ['nullable', 'integer', 'min:0', 'max:500'],
+            'practical_lessons' => ['nullable', 'integer', 'min:0', 'max:500'],
+            'lesson_minutes' => ['nullable', 'integer', 'min:15', 'max:480'],
+            'duration_weeks' => ['nullable', 'integer', 'min:0', 'max:520'],
+            'theory_hours' => ['nullable', 'numeric', 'min:0', 'max:5000'],
+            'practical_hours' => ['nullable', 'numeric', 'min:0', 'max:5000'],
+            'attendance_requirement_percent' => ['nullable', 'integer', 'min:0', 'max:100'],
+            'assessment_requirements' => ['nullable', 'array'],
+            'prerequisites' => ['nullable', 'string', 'max:2000'],
+            'certificate_enabled' => ['nullable', 'boolean'],
+            'certificate_title' => ['nullable', 'string', 'max:160'],
+            'currency' => ['nullable', 'string', 'size:3'],
+            'price' => [$required, 'numeric', 'min:0'],
+            'registration_fee' => ['nullable', 'numeric', 'min:0'],
+            'instalment_count' => ['nullable', 'integer', 'min:1', 'max:36'],
+            'branch_id' => ['nullable', 'integer'],
+            'is_active' => ['nullable', 'boolean'],
+            'instructor_ids' => ['nullable', 'array'],
+            'instructor_ids.*' => ['integer'],
+            'curriculum_template' => ['nullable', 'string', 'max:160'],
+        ];
+    }
+
+    protected function instructorPivot(int $organizationId, array $ids): array
+    {
+        $payload = [];
+        foreach ($ids as $id) {
+            $payload[(int) $id] = ['organization_id' => $organizationId];
+        }
+
+        return $payload;
+    }
+
+    protected function validInstructorIds(Request $request, int $organizationId, array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+        if (! $ids) {
+            return [];
+        }
+        $valid = DrivingInstructor::query()
+            ->where('organization_id', $organizationId)
+            ->whereIn('id', $ids)
+            ->where(function ($query) use ($request) {
+                $branchId = app(\App\Services\Auth\UserAccessService::class)->branchId($request->user());
+                if ($branchId !== null) {
+                    $query->where(function ($inner) use ($branchId) {
+                        $inner->where('branch_id', $branchId)->orWhereNull('branch_id');
+                    });
+                }
+            })
+            ->pluck('id')
+            ->all();
+
+        return array_values(array_map('intval', $valid));
     }
 
     public function storePackage(Request $request, DrivingCourse $course)
@@ -432,6 +740,9 @@ class DrivingSchoolController extends Controller
     {
         $this->owns($request, (int) $resource->organization_id, $resource->course?->branch_id);
         $this->audit->logModel($request->user(), 'delete', $resource);
+        if ($resource->file_path) {
+            \Illuminate\Support\Facades\Storage::disk('public')->delete($resource->file_path);
+        }
         $resource->delete();
 
         return response()->json(['data' => true]);
@@ -1024,24 +1335,56 @@ class DrivingSchoolController extends Controller
     {
         $org = $this->organization($request);
         $this->featureEnabled($org, 'assessments');
+        $request->validate([
+            'from' => ['nullable', 'date'],
+            'to' => ['nullable', 'date'],
+            'status' => ['nullable', 'string', 'max:20'],
+            'kind' => ['nullable', Rule::in(['theory', 'practical', 'mock'])],
+            'student_id' => ['nullable', 'integer'],
+        ]);
         $base = $this->driving->scopedViaStudent(
-            DrivingExamBooking::query()->with(['student:id,student_number,full_name', 'enrolment:id,course_id']),
+            DrivingExamBooking::query()->with([
+                'student:id,student_number,full_name,branch_id',
+                'enrolment:id,course_id,package_id,course:id,code,name,licence_category',
+                'instructor:id,full_name',
+                'invoice:id,invoice_number,status,amount',
+            ]),
             $request->user(),
             $request,
         );
+        if ($from = $request->input('from')) {
+            $base->whereDate('scheduled_on', '>=', $from);
+        }
+        if ($to = $request->input('to')) {
+            $base->whereDate('scheduled_on', '<=', $to);
+        }
+        if ($status = $request->input('status')) {
+            if ($status === 'scheduled') {
+                $base->whereIn('status', ['scheduled', 'booked']);
+            } else {
+                $base->where('status', $status);
+            }
+        }
+        if ($kind = $request->input('kind')) {
+            $base->where('kind', $kind);
+        }
+        if ($studentId = (int) $request->input('student_id')) {
+            $base->where('student_id', $studentId);
+        }
         $upcoming = (clone $base)
             ->where('scheduled_on', '>=', now()->toDateString())
-            ->where('status', 'booked')
+            ->whereIn('status', ['draft', 'scheduled', 'booked', 'in_progress'])
             ->orderBy('scheduled_on')
-            ->limit(60)
+            ->orderBy('scheduled_time')
+            ->limit(200)
             ->get();
         $recent = (clone $base)
             ->where(function ($query) {
                 $query->where('scheduled_on', '<', now()->toDateString())
-                    ->orWhere('status', '!=', 'booked');
+                    ->orWhereNotIn('status', ['draft', 'scheduled', 'booked', 'in_progress']);
             })
             ->orderByDesc('scheduled_on')
-            ->limit(60)
+            ->limit(200)
             ->get();
 
         return response()->json(['data' => ['upcoming' => $upcoming, 'recent' => $recent]]);
@@ -1054,10 +1397,16 @@ class DrivingSchoolController extends Controller
         $data = $request->validate([
             'student_id' => ['required', 'integer'],
             'enrolment_id' => ['nullable', 'integer'],
+            'instructor_id' => ['nullable', 'integer'],
             'kind' => ['required', Rule::in(['theory', 'practical', 'mock'])],
+            'status' => ['nullable', Rule::in(['draft', 'scheduled'])],
             'scheduled_on' => ['required', 'date', 'after_or_equal:today'],
             'scheduled_time' => ['nullable', 'string', 'max:10'],
             'location' => ['nullable', 'string', 'max:160'],
+            'licence_category' => ['nullable', 'string', 'max:10'],
+            'examiner' => ['nullable', 'string', 'max:120'],
+            'eligibility' => ['nullable', 'array'],
+            'override_reason' => ['nullable', 'string', 'max:500'],
             'notes' => ['nullable', 'string', 'max:500'],
         ]);
         $student = $this->findStudent($request, DrivingStudent::query()->where('organization_id', $org->id)->whereKey($data['student_id'])->firstOrFail());
@@ -1073,39 +1422,325 @@ class DrivingSchoolController extends Controller
                 ]);
             }
         }
-        $booking = DrivingExamBooking::query()->create([
-            ...$data,
-            'organization_id' => $org->id,
-            'branch_id' => $student->branch_id,
-            'status' => 'booked',
-            'created_by' => $request->user()->id,
-        ]);
+        if (! empty($data['instructor_id'])) {
+            $instructor = DrivingInstructor::query()
+                ->where('organization_id', $org->id)
+                ->whereKey($data['instructor_id'])
+                ->first();
+            if (! $instructor) {
+                throw ValidationException::withMessages([
+                    'instructor_id' => ['Choose an instructor from this school.'],
+                ]);
+            }
+        }
+        $this->assertExamEligibility($data['eligibility'] ?? [], $data['override_reason'] ?? null);
+        $previousAttempts = (int) DrivingExamBooking::query()
+            ->where('organization_id', $org->id)
+            ->where('student_id', $student->id)
+            ->where('kind', $data['kind'])
+            ->whereNotIn('status', ['draft', 'cancelled'])
+            ->max('attempt_number');
+        $licenceCategory = $data['licence_category']
+            ?? ($data['enrolment_id'] ?? null
+                ? DrivingEnrolment::query()->whereKey($data['enrolment_id'])->with('course:id,licence_category')->first()?->course?->licence_category
+                : null);
+        $attemptNumber = $previousAttempts + 1;
+        $isDraft = ($data['status'] ?? 'scheduled') === 'draft';
+        $fee = $isDraft ? 0.0 : $this->examFeeFor($org, $data['kind'], $attemptNumber);
+        $booking = DB::transaction(function () use ($data, $org, $request, $student, $licenceCategory, $attemptNumber, $fee) {
+            $booking = DrivingExamBooking::query()->create([
+                ...$data,
+                'licence_category' => $licenceCategory,
+                'organization_id' => $org->id,
+                'branch_id' => $student->branch_id,
+                'status' => $data['status'] ?? 'scheduled',
+                'attempt_number' => $attemptNumber,
+                'created_by' => $request->user()->id,
+                'fee_amount' => $fee,
+            ]);
+            $booking->update(['reference' => 'EXM-'.str_pad((string) $booking->id, 6, '0', STR_PAD_LEFT)]);
+            $this->invoiceExamFee($org, $request, $booking, $fee, $data['kind'], $attemptNumber);
+
+            return $booking;
+        });
         $this->audit->logModel($request->user(), 'create', $booking);
 
         return response()->json([
-            'data' => $booking->load(['student:id,student_number,full_name']),
-            'message' => 'Examination booked.',
+            'data' => $booking->load(['student:id,student_number,full_name', 'enrolment.course:id,name,licence_category', 'instructor:id,full_name', 'invoice:id,invoice_number,status,amount']),
+            'message' => $booking->status === 'draft' ? 'Examination saved as a draft.' : 'Examination scheduled.',
         ], 201);
+    }
+
+    protected function invoiceExamFee(Organization $org, Request $request, DrivingExamBooking $booking, float $fee, string $kind, int $attemptNumber): ?DrivingInvoice
+    {
+        if ($fee <= 0) {
+            return null;
+        }
+        $invoice = $this->driving->createInvoice($org, $request->user(), [
+            'student_id' => (int) $booking->student_id,
+            'enrolment_id' => $booking->enrolment_id ? (int) $booking->enrolment_id : null,
+            'branch_id' => $booking->branch_id ? (int) $booking->branch_id : null,
+            'kind' => 'exam_fee',
+            'amount' => $fee,
+            'issued_on' => now()->toDateString(),
+            'notes' => sprintf(
+                '%s examination fee · attempt %d · reference %s',
+                ucfirst($kind),
+                $attemptNumber,
+                $booking->reference ?: 'n/a',
+            ),
+        ]);
+        $booking->forceFill(['fee_amount' => $fee, 'invoice_id' => $invoice->id])->save();
+
+        return $invoice;
     }
 
     public function updateExamBooking(Request $request, DrivingExamBooking $examBooking)
     {
         $examBooking->loadMissing('student');
+        $org = $this->organization($request);
+        $this->featureEnabled($org, 'assessments');
         $studentBranch = $examBooking->branch_id ?? $examBooking->student?->branch_id;
         $this->owns($request, (int) $examBooking->organization_id, $studentBranch);
         $data = $request->validate([
-            'status' => ['sometimes', Rule::in(['booked', 'passed', 'failed', 'cancelled'])],
+            'status' => ['sometimes', Rule::in(['draft', 'scheduled', 'booked', 'in_progress', 'completed', 'passed', 'failed', 'absent', 'cancelled'])],
             'score' => ['nullable', 'numeric', 'min:0', 'max:1000'],
             'scheduled_on' => ['sometimes', 'date'],
             'scheduled_time' => ['nullable', 'string', 'max:10'],
             'location' => ['nullable', 'string', 'max:160'],
+            'licence_category' => ['nullable', 'string', 'max:10'],
+            'examiner' => ['nullable', 'string', 'max:120'],
+            'instructor_id' => ['nullable', 'integer'],
+            'practical' => ['nullable', 'array'],
+            'recommendations' => ['nullable', 'string', 'max:5000'],
+            'retake_recommended' => ['nullable', 'boolean'],
+            'eligibility' => ['nullable', 'array'],
+            'override_reason' => ['nullable', 'string', 'max:500'],
             'notes' => ['nullable', 'string', 'max:500'],
+            'notify' => ['nullable', 'boolean'],
         ]);
+        if (! empty($data['instructor_id'])) {
+            $ownsInstructor = DrivingInstructor::query()
+                ->where('organization_id', $org->id)
+                ->whereKey($data['instructor_id'])
+                ->exists();
+            if (! $ownsInstructor) {
+                throw ValidationException::withMessages([
+                    'instructor_id' => ['Choose an instructor from this school.'],
+                ]);
+            }
+        }
+        $this->assertExamEligibility(
+            $data['eligibility'] ?? [],
+            $data['override_reason'] ?? $examBooking->override_reason,
+        );
+        if (array_key_exists('status', $data)) {
+            if ($data['status'] === 'in_progress' && ! $examBooking->started_at) {
+                $data['started_at'] = now();
+            }
+            if (in_array($data['status'], ['completed', 'passed', 'failed', 'absent'], true)) {
+                $data['completed_at'] = now();
+            }
+        }
+        if ($request->boolean('notify')) {
+            $message = sprintf(
+                'Your %s examination on %s%s has been updated. Reference %s.',
+                ucfirst((string) $examBooking->kind),
+                $examBooking->scheduled_on?->format('d M Y') ?? now()->format('d M Y'),
+                $examBooking->scheduled_time ? ' at '.$examBooking->scheduled_time : '',
+                $examBooking->reference ?: 'n/a',
+            );
+            $this->driving->queueNotice(
+                (int) $org->id,
+                (int) $examBooking->student_id,
+                'exam',
+                $message,
+                'driving_exam_booking',
+                (int) $examBooking->id,
+                $examBooking->branch_id ? (int) $examBooking->branch_id : null,
+            );
+            $data['notified_at'] = now();
+        }
+        unset($data['notify']);
+        $wasDraft = $examBooking->status === 'draft';
         $old = $examBooking->only(array_keys($data));
         $examBooking->update($data);
+        if ($wasDraft && ! in_array($examBooking->status, ['draft', 'cancelled'], true) && ! $examBooking->invoice_id) {
+            $fee = $this->examFeeFor($org, (string) $examBooking->kind, (int) $examBooking->attempt_number);
+            $this->invoiceExamFee($org, $request, $examBooking, $fee, (string) $examBooking->kind, (int) $examBooking->attempt_number);
+        }
         $this->audit->logModel($request->user(), 'update', $examBooking, $old);
 
-        return response()->json(['data' => $examBooking->fresh(['student:id,student_number,full_name'])]);
+        return response()->json([
+            'data' => $examBooking->fresh([
+                'student:id,student_number,full_name',
+                'enrolment.course:id,name,licence_category',
+                'instructor:id,full_name',
+                'invoice:id,invoice_number,status,amount',
+            ]),
+        ]);
+    }
+
+    public function examSettings(Request $request)
+    {
+        $org = $this->organization($request);
+        $this->featureEnabled($org, 'assessments');
+
+        return response()->json(['data' => $this->examSettingsPayload($org)]);
+    }
+
+    public function updateExamSettings(Request $request)
+    {
+        $org = $this->organization($request);
+        $this->featureEnabled($org, 'assessments');
+        $data = $request->validate([
+            'pass_mark' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'attempt_limit' => ['nullable', 'integer', 'min:0', 'max:20'],
+            'retake_fee' => ['nullable', 'numeric', 'min:0'],
+            'theory_fee' => ['nullable', 'numeric', 'min:0'],
+            'practical_fee' => ['nullable', 'numeric', 'min:0'],
+            'mock_fee' => ['nullable', 'numeric', 'min:0'],
+            'eligibility' => ['nullable', 'array'],
+            'notifications' => ['nullable', 'array'],
+            'practical_template' => ['nullable', 'array'],
+            'practical_template.*' => ['string', 'max:120'],
+        ]);
+        $defaults = $this->examSettingsDefaults();
+        $settings = DrivingExamSetting::query()->firstOrNew(['organization_id' => $org->id]);
+        $settings->fill([
+            'pass_mark' => $data['pass_mark'] ?? $defaults['pass_mark'],
+            'attempt_limit' => $data['attempt_limit'] ?? $defaults['attempt_limit'],
+            'retake_fee' => $data['retake_fee'] ?? $defaults['retake_fee'],
+            'theory_fee' => $data['theory_fee'] ?? $defaults['theory_fee'],
+            'practical_fee' => $data['practical_fee'] ?? $defaults['practical_fee'],
+            'mock_fee' => $data['mock_fee'] ?? $defaults['mock_fee'],
+            'eligibility' => array_merge($defaults['eligibility'], $data['eligibility'] ?? []),
+            'notifications' => array_merge($defaults['notifications'], $data['notifications'] ?? []),
+            'practical_template' => array_values($data['practical_template'] ?? $defaults['practical_template']),
+        ]);
+        $settings->save();
+        $this->audit->logModel($request->user(), 'update', $settings);
+
+        return response()->json([
+            'data' => $this->examSettingsPayload($org),
+            'message' => 'Examination settings saved.',
+        ]);
+    }
+
+    public function raiseExamRetakeFee(Request $request, DrivingExamBooking $examBooking)
+    {
+        $org = $this->organization($request);
+        $this->featureEnabled($org, 'assessments');
+        $this->featureEnabled($org, 'fees');
+        $examBooking->loadMissing('student');
+        $this->owns($request, (int) $examBooking->organization_id, $examBooking->branch_id ?? $examBooking->student?->branch_id);
+        if ($examBooking->status === 'passed') {
+            throw ValidationException::withMessages([
+                'status' => ['A passed examination does not require a retake fee.'],
+            ]);
+        }
+        $data = $request->validate(['amount' => ['nullable', 'numeric', 'min:0.01']]);
+        $settings = $this->examSettingsPayload($org);
+        $amount = (float) ($data['amount'] ?? $settings['retake_fee']);
+        if ($amount <= 0) {
+            throw ValidationException::withMessages([
+                'amount' => ['Set a retake fee in Examination settings or enter an amount.'],
+            ]);
+        }
+        $invoice = $this->driving->createInvoice($org, $request->user(), [
+            'student_id' => (int) $examBooking->student_id,
+            'enrolment_id' => $examBooking->enrolment_id ? (int) $examBooking->enrolment_id : null,
+            'branch_id' => $examBooking->branch_id ? (int) $examBooking->branch_id : null,
+            'kind' => 'exam_retake',
+            'amount' => $amount,
+            'issued_on' => now()->toDateString(),
+            'notes' => sprintf(
+                'Retake fee · %s examination · attempt %d · reference %s',
+                ucfirst((string) $examBooking->kind),
+                (int) $examBooking->attempt_number,
+                $examBooking->reference ?: 'n/a',
+            ),
+        ]);
+        $examBooking->forceFill([
+            'fee_amount' => $amount,
+            'invoice_id' => $invoice->id,
+        ])->save();
+        $this->audit->logModel($request->user(), 'create', $invoice);
+
+        return response()->json([
+            'data' => $invoice->load('student:id,student_number,full_name'),
+            'message' => 'Retake fee added to the learner\'s invoices.',
+        ], 201);
+    }
+
+    protected function assertExamEligibility(array $eligibility, ?string $overrideReason): void
+    {
+        $failed = collect($eligibility)->contains(
+            fn ($row) => is_array($row) && array_key_exists('passed', $row) && ! $row['passed'],
+        );
+        if ($failed && trim((string) $overrideReason) === '') {
+            throw ValidationException::withMessages([
+                'override_reason' => ['This learner is not eligible for the examination. Record an authorisation reason to override.'],
+            ]);
+        }
+    }
+
+    protected function examSettingsDefaults(): array
+    {
+        return [
+            'pass_mark' => 70,
+            'attempt_limit' => 1,
+            'retake_fee' => 0,
+            'theory_fee' => 0,
+            'practical_fee' => 0,
+            'mock_fee' => 0,
+            'eligibility' => [
+                'enrolment' => true,
+                'theory_progress' => false,
+                'practical_progress' => false,
+                'attendance' => false,
+                'fees' => false,
+                'documents' => false,
+            ],
+            'notifications' => [
+                'on_schedule' => true,
+                'remind_before' => true,
+                'on_result' => true,
+            ],
+            'practical_template' => [
+                'Pre-drive checks',
+                'Vehicle controls',
+                'Moving off and stopping',
+                'Steering and road position',
+                'Observation and mirror use',
+                'Junctions and roundabouts',
+                'Parking',
+                'Hill start',
+                'Emergency stop',
+            ],
+        ];
+    }
+
+    protected function examSettingsPayload(Organization $org): array
+    {
+        $defaults = $this->examSettingsDefaults();
+        $settings = DrivingExamSetting::query()->where('organization_id', $org->id)->first();
+        if (! $settings) {
+            return [...$defaults, 'saved' => false];
+        }
+
+        return [
+            'pass_mark' => (float) $settings->pass_mark,
+            'attempt_limit' => (int) $settings->attempt_limit,
+            'retake_fee' => (float) $settings->retake_fee,
+            'theory_fee' => (float) $settings->theory_fee,
+            'practical_fee' => (float) $settings->practical_fee,
+            'mock_fee' => (float) $settings->mock_fee,
+            'eligibility' => array_merge($defaults['eligibility'], $settings->eligibility ?? []),
+            'notifications' => array_merge($defaults['notifications'], $settings->notifications ?? []),
+            'practical_template' => array_values($settings->practical_template ?: $defaults['practical_template']),
+            'saved' => true,
+        ];
     }
 
     public function storeAssessment(Request $request)
@@ -1521,8 +2156,52 @@ class DrivingSchoolController extends Controller
     {
         $org = $this->organization($request);
         $settings = is_array($org->module_settings) ? ($org->module_settings['driving'] ?? []) : [];
+        $notificationSettings = NotificationSettingsResolver::forOrganization($org);
+        $monthStart = now()->startOfMonth()->toDateString();
+        $monthEnd = now()->endOfMonth()->toDateString();
 
-        return response()->json(['data' => $settings]);
+        return response()->json(['data' => [
+            ...$settings,
+            'school_name' => trim((string) ($settings['school_name'] ?? '')) ?: (string) $org->org_name,
+            'organization' => [
+                'id' => (int) $org->id,
+                'name' => (string) $org->org_name,
+                'code' => (string) $org->company_code,
+                'email' => $org->org_email,
+                'phone' => $org->primary_tel,
+                'secondary_phone' => $org->secondary_tel,
+                'address' => $org->org_address,
+                'pin' => $org->org_pin,
+                'vat_regno' => $org->vat_regno,
+                'primary_color' => Organization::normalizePrimaryColor($org->primary_color),
+                'has_logo' => Organization::logoIsStoredFile($org->logo),
+            ],
+            'counts' => [
+                'branches' => Branch::query()->where('organization_id', $org->id)->where('is_active', true)->count(),
+                'staff' => DrivingStaff::query()->where('organization_id', $org->id)->where('is_active', true)->count(),
+                'students' => DrivingStudent::query()->where('organization_id', $org->id)->where('status', 'active')->count(),
+                'vehicles' => DrivingVehicle::query()->where('organization_id', $org->id)->where('status', '!=', 'inactive')->count(),
+                'instructors' => DrivingInstructor::query()->where('organization_id', $org->id)->where('status', '!=', 'inactive')->count(),
+            ],
+            'messaging_status' => NotificationSettingsResolver::describe($notificationSettings, $org),
+            'queued_messages' => $this->driving->queuedNoticeCount(
+                $org,
+                $this->driving->branchFilterId($request->user(), $request),
+            ),
+            'mpesa_status' => MpesaSettingsResolver::describe(MpesaSettingsResolver::forOrganization($org)),
+            'payroll_snapshot' => [
+                'period' => now()->format('Y-m'),
+                'staff' => DrivingStaff::query()->where('organization_id', $org->id)->where('is_active', true)->count(),
+                'attendance_records' => DrivingStaffAttendance::query()
+                    ->where('organization_id', $org->id)
+                    ->whereBetween('work_date', [$monthStart, $monthEnd])
+                    ->count(),
+                'pay_items' => DrivingStaffPayItem::query()
+                    ->where('organization_id', $org->id)
+                    ->whereDate('period', $monthStart)
+                    ->count(),
+            ],
+        ]]);
     }
 
     public function messagingSettings(Request $request)
@@ -1732,6 +2411,52 @@ class DrivingSchoolController extends Controller
         ]);
     }
 
+    public function sendBulkNotifications(Request $request)
+    {
+        $org = $this->organization($request);
+        $data = $request->validate([
+            'messages' => ['required', 'array', 'min:1', 'max:200'],
+            'messages.*.student_id' => ['required', 'integer', 'distinct'],
+            'messages.*.message' => ['required', 'string', 'max:480'],
+        ]);
+
+        if (! $this->driving->messagingReady($org)) {
+            throw ValidationException::withMessages([
+                'messaging' => "Configure Africa's Talking in Settings → SMS & email first.",
+            ]);
+        }
+
+        $studentIds = collect($data['messages'])->pluck('student_id')->map(fn ($id) => (int) $id);
+        $students = $this->driving->scoped(DrivingStudent::query(), $request->user(), $request)
+            ->whereIn('id', $studentIds)
+            ->get()
+            ->keyBy('id');
+
+        if ($students->count() !== $studentIds->count()) {
+            throw ValidationException::withMessages([
+                'messages' => 'One or more selected students are not available on this branch.',
+            ]);
+        }
+
+        $sent = 0;
+        $failed = 0;
+        foreach ($data['messages'] as $row) {
+            $student = $students->get((int) $row['student_id']);
+            $notice = $this->driving->queueNotice(
+                (int) $org->id,
+                (int) $student->id,
+                'outreach',
+                $row['message'],
+            );
+            $this->driving->dispatchNotice($org, $notice) ? $sent++ : $failed++;
+        }
+
+        return response()->json([
+            'data' => ['sent' => $sent, 'failed' => $failed],
+            'message' => "Sent {$sent} message(s); {$failed} failed.",
+        ]);
+    }
+
     public function sendNotification(Request $request, int $notification)
     {
         $org = $this->organization($request);
@@ -1822,6 +2547,32 @@ class DrivingSchoolController extends Controller
         $settings = is_array($org->module_settings) ? ($org->module_settings['driving'] ?? []) : [];
         $features = is_array($settings['features'] ?? null) ? $settings['features'] : [];
         abort_unless(($features[$feature] ?? true) !== false, 403, 'This driving-school tool is turned off for the organisation.');
+    }
+
+    protected function feesEnabled(Organization $org): bool
+    {
+        $settings = is_array($org->module_settings) ? ($org->module_settings['driving'] ?? []) : [];
+        $features = is_array($settings['features'] ?? null) ? $settings['features'] : [];
+
+        return ($features['fees'] ?? true) !== false;
+    }
+
+    /**
+     * Fee charged when a first attempt is scheduled. Retakes use the retake-fee flow instead.
+     */
+    protected function examFeeFor(Organization $org, string $kind, int $attemptNumber): float
+    {
+        if ($attemptNumber > 1 || ! $this->feesEnabled($org)) {
+            return 0.0;
+        }
+        $settings = $this->examSettingsPayload($org);
+        $fee = match ($kind) {
+            'practical' => $settings['practical_fee'],
+            'mock' => $settings['mock_fee'],
+            default => $settings['theory_fee'],
+        };
+
+        return round((float) $fee, 2);
     }
 
     protected function owns(Request $request, int $organizationId, ?int $branchId = null): void

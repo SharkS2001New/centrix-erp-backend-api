@@ -9,6 +9,7 @@ use App\Models\BackgroundTask;
 use App\Models\Supplier;
 use App\Models\User;
 use App\Services\Background\BackgroundTaskService;
+use App\Services\Auth\UserAccessService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 
@@ -25,7 +26,7 @@ class ImportSuppliersJob implements ShouldQueue
         public string $taskId,
     ) {}
 
-    public function handle(BackgroundTaskService $tasks): void
+    public function handle(BackgroundTaskService $tasks, UserAccessService $access): void
     {
         $task = BackgroundTask::query()->find($this->taskId);
         if ($this->shouldSkipBackgroundTask($task) || ! $tasks->markRunning($task)) {
@@ -96,6 +97,19 @@ class ImportSuppliersJob implements ShouldQueue
 
                     $body['organization_id'] = $organizationId;
                     $body['created_by'] = (int) $user->id;
+                    $limitedBranch = $access->branchId($user);
+                    $rowBranchId = (int) ($row['branch_id'] ?? 0);
+                    if ($limitedBranch !== null) {
+                        if ($rowBranchId > 0 && $rowBranchId !== $limitedBranch) {
+                            throw new \InvalidArgumentException('You can only import suppliers to your branch.');
+                        }
+                        $body['branch_id'] = $limitedBranch;
+                    } elseif ($rowBranchId > 0) {
+                        $access->assertBranchInOrganization($user, $rowBranchId);
+                        $body['branch_id'] = $rowBranchId;
+                    } else {
+                        $body['branch_id'] = null;
+                    }
 
                     Supplier::create($body);
                     if ($codeKey !== '') {

@@ -47,6 +47,15 @@ class WorkspaceSessionLabelTest extends TestCase
         );
     }
 
+    public function test_driving_industry_uses_centrix_driving_product_labels(): void
+    {
+        $this->assertSame('CentrixDriving', WorkspaceSessionLabel::for('driving', 'backoffice', 'driving'));
+        $this->assertSame('CentrixDriving', WorkspaceSessionLabel::for(null, 'backoffice', 'driving'));
+        $this->assertSame('CentrixDriving', WorkspaceSessionLabel::for('backoffice', 'backoffice', 'driving'));
+        $this->assertSame('CentrixManagersApp', WorkspaceSessionLabel::for(null, 'manager', 'driving'));
+        $this->assertSame('CentrixManagersApp', WorkspaceSessionLabel::for('driving', 'manager', 'driving'));
+    }
+
     public function test_hospitality_null_workspace_uses_hotel_backoffice_not_retail_backoffice(): void
     {
         $this->assertSame(

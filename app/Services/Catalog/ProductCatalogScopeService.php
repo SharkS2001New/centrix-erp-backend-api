@@ -4,6 +4,7 @@ namespace App\Services\Catalog;
 
 use App\Models\Branch;
 use App\Models\Product;
+use App\Models\Supplier;
 use App\Models\User;
 use App\Services\Auth\UserAccessService;
 use Illuminate\Database\Eloquent\Builder;
@@ -79,14 +80,27 @@ class ProductCatalogScopeService
             $query->where('products.organization_id', $orgId);
         }
 
-        $filterBranch = $request?->input('filter.branch_id') ?? $request?->input('branch_id');
-        if ($filterBranch !== null && $filterBranch !== '') {
-            return $this->scopeVisibleToBranch($query, (int) $orgId, (int) $filterBranch);
+        $limitedBranch = $this->access->branchId($user);
+        if ($limitedBranch !== null) {
+            $filterBranch = $request?->input('filter.branch_id') ?? $request?->input('branch_id');
+            if ($filterBranch !== null && $filterBranch !== '') {
+                $branchId = (int) $filterBranch;
+                if ($orgId) {
+                    $this->assertBranchInOrganization((int) $orgId, $branchId);
+                }
+                if ($branchId !== $limitedBranch) {
+                    abort(403, 'You can only access your assigned branch.');
+                }
+            }
+            return $orgId ? $this->scopeVisibleToBranch($query, (int) $orgId, $limitedBranch) : $query;
         }
 
-        $limitedBranch = $this->access->branchId($user);
-        if ($limitedBranch !== null && $orgId) {
-            return $this->scopeVisibleToBranch($query, $orgId, $limitedBranch);
+        $filterBranch = $request?->input('filter.branch_id') ?? $request?->input('branch_id');
+        if ($filterBranch !== null && $filterBranch !== '' && $orgId) {
+            $branchId = (int) $filterBranch;
+            $this->assertBranchInOrganization((int) $orgId, $branchId);
+
+            return $this->scopeVisibleToBranch($query, (int) $orgId, $branchId);
         }
 
         return $query;
@@ -138,6 +152,21 @@ class ProductCatalogScopeService
             }
             $data['branch_id'] = null;
 
+            $supplierId = $data['supplier_id'] ?? $existing?->supplier_id;
+            if ($supplierId !== null && $supplierId !== '') {
+                $supplier = Supplier::query()
+                    ->whereKey((int) $supplierId)
+                    ->where('organization_id', $orgId)
+                    ->whereNull('branch_id')
+                    ->whereNull('deleted_at')
+                    ->exists();
+                if (! $supplier) {
+                    throw ValidationException::withMessages([
+                        'supplier_id' => ['Organization-wide products must use an organization-wide supplier.'],
+                    ]);
+                }
+            }
+
             return $data;
         }
 
@@ -171,6 +200,23 @@ class ProductCatalogScopeService
         }
 
         $data['branch_id'] = $branchId;
+
+        $supplierId = $data['supplier_id'] ?? $existing?->supplier_id;
+        if ($supplierId !== null && $supplierId !== '') {
+            $supplier = Supplier::query()
+                ->whereKey((int) $supplierId)
+                ->where('organization_id', $orgId)
+                ->where(function (Builder $visible) use ($branchId) {
+                    $visible->whereNull('branch_id')->orWhere('branch_id', $branchId);
+                })
+                ->whereNull('deleted_at')
+                ->exists();
+            if (! $supplier) {
+                throw ValidationException::withMessages([
+                    'supplier_id' => ['The selected supplier is not available at this branch.'],
+                ]);
+            }
+        }
 
         return $data;
     }

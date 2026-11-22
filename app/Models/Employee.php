@@ -67,6 +67,7 @@ class Employee extends Model
         'auto_approve_overtime',
         'monthly_overtime_amount',
         'is_active',
+        'is_driving_school_staff',
         'work_weekdays',
         'bank_lunch_as_work',
     ];
@@ -75,6 +76,7 @@ class Employee extends Model
 
     protected $casts = [
         'is_active' => 'boolean',
+        'is_driving_school_staff' => 'boolean',
         'pays_sha' => 'boolean',
         'pays_nssf' => 'boolean',
         'pays_housing_levy' => 'boolean',

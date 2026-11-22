@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Branch;
 use App\Models\Product;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
@@ -44,6 +45,54 @@ class LowStockReportTest extends TestCase
 
         $codes = collect($response->json('data'))->pluck('product_code')->all();
         $this->assertContains($product->product_code, $codes);
+    }
+
+    public function test_low_stock_report_without_branch_id_covers_all_branches(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+
+        $second = Branch::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_code' => 'LS2',
+            'branch_name' => 'Low Stock Second Branch',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+
+        $product = Product::query()
+            ->where('organization_id', $admin->organization_id)
+            ->whereNull('deleted_at')
+            ->orderByDesc('id')
+            ->firstOrFail();
+
+        DB::table('current_stock')->updateOrInsert(
+            [
+                'product_code' => $product->product_code,
+                'branch_id' => $second->id,
+            ],
+            [
+                'shop_quantity' => 0,
+                'store_quantity' => 0,
+            ],
+        );
+
+        DB::table('current_stock')
+            ->where('product_code', $product->product_code)
+            ->where('branch_id', '!=', $second->id)
+            ->update(['shop_quantity' => 0, 'store_quantity' => 0]);
+
+        $product->update([
+            'low_stock_alert_enabled' => false,
+            'reorder_point' => 0,
+        ]);
+
+        $response = $this->getJson('/api/v1/reports/low-stock?per_page=200');
+        $response->assertOk();
+
+        $row = collect($response->json('data'))->firstWhere('product_code', $product->product_code);
+        $this->assertNotNull($row);
+        $this->assertNull($row['branch_id']);
     }
 
     public function test_stock_on_hand_report_includes_products_without_current_stock_row(): void

@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Supplier;
+use App\Models\Branch;
 use App\Models\User;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
@@ -68,5 +69,55 @@ class SupplierStoreAutoCodeTest extends TestCase
         $response->assertCreated();
         $expected = 'SUP-'.str_pad((string) ($max + 1), 3, '0', STR_PAD_LEFT);
         $this->assertSame($expected, $response->json('supplier_code'));
+    }
+
+    public function test_suppliers_obey_branch_scope_for_create_list_and_show(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $orgId = (int) $admin->organization_id;
+        $branchTwo = Branch::query()->create([
+            'organization_id' => $orgId,
+            'branch_code' => 'SUP-BR2',
+            'branch_name' => 'Supplier Branch Two',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+
+        $branchUser = User::create([
+            'organization_id' => $orgId,
+            'branch_id' => (int) $admin->branch_id,
+            'role_id' => $admin->role_id,
+            'username' => 'branchesupplier',
+            'email' => 'branchesupplier@example.com',
+            'password' => bcrypt('secret'),
+            'full_name' => 'Branch Supplier User',
+            'is_admin' => 0,
+            'access_scope' => 'branch',
+            'is_active' => true,
+        ]);
+
+        Sanctum::actingAs($branchUser);
+
+        $created = $this->postJson('/api/v1/suppliers', [
+            'supplier_name' => 'Assigned Supplier',
+        ])->assertCreated();
+
+        $createdId = (int) $created->json('id');
+        $this->assertSame((int) $admin->branch_id, (int) $created->json('branch_id'));
+
+        $other = Supplier::query()->create([
+            'supplier_code' => 'SUP-BR2-ONLY',
+            'supplier_name' => 'Other Branch Supplier',
+            'organization_id' => $orgId,
+            'branch_id' => $branchTwo->id,
+        ]);
+
+        $codes = collect($this->getJson('/api/v1/suppliers?per_page=200')->assertOk()->json('data'))
+            ->pluck('supplier_code')
+            ->all();
+
+        $this->assertContains((string) $created->json('supplier_code'), $codes);
+        $this->assertNotContains('SUP-BR2-ONLY', $codes);
+        $this->getJson('/api/v1/suppliers/'.$other->id)->assertNotFound();
     }
 }

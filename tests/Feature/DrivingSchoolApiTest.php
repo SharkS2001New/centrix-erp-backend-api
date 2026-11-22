@@ -10,14 +10,19 @@ use App\Models\Driving\DrivingLesson;
 use App\Models\Driving\DrivingNotification;
 use App\Models\Driving\DrivingPayment;
 use App\Models\Driving\DrivingRefund;
+use App\Models\Driving\DrivingStaff;
 use App\Models\Driving\DrivingStudent;
+use App\Models\Driving\DrivingStudentDocument;
+use App\Models\Employee;
 use App\Models\Organization;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -481,6 +486,59 @@ class DrivingSchoolApiTest extends TestCase
             ->count());
     }
 
+    public function test_student_reminders_only_include_actions_due_today_or_overdue(): void
+    {
+        [$admin, $org] = $this->enableDriving();
+        Sanctum::actingAs($admin);
+
+        $lessonStudent = $this->student($org, (int) $admin->branch_id, '0712345001');
+        $overdueStudent = $this->student($org, (int) $admin->branch_id, '0712345002');
+        $quietStudent = $this->student($org, (int) $admin->branch_id, '0712345003');
+
+        $instructor = $this->postJson('/api/v1/driving-school/instructors', [
+            'full_name' => 'Reminder Instructor',
+        ])->assertCreated()->json('data');
+
+        DrivingLesson::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $admin->branch_id,
+            'student_id' => $lessonStudent->id,
+            'instructor_id' => $instructor['id'],
+            'lesson_type' => 'practical',
+            'starts_at' => now()->startOfDay()->addHours(10),
+            'ends_at' => now()->startOfDay()->addHours(11),
+            'status' => 'scheduled',
+        ]);
+
+        DrivingInvoice::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $admin->branch_id,
+            'student_id' => $overdueStudent->id,
+            'invoice_number' => 'INV-REM-'.uniqid(),
+            'kind' => 'course',
+            'amount' => 1500,
+            'status' => 'open',
+            'issued_on' => now()->subDays(20)->toDateString(),
+        ]);
+
+        $rows = collect($this->getJson('/api/v1/driving-school/students/reminders')->assertOk()->json('data'));
+
+        $lessonRow = $rows->firstWhere('id', $lessonStudent->id);
+        $this->assertNotNull($lessonRow);
+        $this->assertContains('lesson_today', $lessonRow['reasons']);
+
+        $overdueRow = $rows->firstWhere('id', $overdueStudent->id);
+        $this->assertNotNull($overdueRow);
+        $this->assertContains('overdue_payment', $overdueRow['reasons']);
+        $this->assertEquals(1500, $overdueRow['detail']['overdue_outstanding']);
+        $this->assertNull($rows->firstWhere('id', $quietStudent->id), 'Students without a due action are not listed.');
+
+        $other = $this->branch($org, 'BRR', 'Branch Reminders');
+        $staff = $this->branchUser($org, (int) $other->id);
+        Sanctum::actingAs($staff);
+        $this->assertCount(0, $this->getJson('/api/v1/driving-school/students/reminders')->assertOk()->json('data'));
+    }
+
     public function test_org_wide_admin_gets_branch_picker_and_can_filter_records(): void
     {
         [$admin, $org] = $this->enableDriving();
@@ -522,6 +580,80 @@ class DrivingSchoolApiTest extends TestCase
         $forced = collect($this->getJson('/api/v1/driving-school/students?branch_id='.$other->id)->assertOk()->json('data'));
         $this->assertCount(1, $forced);
         $this->assertSame((int) $admin->branch_id, (int) $forced->first()['branch_id']);
+    }
+
+    public function test_branch_performance_lists_all_branches_for_org_wide_users_and_one_for_branch_staff(): void
+    {
+        [$admin, $org] = $this->enableDriving();
+        $other = $this->branch($org, 'BPF', 'Performance Branch');
+        $manager = Employee::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $other->id,
+            'employee_code' => 'EMP-BPF-1',
+            'first_name' => 'Perf',
+            'last_name' => 'Manager',
+            'full_name' => 'Perf Manager',
+            'employment_status' => 'active',
+            'employment_type' => 'permanent',
+            'is_active' => true,
+        ]);
+        $other->update(['manager_employee_id' => $manager->id]);
+        $this->student($org, (int) $other->id, '0794440001');
+        $this->student($org, (int) $other->id, '0794440002');
+
+        Sanctum::actingAs($admin);
+
+        $payload = $this->getJson('/api/v1/driving-school/branches/performance')->assertOk()->json('data');
+        $rows = collect($payload['branches']);
+        $row = $rows->firstWhere('id', (int) $other->id);
+
+        $this->assertNotNull($row);
+        $this->assertSame('Performance Branch', $row['name']);
+        $this->assertSame('Perf Manager', $row['manager_name']);
+        $this->assertSame(2, $row['active_students']);
+        $this->assertSame(0.0, (float) $row['collected']);
+        $this->assertGreaterThanOrEqual(2, $payload['totals']['active_students']);
+        $this->assertSame(count($rows), $payload['totals']['branches']);
+
+        $drivingManager = DrivingStaff::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $other->id,
+            'staff_number' => 'DRV-'.uniqid(),
+            'full_name' => 'Driving Manager',
+            'employment_status' => 'active',
+            'is_active' => true,
+        ]);
+        $this->putJson('/api/v1/driving-school/branches/'.$other->id, [
+            'manager_staff_id' => $drivingManager->id,
+        ])->assertOk();
+        $this->assertSame('Driving Manager', $other->fresh()->settings['manager_name'] ?? null);
+
+        $withManager = collect($this->getJson('/api/v1/driving-school/branches/performance')->assertOk()->json('data.branches'))
+            ->firstWhere('id', (int) $other->id);
+        $this->assertSame('Driving Manager', $withManager['manager_name']);
+
+        $staff = $this->branchUser($org, (int) $admin->branch_id, [
+            'driving.branches.view',
+            'driving.branches.edit',
+            'driving.branches.create',
+        ]);
+        Sanctum::actingAs($staff);
+
+        $ownRows = collect($this->getJson('/api/v1/driving-school/branches/performance')->assertOk()->json('data.branches'));
+        $this->assertCount(1, $ownRows);
+        $this->assertSame((int) $admin->branch_id, (int) $ownRows->first()['id']);
+
+        $this->putJson('/api/v1/driving-school/branches/'.$other->id, ['branch_name' => 'Not allowed'])
+            ->assertForbidden();
+        $this->postJson('/api/v1/driving-school/branches', ['branch_name' => 'Another branch'])
+            ->assertForbidden();
+        $this->putJson('/api/v1/driving-school/branches/'.$admin->branch_id, ['branch_name' => 'Renamed HQ'])
+            ->assertOk()
+            ->assertJsonPath('branch_name', 'Renamed HQ');
+
+        $outsider = $this->branchUser($org, (int) $admin->branch_id, ['driving.students.view']);
+        Sanctum::actingAs($outsider);
+        $this->getJson('/api/v1/driving-school/branches/performance')->assertForbidden();
     }
 
     public function test_cross_branch_instructor_is_refused_for_lessons_and_assessments(): void
@@ -653,21 +785,51 @@ class DrivingSchoolApiTest extends TestCase
             'phone' => '0712000001',
             'job_title' => 'Instructor',
             'employment_type' => 'permanent',
-            'hire_date' => now()->toDateString(),
+            'hire_date' => now()->startOfMonth()->toDateString(),
             'base_salary' => 30000,
             'monthly_allowance' => 5000,
             'branch_id' => $hrBranch->id,
         ])->assertCreated()->json('data');
         $this->assertMatchesRegularExpression('/^DRV-\d{4}$/', (string) $staff['employee_code']);
+        $this->assertDatabaseHas('driving_staff', [
+            'id' => $staff['id'],
+            'staff_number' => $staff['employee_code'],
+        ]);
+        $this->assertDatabaseMissing('employees', ['employee_code' => $staff['employee_code']]);
+
+        $staffViewer = $this->branchUser($org, (int) $hrBranch->id, ['driving.staff.view']);
+        Sanctum::actingAs($staffViewer);
+        $staffView = $this->getJson('/api/v1/driving-school/staff')->assertOk();
+        $staffViewRow = $staffView->json('data.0');
+        $this->assertArrayNotHasKey('base_salary', $staffViewRow);
+        $this->assertArrayNotHasKey('salary_due', $staffViewRow);
+        $this->assertEquals(0, $staffView->json('summary.payroll_total'));
+        Sanctum::actingAs($admin);
 
         $period = now()->format('Y-m');
         $scope = 'period='.$period.'&branch_id='.$hrBranch->id;
+        $netPay = app(\App\Services\Payroll\KenyaStatutoryCalculator::class)
+            ->calculateMonthly(35000, 0, 0, (int) $org->id)['net_pay'];
+        $this->postJson('/api/v1/driving-school/staff/'.$staff['id'].'/salary-payments', [
+            'period' => $period,
+            'amount' => 10000,
+        ])->assertStatus(422)->assertJsonValidationErrors('period');
+
+        $run = $this->postJson('/api/v1/driving-school/payroll/generate', [
+            'period' => $period,
+        ])->assertCreated()->json('data');
+        $this->assertSame('draft', $run['status']);
+        $this->postJson('/api/v1/driving-school/payroll/runs/'.$run['id'].'/approve')
+            ->assertOk()
+            ->assertJsonPath('data.status', 'approved');
+
         $list = $this->getJson('/api/v1/driving-school/staff?'.$scope)->assertOk()->json();
         $row = collect($list['data'])->firstWhere('id', $staff['id']);
-        $this->assertEquals(35000, (float) $row['salary_due']);
+        $this->assertEquals(35000, (float) $row['gross_pay']);
+        $this->assertEquals($netPay, (float) $row['salary_due']);
         $this->assertEquals(0, (float) $row['paid_this_period']);
         $this->assertSame(1, (int) $list['summary']['staff_count']);
-        $this->assertEquals(35000, (float) $list['summary']['payroll_total']);
+        $this->assertEquals($netPay, (float) $list['summary']['payroll_total']);
 
         $this->postJson('/api/v1/driving-school/staff/'.$staff['id'].'/salary-payments', [
             'period' => $period,
@@ -675,16 +837,22 @@ class DrivingSchoolApiTest extends TestCase
             'method' => 'mpesa',
             'reference' => 'QKA123',
         ])->assertCreated();
+        $this->postJson('/api/v1/driving-school/staff/'.$staff['id'].'/salary-payments', [
+            'period' => $period,
+            'amount' => $netPay,
+        ])->assertStatus(422)->assertJsonValidationErrors('amount');
 
         $after = collect($this->getJson('/api/v1/driving-school/staff?'.$scope)->assertOk()->json('data'))
             ->firstWhere('id', $staff['id']);
         $this->assertEquals(10000, (float) $after['paid_this_period']);
-        $this->assertEquals(25000, (float) $after['balance_this_period']);
+        $this->assertEquals($netPay - 10000, (float) $after['balance_this_period']);
 
         $summary = $this->getJson('/api/v1/driving-school/payroll/summary?'.$scope)->assertOk()->json();
         $this->assertSame(1, (int) $summary['staff_count']);
+        $this->assertSame(1, (int) $summary['active_staff_count']);
+        $this->assertSame(1, (int) $summary['eligible_count']);
         $this->assertEquals(10000, (float) $summary['paid_total']);
-        $this->assertEquals(25000, (float) $summary['outstanding_total']);
+        $this->assertEquals($netPay - 10000, (float) $summary['outstanding_total']);
 
         $payments = $this->getJson('/api/v1/driving-school/staff/'.$staff['id'].'/salary-payments?period='.$period)->assertOk()->json();
         $this->assertCount(1, $payments['data']);
@@ -697,14 +865,150 @@ class DrivingSchoolApiTest extends TestCase
         $this->deleteJson('/api/v1/driving-school/salary-payments/'.$paymentId)->assertForbidden();
 
         Sanctum::actingAs($admin);
-        $this->deleteJson('/api/v1/driving-school/salary-payments/'.$paymentId)->assertNoContent();
         $this->postJson('/api/v1/driving-school/staff/'.$staff['id'].'/salary-payments', [
             'period' => $period,
-            'amount' => 1000,
+            'amount' => $netPay - 10000,
         ])->assertCreated();
+        $this->assertSame(
+            'paid',
+            $this->getJson('/api/v1/driving-school/payroll/summary?'.$scope)->assertOk()->json('run.status'),
+        );
+        $this->deleteJson('/api/v1/driving-school/salary-payments/'.$paymentId)->assertStatus(422);
         $this->deleteJson('/api/v1/driving-school/staff/'.$staff['id'])
             ->assertStatus(422)
-            ->assertJsonValidationErrors('employee');
+            ->assertJsonValidationErrors('staff');
+    }
+
+    public function test_staff_attendance_and_pay_adjustments_flow_into_the_salary_run(): void
+    {
+        [$admin, $org] = $this->enableDriving();
+        $branch = $this->branch($org, 'BRPAY', 'Payroll Branch');
+        Sanctum::actingAs($admin);
+
+        $staff = $this->postJson('/api/v1/driving-school/staff', [
+            'full_name' => 'Peter Mechanic',
+            'phone' => '0712000011',
+            'job_title' => 'Mechanic',
+            'hire_date' => now()->startOfMonth()->toDateString(),
+            'base_salary' => 30000,
+            'monthly_allowance' => 0,
+            'branch_id' => $branch->id,
+        ])->assertCreated()->json('data');
+
+        $today = now()->toDateString();
+        $this->postJson('/api/v1/driving-school/staff/attendance', [
+            'staff_id' => $staff['id'],
+            'date' => $today,
+            'status' => 'present',
+            'check_in' => '08:00',
+            'check_out' => '17:00',
+            'overtime_hours' => 3,
+        ])->assertCreated();
+
+        $register = $this->getJson('/api/v1/driving-school/staff/attendance?date='.$today)
+            ->assertOk()
+            ->json();
+        $row = collect($register['data'])->firstWhere('id', $staff['id']);
+        $this->assertSame('present', $row['status']);
+        $this->assertSame('08:00', $row['check_in']);
+        $this->assertSame('17:00', $row['check_out']);
+        $this->assertSame(9.0, (float) $row['hours_worked']);
+        $this->assertSame('manual', $row['source']);
+        $this->assertEquals(3, (float) $row['overtime_hours']);
+        $this->assertSame(1, (int) $register['summary']['present']);
+        $this->assertSame(1, (int) $register['month_summary'][0]['days_recorded']);
+
+        $this->postJson('/api/v1/driving-school/staff/attendance/sync-devices', ['date' => $today])
+            ->assertOk()
+            ->assertJsonPath('events', 0);
+
+        $otherDay = now()->startOfMonth()->addDay()->toDateString();
+        $this->postJson('/api/v1/driving-school/staff/attendance/day', [
+            'date' => $otherDay,
+            'entries' => [[
+                'staff_id' => $staff['id'],
+                'status' => 'absent',
+                'overtime_hours' => 5,
+            ]],
+        ])->assertOk()->assertJsonPath('saved', 1);
+
+        $this->assertDatabaseHas('driving_staff_attendance', [
+            'staff_id' => $staff['id'],
+            'status' => 'absent',
+            'overtime_hours' => 0,
+        ]);
+
+        $period = now()->format('Y-m');
+        $this->postJson('/api/v1/driving-school/staff/'.$staff['id'].'/pay-items', [
+            'period' => $period,
+            'type' => 'overtime',
+            'amount' => 4000,
+            'hours' => 4,
+            'description' => 'Weekend callouts',
+        ])->assertCreated();
+        $this->postJson('/api/v1/driving-school/staff/'.$staff['id'].'/pay-items', [
+            'period' => $period,
+            'type' => 'commission',
+            'amount' => 2500,
+        ])->assertCreated();
+        $this->postJson('/api/v1/driving-school/staff/'.$staff['id'].'/pay-items', [
+            'period' => $period,
+            'type' => 'advance',
+            'amount' => 1500,
+        ])->assertCreated();
+        $this->postJson('/api/v1/driving-school/staff/'.$staff['id'].'/pay-items', [
+            'period' => $period,
+            'type' => 'deduction',
+            'amount' => 500,
+            'description' => 'Uniform',
+        ])->assertCreated();
+
+        $items = $this->getJson('/api/v1/driving-school/staff/'.$staff['id'].'/pay-items?period='.$period)
+            ->assertOk()
+            ->json();
+        $this->assertCount(4, $items['data']);
+        $this->assertEquals(4000, (float) $items['summary']['overtime_pay']);
+        $this->assertEquals(2500, (float) $items['summary']['commissions']);
+        $this->assertEquals(1500, (float) $items['summary']['cash_advance']);
+        $this->assertEquals(500, (float) $items['summary']['other_deductions']);
+        $this->assertFalse($items['locked']);
+
+        $run = $this->postJson('/api/v1/driving-school/payroll/generate', [
+            'period' => $period,
+        ])->assertCreated()->json('data');
+
+        $expected = app(\App\Services\Payroll\KenyaStatutoryCalculator::class)
+            ->calculateMonthly(36500, 2000, 0, (int) $org->id);
+        $line = collect($this->getJson('/api/v1/driving-school/payroll/runs/'.$run['id'])->assertOk()->json('lines'))
+            ->firstWhere('staff_id', (int) $staff['id']);
+        $this->assertEquals(36500, (float) $line['gross_pay']);
+        $this->assertEquals(4000, (float) $line['overtime_pay']);
+        $this->assertEquals(2500, (float) $line['commissions']);
+        $this->assertEquals(1500, (float) $line['cash_advance']);
+        $this->assertEquals(500, (float) $line['other_deductions']);
+        $this->assertEquals((float) $expected['net_pay'], (float) $line['net_pay']);
+        $this->assertSame(2, (int) ($line['attendance']['days_recorded'] ?? 0));
+
+        $this->postJson('/api/v1/driving-school/staff/'.$staff['id'].'/pay-items', [
+            'period' => $period,
+            'type' => 'bonus',
+            'amount' => 1000,
+        ])->assertStatus(422)->assertJsonValidationErrors('period');
+        $this->postJson('/api/v1/driving-school/staff/attendance', [
+            'staff_id' => $staff['id'],
+            'date' => $today,
+            'status' => 'leave',
+        ])->assertStatus(422)->assertJsonValidationErrors('date');
+
+        $viewer = $this->branchUser($org, (int) $branch->id, ['driving.staff.view']);
+        Sanctum::actingAs($viewer);
+        $this->getJson('/api/v1/driving-school/staff/attendance?date='.$today)->assertOk();
+        $this->postJson('/api/v1/driving-school/staff/attendance', [
+            'staff_id' => $staff['id'],
+            'date' => $today,
+            'status' => 'present',
+        ])->assertForbidden();
+        $this->getJson('/api/v1/driving-school/staff/'.$staff['id'].'/pay-items')->assertForbidden();
     }
 
     public function test_staff_endpoints_follow_role_permissions(): void
@@ -723,6 +1027,12 @@ class DrivingSchoolApiTest extends TestCase
         $this->getJson('/api/v1/driving-school/staff')->assertForbidden();
         $this->getJson('/api/v1/driving-school/branches')->assertForbidden();
 
+        $branchPayrollCreator = $this->branchUser($org, (int) $admin->branch_id, ['driving.payroll.create']);
+        Sanctum::actingAs($branchPayrollCreator);
+        $this->postJson('/api/v1/driving-school/payroll/generate', [
+            'period' => now()->format('Y-m'),
+        ])->assertForbidden();
+
         $userViewer = $this->branchUser($org, (int) $admin->branch_id, ['driving.users.view']);
         Sanctum::actingAs($userViewer);
         $this->getJson('/api/v1/driving-school/users')->assertOk();
@@ -733,6 +1043,96 @@ class DrivingSchoolApiTest extends TestCase
             'full_name' => 'Blocked User',
             'password' => 'Password123!',
         ])->assertForbidden();
+    }
+
+    public function test_driving_roles_screen_only_exposes_driving_permissions(): void
+    {
+        [$admin, $org] = $this->enableDriving();
+        Sanctum::actingAs($admin);
+
+        $matrix = $this->getJson('/api/v1/driving-school/roles/permissions/matrix')->assertOk()->json();
+        $codes = collect($matrix['permissions'] ?? [])->pluck('permission_code')->all();
+
+        $this->assertNotEmpty($matrix['groups'] ?? []);
+        foreach ($matrix['groups'] as $group) {
+            $this->assertSame('driving', $group['module']);
+        }
+        foreach ($matrix['applications'] ?? [] as $application) {
+            foreach ($application['modules'] as $module) {
+                $this->assertSame('driving', $module['module']);
+            }
+        }
+        $this->assertContains('driving.exams.bank', $codes);
+        $this->assertFalse(collect($codes)->contains(
+            fn ($code) => str_starts_with((string) $code, 'admin.'),
+        ));
+
+        $role = Role::query()->create([
+            'role_name' => 'Driving examiner '.uniqid(),
+            'scope' => 'branch',
+            'organization_id' => $org->id,
+            'is_active' => true,
+        ]);
+        $drivingId = (int) Permission::query()->where('permission_code', 'driving.exams.bank')->value('id');
+        $adminId = (int) Permission::query()->where('permission_code', 'admin.roles.view')->value('id');
+
+        $this->putJson('/api/v1/driving-school/roles/'.$role->id.'/permissions', [
+            'permission_ids' => [$drivingId, $adminId],
+        ])->assertOk();
+
+        $saved = DB::table('role_permissions')
+            ->where('role_id', $role->id)
+            ->pluck('permission_id')
+            ->map(fn ($v) => (int) $v)
+            ->all();
+        $this->assertContains($drivingId, $saved);
+        $this->assertNotContains($adminId, $saved);
+
+        $listedIds = collect($this->getJson('/api/v1/driving-school/roles?per_page=200')->assertOk()->json('data'))
+            ->pluck('id')
+            ->map(fn ($v) => (int) $v)
+            ->all();
+        $this->assertContains((int) $role->id, $listedIds);
+    }
+
+    public function test_driving_user_can_sign_in_with_web_and_manager_channels(): void
+    {
+        [$admin, $org] = $this->enableDriving();
+        $user = $this->branchUser($org, (int) $admin->branch_id, ['driving.students.view']);
+        $user->update(['login_channels' => ['backoffice', 'manager']]);
+
+        $service = app(\App\Services\Auth\UserLoginChannelService::class);
+        $fresh = $user->fresh();
+
+        // No exception means the stored channels authorize both product sign-ins.
+        $service->assertCanLogin($fresh, 'backoffice');
+        $service->assertCanLogin($fresh, 'manager');
+
+        $this->expectException(\Illuminate\Validation\ValidationException::class);
+        $service->assertCanLogin($fresh, 'mobile');
+    }
+
+    public function test_legacy_driving_employee_rows_are_hidden_from_general_hr(): void
+    {
+        [$admin, $org] = $this->enableDriving();
+        $legacy = Employee::query()->create([
+            'organization_id' => $org->id,
+            'employee_code' => 'DRV-9000',
+            'first_name' => 'Legacy',
+            'last_name' => 'Driving Staff',
+            'full_name' => 'Legacy Driving Staff',
+            'employment_status' => 'active',
+            'employment_type' => 'permanent',
+            'base_salary' => 25000,
+            'is_active' => true,
+            'is_driving_school_staff' => true,
+            'created_at' => now(),
+        ]);
+        Sanctum::actingAs($admin);
+
+        $employees = $this->getJson('/api/v1/employees?per_page=200')->assertOk()->json('data');
+        $this->assertNotContains('DRV-9000', collect($employees)->pluck('employee_code')->all());
+        $this->getJson('/api/v1/employees/'.$legacy->id)->assertNotFound();
     }
 
     public function test_certificate_is_issued_only_after_the_course_is_complete(): void
@@ -997,6 +1397,95 @@ class DrivingSchoolApiTest extends TestCase
         $notice = DrivingNotification::query()->where('student_id', $student->id)->firstOrFail();
         $this->assertSame('queued', $notice->status);
         $this->assertNull($notice->sent_at);
+    }
+
+    public function test_bulk_reminders_send_immediately_to_selected_students(): void
+    {
+        [$admin, $org] = $this->enableDriving();
+        Sanctum::actingAs($admin);
+
+        $first = $this->student($org, (int) $admin->branch_id, '0715000001');
+        $second = $this->student($org, (int) $admin->branch_id, '0715000002');
+        $quiet = $this->student($org, (int) $admin->branch_id, '0715000003');
+        $payload = [
+            'messages' => [
+                ['student_id' => $first->id, 'message' => 'Hi Faith, an overdue balance is due.'],
+                ['student_id' => $second->id, 'message' => 'Hi James, an overdue balance is due.'],
+            ],
+        ];
+
+        $this->postJson('/api/v1/driving-school/notifications/bulk-send', $payload)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('messaging');
+
+        $this->patchJson('/api/v1/driving-school/messaging', [
+            'sms_enabled' => true,
+            'africas_talking_username' => 'centrix',
+            'africas_talking_api_key' => 'atsk_secret_123456',
+            'africas_talking_sender_id' => 'CENTRIX',
+        ])->assertOk();
+
+        \Illuminate\Support\Facades\Http::fake([
+            'api.africastalking.com/*' => \Illuminate\Support\Facades\Http::response(['SMSMessageData' => ['Message' => 'Sent']], 201),
+        ]);
+
+        $this->postJson('/api/v1/driving-school/notifications/bulk-send', $payload)
+            ->assertOk()
+            ->assertJsonPath('data.sent', 2)
+            ->assertJsonPath('data.failed', 0);
+
+        foreach ([$first, $second] as $student) {
+            $notice = DrivingNotification::query()
+                ->where('organization_id', $org->id)
+                ->where('student_id', $student->id)
+                ->where('template', 'outreach')
+                ->firstOrFail();
+            $this->assertSame('sent', $notice->status);
+            $this->assertNotNull($notice->sent_at);
+        }
+
+        $this->assertSame(0, DrivingNotification::query()->where('student_id', $quiet->id)->count());
+        $this->getJson('/api/v1/driving-school/messaging')->assertOk()->assertJsonPath('data.queued_count', 0);
+    }
+
+    public function test_student_documents_can_be_uploaded_viewed_and_deleted(): void
+    {
+        [$admin, $org] = $this->enableDriving();
+        Sanctum::actingAs($admin);
+        Storage::fake('public');
+
+        $student = $this->student($org, (int) $admin->branch_id, '0716000001');
+
+        $created = $this->post('/api/v1/driving-school/students/'.$student->id.'/documents', [
+            'document_type' => 'learner_permit',
+            'title' => 'Learner permit copy',
+            'notes' => 'Front and back',
+            'file' => UploadedFile::fake()->create('permit.pdf', 80, 'application/pdf'),
+        ])->assertCreated()
+            ->assertJsonPath('data.title', 'Learner permit copy')
+            ->assertJsonPath('data.document_type', 'learner_permit')
+            ->json('data');
+
+        Storage::disk('public')->assertExists($created['file_path']);
+
+        $this->getJson('/api/v1/driving-school/students/'.$student->id.'/documents')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.title', 'Learner permit copy');
+
+        $this->getJson('/api/v1/driving-school/students/'.$student->id)
+            ->assertOk()
+            ->assertJsonCount(1, 'data.documents');
+
+        $this->get('/api/v1/driving-school/students/'.$student->id.'/documents/'.$created['id'].'/file')
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf');
+
+        $this->deleteJson('/api/v1/driving-school/students/'.$student->id.'/documents/'.$created['id'])
+            ->assertOk();
+
+        Storage::disk('public')->assertMissing($created['file_path']);
+        $this->assertSame(0, DrivingStudentDocument::query()->where('student_id', $student->id)->count());
     }
 
     public function test_branch_staff_cannot_change_messaging_settings(): void

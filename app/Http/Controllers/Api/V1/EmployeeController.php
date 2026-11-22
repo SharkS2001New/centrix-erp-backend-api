@@ -54,7 +54,9 @@ class EmployeeController extends BaseResourceController
             ]
             : $this->employeeRelations();
 
-        $query = Employee::query()->with($relations);
+        $query = Employee::query()
+            ->where('is_driving_school_staff', false)
+            ->with($relations);
         $user = $request->user();
         if ($user) {
             $this->access()->scopeOrganization($query, $user, 'organization_id', $request);
@@ -105,7 +107,7 @@ class EmployeeController extends BaseResourceController
         $ttl = max(60, min(300, (int) config('cache.hub_summary_ttl', 120)));
 
         $build = function () use ($request, $user) {
-            $query = Employee::query();
+            $query = Employee::query()->where('is_driving_school_staff', false);
             if ($user) {
                 $this->access()->scopeOrganization($query, $user, 'organization_id', $request);
                 $this->access()->scopeBranchIfLimited($query, $user);

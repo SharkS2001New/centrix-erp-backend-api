@@ -55,6 +55,11 @@ class DrivingStudent extends Model
         return $this->hasMany(DrivingLessonCredit::class, 'student_id');
     }
 
+    public function documents(): HasMany
+    {
+        return $this->hasMany(DrivingStudentDocument::class, 'student_id');
+    }
+
     public function preferredInstructor(): BelongsTo
     {
         return $this->belongsTo(DrivingInstructor::class, 'preferred_instructor_id');

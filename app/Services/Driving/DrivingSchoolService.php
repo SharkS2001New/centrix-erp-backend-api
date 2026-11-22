@@ -18,6 +18,7 @@ use App\Models\Driving\DrivingRefund;
 use App\Models\Driving\DrivingSkillRating;
 use App\Models\Driving\DrivingStudent;
 use App\Models\Driving\DrivingVehicle;
+use App\Models\Employee;
 use App\Models\Organization;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
@@ -1442,6 +1443,155 @@ class DrivingSchoolService
             })
             ->values()
             ->all();
+    }
+
+    /**
+     * Multi-branch overview for the Branches screen: one row per branch the
+     * signed-in user can work with, with period activity, money and compliance.
+     *
+     * @return array{from: string, to: string, branches: list<array<string, mixed>>, totals: array<string, mixed>}
+     */
+    public function branchPerformance(User $user, int $organizationId, string $from, string $to): array
+    {
+        $fromDate = Carbon::parse($from)->startOfDay();
+        $toDate = Carbon::parse($to)->endOfDay();
+        $fromDay = $fromDate->toDateString();
+        $toDay = $toDate->toDateString();
+
+        $branches = $this->branches($user, $organizationId);
+        $branchIds = $branches->pluck('id')->map(fn ($id) => (int) $id)->all();
+
+        $students = DrivingStudent::query()
+            ->where('organization_id', $organizationId)
+            ->whereIn('branch_id', $branchIds)
+            ->where('status', 'active')
+            ->selectRaw('branch_id, COUNT(*) as total')
+            ->groupBy('branch_id')
+            ->pluck('total', 'branch_id');
+
+        $enrolments = DrivingEnrolment::query()
+            ->where('organization_id', $organizationId)
+            ->whereIn('branch_id', $branchIds)
+            ->whereBetween('enrolled_on', [$fromDay, $toDay])
+            ->selectRaw('branch_id, COUNT(*) as total')
+            ->groupBy('branch_id')
+            ->pluck('total', 'branch_id');
+
+        $lessons = DrivingLesson::query()
+            ->where('organization_id', $organizationId)
+            ->whereIn('branch_id', $branchIds)
+            ->whereBetween('starts_at', [$fromDate, $toDate])
+            ->whereNotIn('status', ['cancelled'])
+            ->selectRaw("branch_id, COUNT(*) as total, SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) as completed")
+            ->groupBy('branch_id')
+            ->get()
+            ->keyBy('branch_id');
+
+        $instructors = DrivingInstructor::query()
+            ->where('organization_id', $organizationId)
+            ->whereIn('branch_id', $branchIds)
+            ->whereNotIn('status', ['inactive'])
+            ->selectRaw('branch_id, COUNT(*) as total')
+            ->groupBy('branch_id')
+            ->pluck('total', 'branch_id');
+
+        $soon = now()->addDays(14)->toDateString();
+        $vehicles = DrivingVehicle::query()
+            ->where('organization_id', $organizationId)
+            ->whereIn('branch_id', $branchIds)
+            ->whereNotIn('status', ['inactive'])
+            ->selectRaw("branch_id, COUNT(*) as total,
+                SUM(CASE WHEN status = 'available' THEN 1 ELSE 0 END) as available,
+                SUM(CASE WHEN (insurance_expires_on IS NOT NULL AND insurance_expires_on <= ?)
+                    OR (inspection_expires_on IS NOT NULL AND inspection_expires_on <= ?)
+                    THEN 1 ELSE 0 END) as compliance_due", [$soon, $soon])
+            ->groupBy('branch_id')
+            ->get()
+            ->keyBy('branch_id');
+
+        $payments = DrivingPayment::query()
+            ->where('organization_id', $organizationId)
+            ->whereIn('branch_id', $branchIds)
+            ->whereBetween('received_on', [$fromDay, $toDay])
+            ->selectRaw('branch_id, SUM(amount) as total')
+            ->groupBy('branch_id')
+            ->pluck('total', 'branch_id');
+
+        $refunds = DrivingRefund::query()
+            ->where('organization_id', $organizationId)
+            ->whereIn('branch_id', $branchIds)
+            ->whereBetween('refunded_on', [$fromDay, $toDay])
+            ->selectRaw('branch_id, SUM(amount) as total')
+            ->groupBy('branch_id')
+            ->pluck('total', 'branch_id');
+
+        $managerIds = $branches->pluck('manager_employee_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+        $managers = $managerIds === []
+            ? collect()
+            : Employee::query()
+                ->where('organization_id', $organizationId)
+                ->whereIn('id', $managerIds)
+                ->get(['id', 'full_name', 'first_name', 'middle_name', 'last_name'])
+                ->keyBy(fn (Employee $employee) => (int) $employee->id);
+
+        $rows = $branches->map(function (Branch $branch) use ($students, $enrolments, $lessons, $instructors, $vehicles, $payments, $refunds, $managers, $organizationId) {
+            $id = (int) $branch->id;
+            $settings = is_array($branch->settings) ? $branch->settings : [];
+            $managerName = trim((string) ($settings['manager_name'] ?? ''));
+            if ($managerName === '') {
+                $manager = $managers->get((int) $branch->manager_employee_id);
+                $managerName = trim((string) ($manager->full_name ?? implode(' ', array_filter([
+                    $manager?->first_name,
+                    $manager?->middle_name,
+                    $manager?->last_name,
+                ]))));
+            }
+
+            $lessonRow = $lessons->get($id);
+            $vehicleRow = $vehicles->get($id);
+
+            return [
+                'id' => $id,
+                'name' => $branch->branch_name,
+                'code' => $branch->branch_code,
+                'manager_name' => $managerName !== '' ? $managerName : null,
+                'manager_staff_id' => isset($settings['manager_staff_id'])
+                    ? (int) $settings['manager_staff_id']
+                    : ((int) $branch->manager_employee_id ?: null),
+                'phone' => $branch->branch_phone,
+                'email' => $branch->branch_email,
+                'address' => $branch->branch_address,
+                'branch_type' => $branch->branch_type,
+                'is_active' => (bool) $branch->is_active,
+                'active_students' => (int) ($students[$id] ?? 0),
+                'enrolments' => (int) ($enrolments[$id] ?? 0),
+                'lessons' => (int) ($lessonRow?->total ?? 0),
+                'completed_lessons' => (int) ($lessonRow?->completed ?? 0),
+                'instructors' => (int) ($instructors[$id] ?? 0),
+                'vehicles' => (int) ($vehicleRow?->total ?? 0),
+                'vehicles_available' => (int) ($vehicleRow?->available ?? 0),
+                'compliance_due' => (int) ($vehicleRow?->compliance_due ?? 0),
+                'collected' => round((float) ($payments[$id] ?? 0) - (float) ($refunds[$id] ?? 0), 2),
+                'outstanding' => $this->organizationOutstanding($organizationId, $id),
+            ];
+        })->values()->all();
+
+        $totals = [
+            'branches' => count($rows),
+            'active_branches' => count(array_filter($rows, fn (array $row) => $row['is_active'])),
+            'collected' => round(array_sum(array_column($rows, 'collected')), 2),
+            'outstanding' => round(array_sum(array_column($rows, 'outstanding')), 2),
+        ];
+        foreach (['active_students', 'enrolments', 'lessons', 'completed_lessons', 'instructors', 'vehicles', 'vehicles_available', 'compliance_due'] as $key) {
+            $totals[$key] = array_sum(array_column($rows, $key));
+        }
+
+        return [
+            'from' => $fromDay,
+            'to' => $toDay,
+            'branches' => $rows,
+            'totals' => $totals,
+        ];
     }
 
     /**

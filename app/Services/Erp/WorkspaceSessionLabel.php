@@ -22,6 +22,17 @@ class WorkspaceSessionLabel
             return 'CentrixAsMobile';
         }
 
+        // Driving School product branding: the web shell is CentrixDriving and its manager
+        // app is CentrixManagersApp (the shared Manager app keeps its own label elsewhere).
+        if ($industry === 'driving') {
+            if ($loginChannel === UserLoginChannelService::MANAGER) {
+                return 'CentrixManagersApp';
+            }
+            if (in_array($workspaceId, ['', 'driving', 'backoffice', 'pos'], true)) {
+                return 'CentrixDriving';
+            }
+        }
+
         // Dedicated mobile apps: channel label wins over any leftover web workspace id.
         if ($loginChannel === UserLoginChannelService::CENTRIX_AS_MOBILE) {
             return 'CentrixAsMobile';

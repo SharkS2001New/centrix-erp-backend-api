@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\ApprovalAction;
 use App\Models\ActionRequest;
+use App\Models\Branch;
 use App\Models\LpoMst;
 use App\Models\LpoStatus;
 use App\Models\LpoSupplierInvoice;
@@ -200,6 +201,11 @@ class LpoModuleService
             ? collect()
             : \App\Models\Supplier::query()->whereIn('id', $supplierIds)->get()->keyBy('id');
 
+        $branchIds = $lpos->pluck('branch_id')->filter()->unique()->values()->all();
+        $branchNames = $branchIds === []
+            ? collect()
+            : Branch::query()->whereIn('id', $branchIds)->pluck('branch_name', 'id');
+
         $workflow = app(LpoWorkflowService::class);
         $pendingApprovals = $this->pendingApprovalRequestsForLpos($lpoNos, $organizationId);
         $lastRejections = $this->lastRejectedApprovalsForLpos($lpoNos, $organizationId);
@@ -209,6 +215,7 @@ class LpoModuleService
             $creators,
             $paymentsByLpo,
             $suppliers,
+            $branchNames,
             $workflow,
             $organizationId,
             $pendingApprovals,
@@ -240,6 +247,8 @@ class LpoModuleService
                 'po_number' => $this->formatPoNumber((int) ($lpo->lpo_seq ?? $lpoNo), $orderDate),
                 'supplier_id' => (int) $lpo->supplier_id,
                 'supplier_name' => $supplier?->supplier_name,
+                'branch_id' => $lpo->branch_id !== null ? (int) $lpo->branch_id : null,
+                'branch_name' => $lpo->branch_id !== null ? $branchNames->get($lpo->branch_id) : null,
                 'reference_number' => $lpo->reference_number,
                 'order_date' => $orderDate,
                 'created_at' => $lpo->created_at,
@@ -427,6 +436,10 @@ class LpoModuleService
             'lpo_no' => (int) $lpo->lpo_no,
             'lpo_seq' => (int) ($lpo->lpo_seq ?? $lpo->lpo_no),
             'po_number' => $this->formatPoNumber((int) ($lpo->lpo_seq ?? $lpo->lpo_no), $lpo->created_at ?? $lpo->sent_at),
+            'branch_id' => $lpo->branch_id !== null ? (int) $lpo->branch_id : null,
+            'branch_name' => $lpo->branch_id !== null
+                ? Branch::query()->whereKey($lpo->branch_id)->value('branch_name')
+                : null,
             'supplier_id' => (int) $lpo->supplier_id,
             'supplier_name' => $lpo->supplier?->supplier_name,
             'reference_number' => $lpo->reference_number,

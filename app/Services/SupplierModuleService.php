@@ -75,12 +75,19 @@ class SupplierModuleService
         });
     }
 
-    public function summary(Supplier $supplier): array
+    public function summary(Supplier $supplier, ?Request $request = null): array
     {
         // Lean batch path — avoid N× LpoModuleService::summary (full lines/products per LPO).
-        $lpos = LpoMst::query()
+        $lpoQuery = LpoMst::query()
             ->where('supplier_id', $supplier->id)
-            ->whereNull('deleted_at')
+            ->whereNull('deleted_at');
+
+        $user = $request?->user();
+        if ($user) {
+            app(UserAccessService::class)->applyBranchListFilter($lpoQuery, $user, $request);
+        }
+
+        $lpos = $lpoQuery
             ->orderByDesc('lpo_no')
             ->limit(150)
             ->get();
@@ -290,9 +297,26 @@ class SupplierModuleService
         $supplierPayload = $supplier->toArray();
         $supplierPayload['current_balance'] = $currentBalance;
 
-        $payments = SupplierPayment::query()
+        $paymentsQuery = SupplierPayment::query()
             ->with(['paymentMethod', 'paidByUser', 'supplierInvoice'])
-            ->where('supplier_id', $supplier->id)
+            ->where('supplier_id', $supplier->id);
+
+        if ($user) {
+            $access = app(UserAccessService::class);
+            $limitedBranch = $access->branchId($user);
+            if ($limitedBranch !== null) {
+                $paymentsQuery->where(function ($inner) use ($limitedBranch, $lpoNos) {
+                    $inner->where('branch_id', $limitedBranch);
+                    if ($lpoNos !== []) {
+                        $inner->orWhereIn('lpo_no', $lpoNos);
+                    }
+                });
+            } else {
+                $access->applyBranchListFilter($paymentsQuery, $user, $request);
+            }
+        }
+
+        $payments = $paymentsQuery
             ->orderByDesc('date_paid')
             ->orderByDesc('id')
             ->limit(150)

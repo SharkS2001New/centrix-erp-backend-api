@@ -3,6 +3,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use App\Models\Branch;
 
 class Supplier extends Model
 {
@@ -12,9 +13,14 @@ class Supplier extends Model
     protected $fillable = [
         'supplier_code', 'supplier_name', 'contact_person', 'email', 'phone',
         'alternate_phone', 'address', 'town', 'tax_pin', 'terms_of_payment', 'additional_info',
-        'contacts', 'organization_id', 'is_active', 'created_by', 'deleted_by', 'deleted_at',
+        'contacts', 'organization_id', 'branch_id', 'is_active', 'created_by', 'deleted_by', 'deleted_at',
     ];
     protected $casts = ['contacts' => 'array', 'is_active' => 'boolean', 'deleted_at' => 'datetime'];
+
+    public function branch()
+    {
+        return $this->belongsTo(Branch::class, 'branch_id');
+    }
 
     public static function generateNextSupplierCode(int $organizationId): string
     {

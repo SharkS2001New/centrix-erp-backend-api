@@ -2,6 +2,9 @@
 
 namespace App\Http\Requests\Inventory;
 
+use App\Models\Branch;
+use App\Models\LpoMst;
+use App\Services\Auth\UserAccessService;
 use App\Services\Erp\ErpContext;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Schema;
@@ -63,6 +66,42 @@ class StockReceiveRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator) {
+            $user = $this->user();
+            $branchId = (int) $this->input('branch_id');
+            if ($user && $branchId > 0) {
+                $access = app(UserAccessService::class);
+                $orgId = (int) ($access->organizationId($user, $this) ?? 0);
+                $limitedBranch = $access->branchId($user);
+
+                if ($limitedBranch !== null && $limitedBranch !== $branchId) {
+                    $validator->errors()->add(
+                        'branch_id',
+                        'You can only receive stock into your assigned branch.',
+                    );
+                } elseif (! $orgId || ! Branch::query()
+                    ->whereKey($branchId)
+                    ->where('organization_id', $orgId)
+                    ->exists()) {
+                    $validator->errors()->add('branch_id', 'The selected branch does not belong to this organization.');
+                } else {
+                    $lpoNo = (int) ($this->input('lpo_no') ?? 0);
+                    if ($lpoNo > 0) {
+                        $lpo = LpoMst::query()
+                            ->where('lpo_no', $lpoNo)
+                            ->where('organization_id', $orgId)
+                            ->first();
+                        if (! $lpo) {
+                            $validator->errors()->add('lpo_no', 'This purchase order does not belong to your organization.');
+                        } elseif ($lpo->branch_id !== null && (int) $lpo->branch_id !== $branchId) {
+                            $validator->errors()->add(
+                                'branch_id',
+                                'Receive this purchase order into the branch that raised it.',
+                            );
+                        }
+                    }
+                }
+            }
+
             if (! $this->batchTrackingEnabled()) {
                 // Ignore client-supplied lot fields when the org flag is off.
                 $this->merge([

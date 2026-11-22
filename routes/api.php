@@ -30,8 +30,10 @@ use App\Http\Controllers\Api\V1\EquityBankAccountController;
 use App\Http\Controllers\Api\V1\DamageController;
 use App\Http\Controllers\Api\V1\DepartmentController;
 use App\Http\Controllers\Api\V1\DispatchTripController;
+use App\Http\Controllers\Api\V1\Driving\DrivingBranchController;
 use App\Http\Controllers\Api\V1\Driving\DrivingSchoolController;
 use App\Http\Controllers\Api\V1\Driving\DrivingStaffController;
+use App\Http\Controllers\Api\V1\Driving\DrivingTheoryController;
 use App\Http\Controllers\Api\V1\DriverController;
 use App\Http\Controllers\Api\V1\EmployeeAllowanceController;
 use App\Http\Controllers\Api\V1\EmployeeAttendanceController;
@@ -285,16 +287,20 @@ Route::prefix('v1')->group(function () {
 
             Route::get('branches', [DrivingSchoolController::class, 'branches'])
                 ->middleware('erp.permission:driving.branches.view|driving.users.view');
-            Route::post('branches', [BranchController::class, 'store'])
+            Route::get('branches/performance', [DrivingSchoolController::class, 'branchPerformance'])
+                ->middleware('erp.permission:driving.branches.view');
+            Route::post('branches', [DrivingBranchController::class, 'store'])
                 ->middleware('erp.permission:driving.branches.create');
-            Route::put('branches/{branch}', [BranchController::class, 'update'])
+            Route::put('branches/{branch}', [DrivingBranchController::class, 'update'])
                 ->whereNumber('branch')
                 ->middleware('erp.permission:driving.branches.edit');
-            Route::delete('branches/{branch}', [BranchController::class, 'destroy'])
+            Route::delete('branches/{branch}', [DrivingBranchController::class, 'destroy'])
                 ->whereNumber('branch')
                 ->middleware('erp.permission:driving.branches.delete');
 
             Route::get('students', [DrivingSchoolController::class, 'students'])
+                ->middleware('erp.permission:driving.students.view');
+            Route::get('students/reminders', [DrivingSchoolController::class, 'studentReminders'])
                 ->middleware('erp.permission:driving.students.view');
             Route::post('students', [DrivingSchoolController::class, 'storeStudent'])
                 ->middleware('erp.permission:driving.students.create');
@@ -310,6 +316,18 @@ Route::prefix('v1')->group(function () {
             Route::post('students/{student}/credits', [DrivingSchoolController::class, 'sellCredits'])
                 ->whereNumber('student')
                 ->middleware('erp.permission:driving.fees.create');
+            Route::get('students/{student}/documents', [DrivingSchoolController::class, 'studentDocuments'])
+                ->whereNumber('student')
+                ->middleware('erp.permission:driving.students.view');
+            Route::post('students/{student}/documents', [DrivingSchoolController::class, 'storeStudentDocument'])
+                ->whereNumber('student')
+                ->middleware('erp.permission:driving.students.edit');
+            Route::get('students/{student}/documents/{document}/file', [DrivingSchoolController::class, 'studentDocumentFile'])
+                ->whereNumber('student')->whereNumber('document')
+                ->middleware('erp.permission:driving.students.view');
+            Route::delete('students/{student}/documents/{document}', [DrivingSchoolController::class, 'deleteStudentDocument'])
+                ->whereNumber('student')->whereNumber('document')
+                ->middleware('erp.permission:driving.students.edit');
             Route::put('students/{student}', [DrivingSchoolController::class, 'updateStudent'])
                 ->whereNumber('student')
                 ->middleware('erp.permission:driving.students.edit');
@@ -335,6 +353,137 @@ Route::prefix('v1')->group(function () {
             Route::delete('course-resources/{resource}', [DrivingSchoolController::class, 'destroyCourseResource'])
                 ->whereNumber('resource')
                 ->middleware('erp.permission:driving.courses.edit');
+            Route::post('courses/{course}/archive', [DrivingSchoolController::class, 'archiveCourse'])
+                ->whereNumber('course')
+                ->middleware('erp.permission:driving.courses.edit');
+
+            Route::prefix('theory')->group(function () {
+                Route::get('catalogue', [DrivingTheoryController::class, 'catalogue'])
+                    ->middleware('erp.permission:driving.courses.view');
+                Route::get('courses/{course}', [DrivingTheoryController::class, 'showCourse'])
+                    ->whereNumber('course')
+                    ->middleware('erp.permission:driving.courses.view');
+
+                Route::get('courses/{course}/curriculum', [DrivingTheoryController::class, 'curriculum'])
+                    ->whereNumber('course')
+                    ->middleware('erp.permission:driving.courses.view');
+                Route::post('courses/{course}/curriculum/modules', [DrivingTheoryController::class, 'storeModule'])
+                    ->whereNumber('course')
+                    ->middleware('erp.permission:driving.courses.edit');
+                Route::post('courses/{course}/curriculum/reorder', [DrivingTheoryController::class, 'reorderCurriculum'])
+                    ->whereNumber('course')
+                    ->middleware('erp.permission:driving.courses.edit');
+                Route::put('curriculum/modules/{module}', [DrivingTheoryController::class, 'updateModule'])
+                    ->whereNumber('module')
+                    ->middleware('erp.permission:driving.courses.edit');
+                Route::delete('curriculum/modules/{module}', [DrivingTheoryController::class, 'destroyModule'])
+                    ->whereNumber('module')
+                    ->middleware('erp.permission:driving.courses.edit');
+                Route::post('curriculum/modules/{module}/units', [DrivingTheoryController::class, 'storeUnit'])
+                    ->whereNumber('module')
+                    ->middleware('erp.permission:driving.courses.edit');
+                Route::put('curriculum/units/{unit}', [DrivingTheoryController::class, 'updateUnit'])
+                    ->whereNumber('unit')
+                    ->middleware('erp.permission:driving.courses.edit');
+                Route::delete('curriculum/units/{unit}', [DrivingTheoryController::class, 'destroyUnit'])
+                    ->whereNumber('unit')
+                    ->middleware('erp.permission:driving.courses.edit');
+                Route::post('curriculum/units/{unit}/topics', [DrivingTheoryController::class, 'storeTopic'])
+                    ->whereNumber('unit')
+                    ->middleware('erp.permission:driving.courses.edit');
+                Route::put('curriculum/topics/{topic}', [DrivingTheoryController::class, 'updateTopic'])
+                    ->whereNumber('topic')
+                    ->middleware('erp.permission:driving.courses.edit');
+                Route::delete('curriculum/topics/{topic}', [DrivingTheoryController::class, 'destroyTopic'])
+                    ->whereNumber('topic')
+                    ->middleware('erp.permission:driving.courses.edit');
+
+                Route::put('enrolments/{enrolment}/topics/{topic}', [DrivingTheoryController::class, 'updateTopicProgress'])
+                    ->whereNumber('enrolment')->whereNumber('topic')
+                    ->middleware('erp.permission:driving.students.edit');
+                Route::get('students/{student}/progress', [DrivingTheoryController::class, 'studentProgress'])
+                    ->whereNumber('student')
+                    ->middleware('erp.permission:driving.students.view');
+                Route::get('enrolments/{enrolment}/completion', [DrivingTheoryController::class, 'completion'])
+                    ->whereNumber('enrolment')
+                    ->middleware('erp.permission:driving.students.view');
+                Route::post('enrolments/{enrolment}/completion', [DrivingTheoryController::class, 'storeCompletion'])
+                    ->whereNumber('enrolment')
+                    ->middleware('erp.permission:driving.students.edit');
+
+                Route::get('sessions', [DrivingTheoryController::class, 'sessions'])
+                    ->middleware('erp.permission:driving.schedule.view');
+                Route::post('sessions', [DrivingTheoryController::class, 'storeSession'])
+                    ->middleware('erp.permission:driving.schedule.create');
+                Route::get('sessions/{session}', [DrivingTheoryController::class, 'showSession'])
+                    ->whereNumber('session')
+                    ->middleware('erp.permission:driving.schedule.view');
+                Route::put('sessions/{session}', [DrivingTheoryController::class, 'updateSession'])
+                    ->whereNumber('session')
+                    ->middleware('erp.permission:driving.schedule.edit');
+                Route::patch('sessions/{session}/status', [DrivingTheoryController::class, 'updateSessionStatus'])
+                    ->whereNumber('session')
+                    ->middleware('erp.permission:driving.schedule.edit');
+                Route::delete('sessions/{session}', [DrivingTheoryController::class, 'destroySession'])
+                    ->whereNumber('session')
+                    ->middleware('erp.permission:driving.schedule.edit');
+                Route::post('sessions/{session}/attendance', [DrivingTheoryController::class, 'saveAttendance'])
+                    ->whereNumber('session')
+                    ->middleware('erp.permission:driving.attendance.create');
+
+                Route::get('questions', [DrivingTheoryController::class, 'questions'])
+                    ->middleware('erp.permission:driving.exams.bank|driving.assessments.view');
+                Route::post('questions', [DrivingTheoryController::class, 'storeQuestion'])
+                    ->middleware('erp.permission:driving.exams.bank|driving.assessments.create');
+                Route::put('questions/{question}', [DrivingTheoryController::class, 'updateQuestion'])
+                    ->whereNumber('question')
+                    ->middleware('erp.permission:driving.exams.bank|driving.assessments.create');
+                Route::delete('questions/{question}', [DrivingTheoryController::class, 'destroyQuestion'])
+                    ->whereNumber('question')
+                    ->middleware('erp.permission:driving.exams.bank|driving.assessments.create');
+
+                Route::get('assessments', [DrivingTheoryController::class, 'theoryAssessments'])
+                    ->middleware('erp.permission:driving.assessments.view');
+                Route::post('assessments', [DrivingTheoryController::class, 'storeTheoryAssessment'])
+                    ->middleware('erp.permission:driving.assessments.create');
+                Route::get('assessments/{assessment}', [DrivingTheoryController::class, 'showTheoryAssessment'])
+                    ->whereNumber('assessment')
+                    ->middleware('erp.permission:driving.assessments.view');
+                Route::put('assessments/{assessment}', [DrivingTheoryController::class, 'updateTheoryAssessment'])
+                    ->whereNumber('assessment')
+                    ->middleware('erp.permission:driving.assessments.create');
+                Route::delete('assessments/{assessment}', [DrivingTheoryController::class, 'destroyTheoryAssessment'])
+                    ->whereNumber('assessment')
+                    ->middleware('erp.permission:driving.assessments.create');
+                Route::post('assessments/{assessment}/questions', [DrivingTheoryController::class, 'syncAssessmentQuestions'])
+                    ->whereNumber('assessment')
+                    ->middleware('erp.permission:driving.assessments.create');
+                Route::get('assessments/{assessment}/results', [DrivingTheoryController::class, 'assessmentResults'])
+                    ->whereNumber('assessment')
+                    ->middleware('erp.permission:driving.assessments.view');
+                Route::post('assessments/{assessment}/attempts', [DrivingTheoryController::class, 'storeAttempt'])
+                    ->whereNumber('assessment')
+                    ->middleware('erp.permission:driving.exams.start|driving.exams.results|driving.assessments.create');
+                Route::get('attempts', [DrivingTheoryController::class, 'attempts'])
+                    ->middleware('erp.permission:driving.exams.results|driving.assessments.view');
+                Route::get('attempts/{attempt}', [DrivingTheoryController::class, 'showAttempt'])
+                    ->whereNumber('attempt')
+                    ->middleware('erp.permission:driving.assessments.view');
+
+                Route::get('materials', [DrivingTheoryController::class, 'materials'])
+                    ->middleware('erp.permission:driving.courses.view');
+                Route::post('materials', [DrivingTheoryController::class, 'storeMaterial'])
+                    ->middleware('erp.permission:driving.courses.edit');
+                Route::put('materials/{resource}', [DrivingTheoryController::class, 'updateMaterial'])
+                    ->whereNumber('resource')
+                    ->middleware('erp.permission:driving.courses.edit');
+                Route::patch('materials/{resource}/archive', [DrivingTheoryController::class, 'archiveMaterial'])
+                    ->whereNumber('resource')
+                    ->middleware('erp.permission:driving.courses.edit');
+
+                Route::get('reports', [DrivingTheoryController::class, 'reports'])
+                    ->middleware('erp.permission:driving.reports.view');
+            });
 
             Route::get('attendance', [DrivingSchoolController::class, 'attendance'])
                 ->middleware('erp.permission:driving.attendance.view');
@@ -391,12 +540,19 @@ Route::prefix('v1')->group(function () {
                 ->middleware('erp.permission:driving.assessments.create');
 
             Route::get('exams', [DrivingSchoolController::class, 'exams'])
-                ->middleware('erp.permission:driving.assessments.view');
+                ->middleware('erp.permission:driving.exams.view|driving.assessments.view');
             Route::post('exams', [DrivingSchoolController::class, 'storeExamBooking'])
-                ->middleware('erp.permission:driving.assessments.create');
+                ->middleware('erp.permission:driving.exams.schedule|driving.assessments.create');
             Route::patch('exams/{examBooking}', [DrivingSchoolController::class, 'updateExamBooking'])
                 ->whereNumber('examBooking')
-                ->middleware('erp.permission:driving.assessments.create');
+                ->middleware('erp.permission:driving.exams.schedule|driving.exams.results|driving.assessments.create');
+            Route::post('exams/{examBooking}/retake-fee', [DrivingSchoolController::class, 'raiseExamRetakeFee'])
+                ->whereNumber('examBooking')
+                ->middleware('erp.permission:driving.exams.retakes|driving.assessments.create');
+            Route::get('exam-settings', [DrivingSchoolController::class, 'examSettings'])
+                ->middleware('erp.permission:driving.exams.settings|driving.assessments.view');
+            Route::put('exam-settings', [DrivingSchoolController::class, 'updateExamSettings'])
+                ->middleware('erp.permission:driving.exams.settings|driving.assessments.create');
 
             Route::get('invoices', [DrivingSchoolController::class, 'invoices'])
                 ->middleware('erp.permission:driving.fees.view');
@@ -424,6 +580,8 @@ Route::prefix('v1')->group(function () {
                 ->middleware('erp.permission:driving.outreach.create');
             Route::post('notifications/send-queued', [DrivingSchoolController::class, 'sendQueuedNotifications'])
                 ->middleware('erp.permission:driving.outreach.create|driving.settings.edit');
+            Route::post('notifications/bulk-send', [DrivingSchoolController::class, 'sendBulkNotifications'])
+                ->middleware('erp.permission:driving.outreach.create');
             Route::post('notifications/{notification}/send', [DrivingSchoolController::class, 'sendNotification'])
                 ->whereNumber('notification')
                 ->middleware('erp.permission:driving.outreach.create');
@@ -447,6 +605,23 @@ Route::prefix('v1')->group(function () {
             Route::delete('staff/{employee}', [DrivingStaffController::class, 'destroy'])
                 ->whereNumber('employee')
                 ->middleware('erp.permission:driving.staff.delete');
+            Route::get('staff/attendance', [DrivingStaffController::class, 'attendance'])
+                ->middleware('erp.permission:driving.staff.view');
+            Route::post('staff/attendance', [DrivingStaffController::class, 'storeAttendance'])
+                ->middleware('erp.permission:driving.staff.create|driving.staff.edit');
+            Route::post('staff/attendance/day', [DrivingStaffController::class, 'storeAttendanceDay'])
+                ->middleware('erp.permission:driving.staff.create|driving.staff.edit');
+            Route::post('staff/attendance/sync-devices', [DrivingStaffController::class, 'syncAttendanceDevices'])
+                ->middleware('erp.permission:driving.staff.create|driving.staff.edit');
+            Route::get('staff/{employee}/pay-items', [DrivingStaffController::class, 'payItems'])
+                ->whereNumber('employee')
+                ->middleware('erp.permission:driving.payroll.view');
+            Route::post('staff/{employee}/pay-items', [DrivingStaffController::class, 'storePayItem'])
+                ->whereNumber('employee')
+                ->middleware('erp.permission:driving.payroll.create');
+            Route::delete('pay-items/{item}', [DrivingStaffController::class, 'destroyPayItem'])
+                ->whereNumber('item')
+                ->middleware('erp.permission:driving.payroll.create|driving.payroll.delete');
             Route::get('staff/{employee}/salary-payments', [DrivingStaffController::class, 'payments'])
                 ->whereNumber('employee')
                 ->middleware('erp.permission:driving.payroll.view');
@@ -456,6 +631,16 @@ Route::prefix('v1')->group(function () {
             Route::delete('salary-payments/{payment}', [DrivingStaffController::class, 'destroyPayment'])
                 ->whereNumber('payment')
                 ->middleware('erp.permission:driving.payroll.delete');
+            Route::get('payroll/runs', [DrivingStaffController::class, 'runs'])
+                ->middleware('erp.permission:driving.payroll.view');
+            Route::post('payroll/generate', [DrivingStaffController::class, 'generatePayroll'])
+                ->middleware('erp.permission:driving.payroll.create');
+            Route::get('payroll/runs/{run}', [DrivingStaffController::class, 'run'])
+                ->whereNumber('run')
+                ->middleware('erp.permission:driving.payroll.view');
+            Route::post('payroll/runs/{run}/approve', [DrivingStaffController::class, 'approvePayroll'])
+                ->whereNumber('run')
+                ->middleware('erp.permission:driving.payroll.approve');
             Route::get('payroll/summary', [DrivingStaffController::class, 'summary'])
                 ->middleware('erp.permission:driving.payroll.view');
 
@@ -508,6 +693,12 @@ Route::prefix('v1')->group(function () {
                 ->middleware('erp.permission:driving.settings.view');
             Route::put('settings', [DrivingSchoolController::class, 'updateSettings'])
                 ->middleware('erp.permission:driving.settings.edit');
+
+            Route::get('audit-logs', [AuditLogController::class, 'index'])
+                ->middleware('erp.permission:driving.settings.view');
+            Route::get('audit-logs/{id}', [AuditLogController::class, 'show'])
+                ->whereNumber('id')
+                ->middleware('erp.permission:driving.settings.view');
         });
 
         Route::delete('auth/me/pin', [AuthController::class, 'clearMyPin']);
