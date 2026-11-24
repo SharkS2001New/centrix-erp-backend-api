@@ -311,6 +311,86 @@ class MobileSalesApiTest extends TestCase
             ->assertJsonPath('data.0.order_no', 92001);
     }
 
+    public function test_orders_filter_by_payment_status_prioritize_unpaid_and_scope_cashiers(): void
+    {
+        $rep = $this->makeMobileUser(['username' => 'mobile_payment_scope_'.uniqid()]);
+        $otherRep = $this->makeMobileUser([
+            'username' => 'mobile_payment_other_'.uniqid(),
+            'assigned_route_id' => $rep->assigned_route_id,
+        ]);
+        $template = Sale::query()->where('channel', 'mobile')->firstOrFail();
+        $unpaidOrderNo = random_int(800000, 899999);
+        $paidOrderNo = $unpaidOrderNo + 1;
+        $otherCashierOrderNo = $unpaidOrderNo + 2;
+
+        foreach ([
+            [
+                'order_num' => $unpaidOrderNo,
+                'cashier_id' => $rep->id,
+                'status' => 'unpaid',
+                'payment_status' => 'unpaid',
+                'amount_paid' => 0,
+            ],
+            [
+                'order_num' => $paidOrderNo,
+                'cashier_id' => $rep->id,
+                'status' => 'processed',
+                'payment_status' => 'paid',
+                'amount_paid' => 100,
+            ],
+            [
+                'order_num' => $otherCashierOrderNo,
+                'cashier_id' => $otherRep->id,
+                'status' => 'processed',
+                'payment_status' => 'paid',
+                'amount_paid' => 100,
+            ],
+        ] as $order) {
+            Sale::create(array_merge([
+                'branch_id' => $rep->branch_id,
+                'organization_id' => $template->organization_id,
+                'channel' => 'mobile',
+                'customer_num' => $template->customer_num,
+                'route_id' => $rep->assigned_route_id,
+                'total_vat' => 0,
+                'order_total' => 100,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ], $order));
+        }
+
+        $today = now()->toDateString();
+        $repToken = $this->loginMobile($rep);
+        $repRows = $this->withToken($repToken)
+            ->getJson("/api/v1/mobile/orders?status=all&all_channels=1&all_cashiers=1&unpaid_first=1&from_date={$today}&to_date={$today}&per_page=50")
+            ->assertOk()
+            ->json('data');
+
+        $repOrderNumbers = collect($repRows)->pluck('order_no')->map(fn ($id) => (int) $id);
+        $this->assertSame($unpaidOrderNo, (int) $repOrderNumbers->first());
+        $this->assertFalse($repOrderNumbers->contains($otherCashierOrderNo));
+
+        $this->withToken($repToken)
+            ->getJson("/api/v1/mobile/orders?payment_status=unpaid&from_date={$today}&to_date={$today}")
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.order_no', $unpaidOrderNo);
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        app(\App\Services\Auth\UserMobileOrderScopeService::class)
+            ->syncAssignedRoutes($admin, []);
+        Sanctum::actingAs($admin);
+        $adminRows = $this->getJson("/api/v1/mobile/orders?status=all&all_channels=1&all_cashiers=1&from_date={$today}&to_date={$today}&per_page=50")
+            ->assertOk()
+            ->json('data');
+
+        $adminOrderNumbers = collect($adminRows)->pluck('order_no')->map(fn ($id) => (int) $id);
+        $this->assertTrue(
+            $adminOrderNumbers->contains($otherCashierOrderNo),
+            'Admin order list did not include other cashier order: '.json_encode($adminOrderNumbers->all()),
+        );
+    }
+
     public function test_scoped_mobile_user_cannot_include_other_channels(): void
     {
         $rep = $this->makeMobileUser([

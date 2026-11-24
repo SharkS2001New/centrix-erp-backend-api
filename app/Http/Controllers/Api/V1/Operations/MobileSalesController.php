@@ -113,16 +113,25 @@ class MobileSalesController extends Controller
             'from_date' => 'nullable|date',
             'to_date' => 'nullable|date',
             'status' => 'nullable|string|max:40',
+            'payment_status' => 'nullable|in:paid,unpaid',
             'q' => 'nullable|string|max:200',
             'per_page' => 'nullable|integer|min:1|max:200',
             'page' => 'nullable|integer|min:1',
             'branch_id' => 'nullable|integer|min:1',
             'all_channels' => 'nullable|boolean',
+            'all_cashiers' => 'nullable|boolean',
+            'unpaid_first' => 'nullable|boolean',
         ]);
 
         if (array_key_exists('all_channels', $filters)) {
             $filters['all_channels'] = filter_var(
                 $filters['all_channels'],
+                FILTER_VALIDATE_BOOLEAN,
+            );
+        }
+        if (array_key_exists('all_cashiers', $filters)) {
+            $filters['all_cashiers'] = filter_var(
+                $filters['all_cashiers'],
                 FILTER_VALIDATE_BOOLEAN,
             );
         }

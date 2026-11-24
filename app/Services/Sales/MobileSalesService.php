@@ -10,6 +10,7 @@ use App\Models\SaleItem;
 use App\Models\User;
 use App\Services\Auth\UserAccessService;
 use App\Services\Auth\UserMobileOrderScopeService;
+use App\Services\Auth\UserPermissionService;
 use App\Services\Cache\CompletedSalesCacheService;
 use App\Services\Cache\OrganizationCache;
 use App\Services\Erp\CapabilityGate;
@@ -206,7 +207,12 @@ class MobileSalesService
     public function listOrders(User $user, array $filters = []): array
     {
         $cache = app(CompletedSalesCacheService::class);
-        $cachedList = $cache->getMobileListFromCache($user, $filters);
+        $allCashiers = $this->shouldIncludeAllCashierOrders($user, $filters);
+        $cacheSensitiveFilter = filled($filters['payment_status'] ?? null)
+            || filter_var($filters['unpaid_first'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $cachedList = ($allCashiers || $cacheSensitiveFilter)
+            ? null
+            : $cache->getMobileListFromCache($user, $filters);
         if ($cachedList !== null) {
             // Past-day cache only — previous-day mobile mutations are blocked, so edit/cancel stay off.
             // Print / collect still follow configured workflow stages (non-mutating).
@@ -261,7 +267,13 @@ class MobileSalesService
 
         $todayTtl = (int) config('cache.mobile_today_orders_ttl', 45);
         $orgId = (int) ($user->organization_id ?? 0);
-        if ($orgId > 0 && $todayTtl > 0 && $this->isCacheableTodayOrdersList($filters)) {
+        if (
+            ! $allCashiers
+            && ! $cacheSensitiveFilter
+            && $orgId > 0
+            && $todayTtl > 0
+            && $this->isCacheableTodayOrdersList($filters)
+        ) {
             $allChannelsFlag = filter_var($filters['all_channels'] ?? false, FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
             $key = sprintf(
                 'mobile-today-orders:u%d:%s:%d',
@@ -336,14 +348,18 @@ class MobileSalesService
         if ($allChannels && ! $this->mobileScope->canUseAllChannels($user)) {
             $allChannels = false;
         }
+        $allCashiers = $this->shouldIncludeAllCashierOrders($user, $filters);
+        $cacheSensitiveFilter = filled($filters['payment_status'] ?? null)
+            || filter_var($filters['unpaid_first'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
         // List cards use order_discount only — skip withSum(items.discount_given).
-        $query = $this->mobileSalesQuery($user, $allChannels)
+        $query = $this->mobileSalesQuery($user, $allChannels, $allCashiers)
             ->select($this->orderListColumns())
             ->with(['customer:customer_num,customer_name,organization_id']);
         $this->access->applyBranchListFilter($query, $user, request(), 'sales.branch_id');
 
         $statusFilter = strtolower(trim((string) ($filters['status'] ?? '')));
+        $paymentStatusFilter = strtolower(trim((string) ($filters['payment_status'] ?? '')));
         $allStatuses = $statusFilter === 'all';
         $knownStatuses = [
             'draft', 'held', 'booked', 'pending', 'unpaid', 'pending_payment', 'paid',
@@ -363,12 +379,46 @@ class MobileSalesService
             $this->applyCreatedAtDayRange($query, $from, $to);
         }
 
-        if ($workflowStatus !== null) {
+        if ($paymentStatusFilter === 'unpaid') {
+            $query->where(function (Builder $paymentQuery): void {
+                $paymentQuery
+                    ->whereIn('sales.payment_status', ['unpaid', 'partial', 'partially_paid'])
+                    ->orWhere(function (Builder $legacyQuery): void {
+                        $legacyQuery
+                            ->whereNull('sales.payment_status')
+                            ->whereIn('sales.status', [
+                                'draft', 'held', 'booked', 'pending', 'unpaid',
+                                'pending_payment', 'pending_approval', 'editable',
+                            ]);
+                    });
+            });
+        } elseif ($paymentStatusFilter === 'paid') {
+            $query->where(function (Builder $paymentQuery): void {
+                $paymentQuery
+                    ->where('sales.payment_status', 'paid')
+                    ->orWhere(function (Builder $legacyQuery): void {
+                        $legacyQuery
+                            ->whereNull('sales.payment_status')
+                            ->whereIn('sales.status', ['paid', 'processed', 'delivered', 'completed']);
+                    });
+            });
+        } elseif ($workflowStatus !== null) {
             $query->where('status', $workflowStatus);
         } else {
             $query->where('status', '!=', 'cancelled');
         }
+        if ($paymentStatusFilter !== '') {
+            $query->where('sales.status', '!=', 'cancelled');
+        }
 
+        if (filter_var($filters['unpaid_first'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+            $query->orderByRaw(
+                "CASE WHEN sales.payment_status IN ('unpaid', 'partial', 'partially_paid') "
+                .'OR (sales.payment_status IS NULL AND sales.status IN '
+                ."('draft', 'held', 'booked', 'pending', 'unpaid', 'pending_payment', "
+                ."'pending_approval', 'editable')) THEN 0 ELSE 1 END",
+            );
+        }
         $query->orderByDesc('id');
 
         if ($search !== '') {
@@ -445,7 +495,9 @@ class MobileSalesService
         ];
 
         if (
-            $cache->canServeMobileListFromCache($filters)
+            ! $allCashiers
+            && ! $cacheSensitiveFilter
+            && $cache->canServeMobileListFromCache($filters)
             && (int) ($filters['page'] ?? 1) === 1
             && isset($filters['from_date'])
             && $cache->isPastDate(Carbon::parse((string) $filters['from_date'])->toDateString())
@@ -1060,17 +1112,24 @@ class MobileSalesService
     }
 
     /** @return Builder<Sale> */
-    protected function mobileSalesQuery(User $user, bool $allChannels = false): Builder
-    {
+    protected function mobileSalesQuery(
+        User $user,
+        bool $allChannels = false,
+        bool $allCashiers = false,
+    ): Builder {
         $query = Sale::query()
             ->where('archived', 0)
-            ->whereNull('deleted_at')
-            ->where('cashier_id', $user->id);
+            ->whereNull('deleted_at');
+
+        if (! $allCashiers) {
+            $query->where('cashier_id', $user->id);
+        }
 
         CentrixSalesScope::excludeLegacyMaterialized($query, 'sales');
 
         if ($allChannels) {
-            // Own cashier sales across POS + mobile (AS shop / multi-channel). Keep org/branch.
+            // Past Sales may request other cashiers; permission checks happen before this query.
+            // Keep organization and branch limits in either case.
             $this->access->scopeOrganization($query, $user, 'sales.organization_id');
             $this->access->scopeBranchIfLimited($query, $user, 'sales.branch_id');
 
@@ -1081,6 +1140,33 @@ class MobileSalesService
         $this->mobileScope->applySaleScope($query, $user);
 
         return $query;
+    }
+
+    protected function canViewAllCashierOrders(User $user): bool
+    {
+        if ($user->is_admin || $user->is_super_admin) {
+            return true;
+        }
+
+        $permissions = app(UserPermissionService::class);
+        $gate = $this->erp->gateForUser($user);
+
+        return $permissions->hasPermission($user, 'sales.orders.view', $gate)
+            || $permissions->hasPermission($user, 'sales.manage', $gate);
+    }
+
+    /**
+     * Cross-cashier lists are requested explicitly by Past Sales and still honor
+     * the same route and branch boundaries as the regular mobile list.
+     *
+     * @param  array<string, mixed>  $filters
+     */
+    protected function shouldIncludeAllCashierOrders(User $user, array $filters): bool
+    {
+        return filter_var($filters['all_cashiers'] ?? false, FILTER_VALIDATE_BOOLEAN)
+            && filter_var($filters['all_channels'] ?? false, FILTER_VALIDATE_BOOLEAN)
+            && $this->mobileScope->canUseAllChannels($user)
+            && $this->canViewAllCashierOrders($user);
     }
 
     /** @return array{pending_approval_count: int, editable_count: int} */
