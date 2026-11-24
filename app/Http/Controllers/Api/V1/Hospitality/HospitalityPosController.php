@@ -3,11 +3,13 @@
 namespace App\Http\Controllers\Api\V1\Hospitality;
 
 use App\Http\Controllers\Controller;
+use App\Models\HospitalityCheck;
 use App\Models\Organization;
 use App\Services\Erp\ErpContext;
 use App\Services\Hospitality\HospitalityCheckService;
 use App\Services\Hospitality\HospitalityCheckNumberAllocator;
 use App\Services\Hospitality\HospitalityPaymentWorkflow;
+use App\Services\Hospitality\HospitalityBranchScope;
 use App\Services\Hospitality\HospitalityPosCatalogService;
 use App\Services\Hospitality\HospitalityPosRoomSaleService;
 use App\Services\Hospitality\HospitalityPosSettings;
@@ -22,6 +24,7 @@ class HospitalityPosController extends Controller
         protected ErpContext $erp,
         protected HospitalityPosCatalogService $catalogService,
         protected HospitalityCheckService $checkService,
+        protected HospitalityBranchScope $branches,
     ) {}
 
     public function catalog(Request $request)
@@ -62,6 +65,7 @@ class HospitalityPosController extends Controller
             'data' => app(HospitalityPosRoomSaleService::class)->listSellableRooms(
                 $org,
                 $request->input('q'),
+                $this->branches->filterId($request),
             ),
         ]);
     }
@@ -112,7 +116,10 @@ class HospitalityPosController extends Controller
         $check = $this->checkService->openCheck(
             $org,
             $user,
-            isset($data['branch_id']) ? (int) $data['branch_id'] : ($user->branch_id ? (int) $user->branch_id : null),
+            $this->branches->operationBranchId(
+                $request,
+                isset($data['branch_id']) ? (int) $data['branch_id'] : null,
+            ),
             isset($data['outlet_id'])
                 ? (int) $data['outlet_id']
                 : (($user->hospitality_outlet_id ?? null) ? (int) $user->hospitality_outlet_id : null),
@@ -126,7 +133,7 @@ class HospitalityPosController extends Controller
     public function showCheck(Request $request, int $checkId)
     {
         $org = $this->requireOrg($request->user());
-        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $check = $this->findScopedCheck($request, $org, $checkId);
 
         return response()->json(['check' => $this->checkService->toArray($check)]);
     }
@@ -137,7 +144,7 @@ class HospitalityPosController extends Controller
         $data = $request->validate([
             'floor_table_id' => ['nullable', 'integer'],
         ]);
-        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $check = $this->findScopedCheck($request, $org, $checkId);
         $check = $this->checkService->assignFloorTable(
             $check,
             $org,
@@ -153,7 +160,7 @@ class HospitalityPosController extends Controller
         $data = $request->validate([
             'guest_name' => ['nullable', 'string', 'max:160'],
         ]);
-        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $check = $this->findScopedCheck($request, $org, $checkId);
         $check = $this->checkService->assignGuestName(
             $check,
             $data['guest_name'] ?? null,
@@ -169,7 +176,7 @@ class HospitalityPosController extends Controller
             'product_code' => ['required', 'string', 'max:64'],
             'qty' => ['nullable', 'numeric', 'min:0.0001'],
         ]);
-        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $check = $this->findScopedCheck($request, $org, $checkId);
         $check = $this->checkService->addProductLine(
             $check,
             (string) $data['product_code'],
@@ -188,7 +195,7 @@ class HospitalityPosController extends Controller
             'checkout_at' => ['required', 'date'],
             'guest_name' => ['nullable', 'string', 'max:160'],
         ]);
-        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $check = $this->findScopedCheck($request, $org, $checkId);
         $check = app(HospitalityPosRoomSaleService::class)->addRoomStayLine(
             $check,
             $org,
@@ -207,7 +214,7 @@ class HospitalityPosController extends Controller
         $data = $request->validate([
             'qty' => ['required', 'numeric'],
         ]);
-        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $check = $this->findScopedCheck($request, $org, $checkId);
         $check = $this->checkService->updateLineQty($check, $lineId, (float) $data['qty']);
 
         return response()->json([
@@ -218,7 +225,7 @@ class HospitalityPosController extends Controller
     public function removeLine(Request $request, int $checkId, int $lineId)
     {
         $org = $this->requireOrg($request->user());
-        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $check = $this->findScopedCheck($request, $org, $checkId);
         $check = $this->checkService->removeLine($check, $lineId);
 
         return response()->json([
@@ -229,7 +236,7 @@ class HospitalityPosController extends Controller
     public function clear(Request $request, int $checkId)
     {
         $org = $this->requireOrg($request->user());
-        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $check = $this->findScopedCheck($request, $org, $checkId);
         $check = $this->checkService->clearLines($check);
 
         return response()->json([
@@ -240,7 +247,7 @@ class HospitalityPosController extends Controller
     public function hold(Request $request, int $checkId)
     {
         $org = $this->requireOrg($request->user());
-        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $check = $this->findScopedCheck($request, $org, $checkId);
         $check = $this->checkService->hold($check, $org);
 
         return response()->json(['check' => $this->checkService->toArray($check)]);
@@ -249,7 +256,7 @@ class HospitalityPosController extends Controller
     public function resume(Request $request, int $checkId)
     {
         $org = $this->requireOrg($request->user());
-        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $check = $this->findScopedCheck($request, $org, $checkId);
         $check = $this->checkService->resume($check);
 
         return response()->json(['check' => $this->checkService->toArray($check)]);
@@ -269,7 +276,7 @@ class HospitalityPosController extends Controller
             'floor_table_id' => ['nullable', 'integer'],
             'folio_id' => ['nullable', 'integer'],
         ]);
-        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $check = $this->findScopedCheck($request, $org, $checkId);
         if (array_key_exists('floor_table_id', $data) && $data['floor_table_id']) {
             $check = $this->checkService->assignFloorTable($check, $org, (int) $data['floor_table_id']);
         }
@@ -301,7 +308,7 @@ class HospitalityPosController extends Controller
         $data = $request->validate([
             'floor_table_id' => ['nullable', 'integer'],
         ]);
-        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $check = $this->findScopedCheck($request, $org, $checkId);
         if (array_key_exists('floor_table_id', $data) && $data['floor_table_id']) {
             $check = $this->checkService->assignFloorTable($check, $org, (int) $data['floor_table_id']);
         }
@@ -313,7 +320,7 @@ class HospitalityPosController extends Controller
     public function voidCheck(Request $request, int $checkId)
     {
         $org = $this->requireOrg($request->user());
-        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $check = $this->findScopedCheck($request, $org, $checkId);
         $check = $this->checkService->voidCheck($check, $request->user());
 
         return response()->json(['check' => $this->checkService->toArray($check)]);
@@ -328,7 +335,11 @@ class HospitalityPosController extends Controller
     {
         $org = $this->requireOrg($request->user());
         $outletId = $request->filled('outlet_id') ? (int) $request->input('outlet_id') : null;
-        $checks = $this->checkService->listCollectible((int) $org->id, $outletId);
+        $checks = $this->checkService->listCollectible(
+            (int) $org->id,
+            $outletId,
+            $this->branches->filterId($request),
+        );
 
         return response()->json([
             'checks' => array_map(fn ($c) => $this->checkService->toListArray($c), $checks),
@@ -390,6 +401,14 @@ class HospitalityPosController extends Controller
                 'lines' => ['Offline check has no lines.'],
             ]);
         }
+        $data['branch_id'] = $this->branches->operationBranchId(
+            $request,
+            isset($data['branch_id']) ? (int) $data['branch_id'] : null,
+        );
+        if (! empty($data['source_check_id'])) {
+            $source = $this->checkService->findOwnedCheck((int) $data['source_check_id'], (int) $org->id);
+            $this->branches->assertRecordBranch($request, $source->branch_id ? (int) $source->branch_id : null);
+        }
 
         $check = $this->checkService->ingestOfflineCashCheck(
             $org,
@@ -410,5 +429,13 @@ class HospitalityPosController extends Controller
         }
 
         return $org;
+    }
+
+    protected function findScopedCheck(Request $request, Organization $org, int $checkId): HospitalityCheck
+    {
+        $check = $this->checkService->findOwnedCheck($checkId, (int) $org->id);
+        $this->branches->assertRecordBranch($request, $check->branch_id ? (int) $check->branch_id : null);
+
+        return $check;
     }
 }

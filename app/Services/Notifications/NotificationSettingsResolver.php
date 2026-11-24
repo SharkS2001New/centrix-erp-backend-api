@@ -45,16 +45,16 @@ class NotificationSettingsResolver
 
         if (array_key_exists('africas_talking_api_key', $input)) {
             $key = trim((string) $input['africas_talking_api_key']);
-            if ($key !== '' && ! str_starts_with($key, '••••')) {
-                $next['africas_talking_api_key'] = $key;
-            }
+            $next['africas_talking_api_key'] = $key !== '' && ! str_starts_with($key, '••••')
+                ? $key
+                : ($stored['africas_talking_api_key'] ?? '');
         }
 
         if (array_key_exists('smtp_password', $input)) {
             $password = trim((string) $input['smtp_password']);
-            if ($password !== '' && ! str_starts_with($password, '••••')) {
-                $next['smtp_password'] = $password;
-            }
+            $next['smtp_password'] = $password !== '' && ! str_starts_with($password, '••••')
+                ? $password
+                : ($stored['smtp_password'] ?? '');
         }
 
         return ['notifications' => self::normalize($next)];

@@ -28,9 +28,33 @@ class PayrollRunController extends BaseResourceController
         $user = $request->user();
         if ($user) {
             $this->access()->scopeOrganization($query, $user, 'organization_id', $request);
+            $this->applyEmployeeBranchScope($query, $request);
         }
 
         return $query->first() ?? abort(404, 'Payroll run not found.');
+    }
+
+    /**
+     * Runs have no branch of their own; scope them through their employee lines.
+     */
+    protected function applyEmployeeBranchScope($query, Request $request): void
+    {
+        $user = $request->user();
+        if (! $user) {
+            return;
+        }
+
+        $branchId = $this->access()->branchId($user);
+        if ($branchId === null) {
+            $raw = $request->input('filter.branch_id', $request->input('branch_id'));
+            if ($raw === null || $raw === '') {
+                return;
+            }
+            $branchId = (int) $raw;
+            $this->access()->assertBranchInOrganization($user, $branchId, $request);
+        }
+
+        $query->whereHas('lines.employee', fn ($employee) => $employee->where('branch_id', $branchId));
     }
 
     public function index(Request $request)
@@ -42,6 +66,7 @@ class PayrollRunController extends BaseResourceController
         $user = $request->user();
         if ($user) {
             $this->access()->scopeOrganization($query, $user, 'organization_id', $request);
+            $this->applyEmployeeBranchScope($query, $request);
         }
 
         foreach ((array) $request->input('filter', []) as $col => $val) {

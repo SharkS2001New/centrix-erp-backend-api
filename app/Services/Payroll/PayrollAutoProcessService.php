@@ -58,6 +58,7 @@ class PayrollAutoProcessService
 
         $employees = Employee::query()
             ->when($orgId, fn ($q) => $q->where('organization_id', $orgId))
+            ->where('is_driving_school_staff', false)
             ->when($departmentId, fn ($q) => $q->where('department_id', $departmentId))
             ->when($excludeIds !== [], fn ($q) => $q->whereNotIn('id', $excludeIds))
             ->where('employment_status', 'active')

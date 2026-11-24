@@ -2,6 +2,7 @@
 
 namespace App\Models\Driving;
 
+use App\Models\Driving\Concerns\HasBranch;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -9,6 +10,8 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class DrivingInvoice extends Model
 {
+    use HasBranch;
+
     protected $fillable = [
         'organization_id', 'branch_id', 'student_id', 'enrolment_id', 'invoice_number',
         'kind', 'amount', 'discount', 'status', 'issued_on', 'notes',

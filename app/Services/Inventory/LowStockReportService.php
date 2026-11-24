@@ -3,8 +3,8 @@
 namespace App\Services\Inventory;
 
 use App\Models\SystemSetting;
+use App\Services\Auth\UserAccessService;
 use App\Services\Catalog\ProductCatalogFilterService;
-use App\Support\StockReportScope;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -25,20 +25,54 @@ class LowStockReportService
             ? (float) $system->global_low_stock_threshold
             : null;
         $perPage = min((int) $request->input('per_page', 50), 200);
-        $branchId = StockReportScope::resolveBranchId($request, $organizationId);
+
+        $access = app(UserAccessService::class);
+        $branchId = $request->filled('branch_id') ? (int) $request->input('branch_id') : null;
+        if ($branchId === null && $request->user()) {
+            $branchId = $access->branchId($request->user());
+        }
+        if ($branchId !== null) {
+            $access->assertBranchInOrganization($request->user(), $branchId, $request);
+        }
+
+        // Org-wide users without a branch filter get every branch, like stock-on-hand and valuation.
+        $branchIds = $branchId
+            ? [$branchId]
+            : DB::table('branches')
+                ->where('organization_id', $organizationId)
+                ->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+
+        if ($branchIds === []) {
+            return [
+                'data' => [],
+                'total' => 0,
+                'per_page' => $perPage,
+                'current_page' => 1,
+                'last_page' => 1,
+                'summary' => [
+                    'row_count' => 0,
+                    'out_of_stock_count' => 0,
+                    'below_reorder_count' => 0,
+                ],
+            ];
+        }
 
         $totalSql = '(COALESCE(cs.shop_quantity, 0) + COALESCE(cs.store_quantity, 0))';
 
+        $stockRows = DB::table('current_stock as cs')
+            ->join('branches as br', 'br.id', '=', 'cs.branch_id')
+            ->where('br.organization_id', $organizationId)
+            ->whereIn('br.id', $branchIds)
+            ->groupBy('cs.product_code')
+            ->selectRaw('cs.product_code')
+            ->selectRaw('SUM(COALESCE(cs.shop_quantity, 0)) as shop_quantity')
+            ->selectRaw('SUM(COALESCE(cs.store_quantity, 0)) as store_quantity');
+
         $query = DB::table('products as p')
             ->join('uoms as u', 'u.id', '=', 'p.unit_id')
-            ->join('branches as br', function ($join) use ($organizationId, $branchId) {
-                $join->where('br.organization_id', '=', $organizationId)
-                    ->where('br.id', '=', $branchId);
-            })
-            ->leftJoin('current_stock as cs', function ($join) {
-                $join->on('cs.product_code', '=', 'p.product_code')
-                    ->on('cs.branch_id', '=', 'br.id');
-            })
+            ->leftJoinSub($stockRows, 'cs', 'cs.product_code', '=', 'p.product_code')
             ->where('p.organization_id', $organizationId)
             ->whereNull('p.deleted_at')
             ->when($request->filled('product_code'), fn ($q) => $q->where('p.product_code', $request->input('product_code')))
@@ -47,7 +81,7 @@ class LowStockReportService
                 fn ($q) => $q->where('p.subcategory_id', $subcategoryId),
             )
             ->select([
-                DB::raw("{$branchId} as branch_id"),
+                DB::raw(($branchId ?? 'NULL').' as branch_id'),
                 'p.product_code',
                 'p.product_name',
                 'u.full_name as uom_name',
@@ -129,7 +163,7 @@ class LowStockReportService
             }
 
             return [
-                'branch_id' => (int) $row->branch_id,
+                'branch_id' => $row->branch_id === null ? null : (int) $row->branch_id,
                 'product_code' => $row->product_code,
                 'product_name' => $row->product_name,
                 'uom_name' => $row->uom_name,
@@ -156,6 +190,7 @@ class LowStockReportService
                 fn ($row) => is_array($row) ? $row : (array) $row,
                 $payload['data'] ?? [],
             ),
+            $branchId === null ? $branchIds : null,
         );
 
         foreach ($payload['data'] as &$row) {

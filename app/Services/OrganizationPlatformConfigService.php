@@ -227,6 +227,20 @@ class OrganizationPlatformConfigService
             );
         }
 
+        if (array_key_exists('sidebar_features', $salesPlatform) && is_array($salesPlatform['sidebar_features'])) {
+            $nextSales['sidebar_features'] = $this->normalizeSidebarFeatureMap($salesPlatform['sidebar_features']);
+        }
+
+        if (array_key_exists('sidebar_feature_overrides', $salesPlatform) && is_array($salesPlatform['sidebar_feature_overrides'])) {
+            $nextSales['sidebar_feature_overrides'] = $this->normalizeSidebarFeatureMap(
+                $salesPlatform['sidebar_feature_overrides'],
+            );
+        }
+
+        if (array_key_exists('limit_sidebar_features', $salesPlatform)) {
+            $nextSales['limit_sidebar_features'] = (bool) $salesPlatform['limit_sidebar_features'];
+        }
+
         if (array_key_exists('edit_order_statuses', $salesPlatform)) {
             $nextSales['edit_order_statuses'] = $this->normalizeRequiredActionStatuses(
                 $salesPlatform['edit_order_statuses'],
@@ -630,6 +644,9 @@ class OrganizationPlatformConfigService
                 : $disabledMenus(\App\Services\Erp\SetupProfileMenuService::defaultGroup(
                     \App\Services\Erp\SetupProfileMenuService::ACCOUNTING_KEYS,
                 )),
+            'sidebar_features' => $profileMenuGroups['sidebar_features'],
+            'limit_sidebar_features' => $profileMenuGroups['limit_sidebar_features'],
+            'sidebar_feature_overrides' => [],
         ];
         $profileSalesSettings = array_replace(
             $profileMenuSettings,
@@ -717,6 +734,9 @@ class OrganizationPlatformConfigService
             'enable_backoffice_order_edit' => true,
             'backoffice_order_edit_layout' => 'modern',
             'backoffice_sections' => \App\Services\Erp\BackofficeSections::DEFAULTS,
+            'sidebar_features' => [],
+            'limit_sidebar_features' => false,
+            'sidebar_feature_overrides' => [],
             'reserve_stock_on_cart' => true,
             'cart_reservation_ttl_minutes' => 15,
             'mobile_cart_reservation_ttl_minutes' => 30,
@@ -873,6 +893,11 @@ class OrganizationPlatformConfigService
             'append_same_day_customer_orders' => (bool) ($sales['append_same_day_customer_orders'] ?? false),
             'enable_backoffice_order_edit' => (bool) ($sales['enable_backoffice_order_edit'] ?? true),
             'backoffice_sections' => \App\Services\Erp\BackofficeSections::forOrganization($org),
+            'sidebar_features' => $this->normalizeSidebarFeatureMap($sales['sidebar_features'] ?? []),
+            'limit_sidebar_features' => (bool) ($sales['limit_sidebar_features'] ?? false),
+            'sidebar_feature_overrides' => $this->normalizeSidebarFeatureMap(
+                $sales['sidebar_feature_overrides'] ?? [],
+            ),
             'edit_order_statuses' => $this->normalizeRequiredActionStatuses(
                 $sales['edit_order_statuses'] ?? null,
                 config('erp.module_settings_defaults.sales.edit_order_statuses', ['booked', 'pending', 'editable']),
@@ -1161,6 +1186,25 @@ class OrganizationPlatformConfigService
         }
 
         return true;
+    }
+
+    /**
+     * @return array<string, bool>
+     */
+    protected function normalizeSidebarFeatureMap(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $features = [];
+        foreach ($raw as $key => $enabled) {
+            if (is_string($key) && $key !== '') {
+                $features[$key] = filter_var($enabled, FILTER_VALIDATE_BOOLEAN);
+            }
+        }
+
+        return $features;
     }
 
     /**

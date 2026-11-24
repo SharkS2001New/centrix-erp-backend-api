@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Hospitality;
 use App\Http\Controllers\Controller;
 use App\Models\Organization;
 use App\Services\Erp\ErpContext;
+use App\Services\Hospitality\HospitalityBranchScope;
 use App\Services\Hospitality\HospitalityFolioService;
 use App\Services\Hospitality\HospitalityServices;
 use Illuminate\Http\Request;
@@ -15,6 +16,7 @@ class HospitalityFolioController extends Controller
     public function __construct(
         protected ErpContext $erp,
         protected HospitalityFolioService $folios,
+        protected HospitalityBranchScope $branches,
     ) {}
 
     public function index(Request $request)
@@ -27,6 +29,7 @@ class HospitalityFolioController extends Controller
             'q' => $request->input('q'),
             'per_page' => $request->input('per_page', 50),
             'page' => $request->input('page', 1),
+            'branch_id' => $this->branches->filterId($request),
         ]));
     }
 
@@ -35,6 +38,7 @@ class HospitalityFolioController extends Controller
         $org = $this->org($request);
         $this->assertEnabled($org);
         $folio = $this->folios->find($org, $id);
+        $this->branches->assertRecordBranch($request, $folio->branch_id ? (int) $folio->branch_id : null);
 
         return response()->json(['folio' => $this->folios->toArray($folio, true)]);
     }
@@ -54,7 +58,7 @@ class HospitalityFolioController extends Controller
             $data['guest_name'],
             $data['guest_phone'] ?? null,
             isset($data['room_id']) ? (int) $data['room_id'] : null,
-            $request->user()?->branch_id ? (int) $request->user()->branch_id : null,
+            $this->branches->operationBranchId($request),
         );
 
         return response()->json(['folio' => $this->folios->toArray($folio, true)], 201);
@@ -64,13 +68,15 @@ class HospitalityFolioController extends Controller
     {
         $org = $this->org($request);
         $this->assertEnabled($org);
+        $existing = $this->folios->find($org, $id);
+        $this->branches->assertRecordBranch($request, $existing->branch_id ? (int) $existing->branch_id : null);
         $data = $request->validate([
             'charge_type' => ['required', 'in:room,fnb,minibar,laundry,other'],
             'description' => ['required', 'string', 'max:255'],
             'amount' => ['required', 'numeric', 'min:0.01'],
             'vat_amount' => ['nullable', 'numeric', 'min:0'],
         ]);
-        $folio = $this->folios->find($org, $id);
+        $folio = $existing;
         $folio = $this->folios->addCharge(
             $folio,
             $request->user(),
@@ -87,12 +93,14 @@ class HospitalityFolioController extends Controller
     {
         $org = $this->org($request);
         $this->assertEnabled($org);
+        $existing = $this->folios->find($org, $id);
+        $this->branches->assertRecordBranch($request, $existing->branch_id ? (int) $existing->branch_id : null);
         $data = $request->validate([
             'method_code' => ['required', 'string', 'max:40'],
             'amount' => ['required', 'numeric', 'min:0.01'],
             'reference' => ['nullable', 'string', 'max:120'],
         ]);
-        $folio = $this->folios->find($org, $id);
+        $folio = $existing;
         $folio = $this->folios->addPayment(
             $folio,
             $request->user(),
@@ -110,7 +118,11 @@ class HospitalityFolioController extends Controller
         if (! HospitalityServices::enabled($org, 'folios') && ! HospitalityServices::enabled($org, 'room_charge')) {
             return response()->json(['data' => []]);
         }
-        $result = $this->folios->list($org, ['status' => 'open', 'per_page' => 100]);
+        $result = $this->folios->list($org, [
+            'status' => 'open',
+            'per_page' => 100,
+            'branch_id' => $this->branches->filterId($request),
+        ]);
 
         return response()->json(['data' => $result['data'] ?? []]);
     }

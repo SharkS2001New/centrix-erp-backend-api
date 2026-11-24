@@ -16,27 +16,33 @@ class HospitalityReportService
     /**
      * @return array{columns: list<array{key: string, label: string}>, rows: list<array<string, mixed>>}
      */
-    public function run(Organization $org, string $slug, ?string $from = null, ?string $to = null): array
+    public function run(
+        Organization $org,
+        string $slug,
+        ?string $from = null,
+        ?string $to = null,
+        ?int $branchId = null,
+    ): array
     {
         $from = $from ? Carbon::parse($from)->toDateString() : now()->subDays(7)->toDateString();
         $to = $to ? Carbon::parse($to)->toDateString() : now()->toDateString();
 
         return match ($slug) {
-            'hospitality-occupancy' => $this->occupancy($org),
-            'hospitality-kpi-occupancy' => $this->kpiOccupancy($org, $from, $to),
-            'hospitality-arrivals-departures' => $this->arrivalsDepartures($org, $from, $to),
-            'hospitality-folio-balances' => $this->folioBalances($org),
-            'hospitality-room-revenue' => $this->roomRevenue($org, $from, $to),
-            'hospitality-fnb-checks' => $this->fnbChecks($org, $from, $to),
-            'hospitality-fnb-by-outlet' => $this->fnbByOutlet($org, $from, $to),
-            'hospitality-fnb-by-hour' => $this->fnbByHour($org, $from, $to),
-            'hospitality-fnb-by-category' => $this->fnbByCategory($org, $from, $to),
-            'hospitality-open-checks' => $this->openChecks($org, $from, $to),
-            'hospitality-voids' => $this->voids($org, $from, $to),
-            'hospitality-manager-flash' => $this->managerFlash($org, $from, $to),
-            'hospitality-profit-loss' => $this->profitLoss($org, $from, $to),
-            'hospitality-eod-cashier' => $this->eodCashier($org, $from, $to),
-            'hospitality-consumption-variance' => $this->consumptionVariance($org, $from, $to),
+            'hospitality-occupancy' => $this->occupancy($org, $branchId),
+            'hospitality-kpi-occupancy' => $this->kpiOccupancy($org, $from, $to, $branchId),
+            'hospitality-arrivals-departures' => $this->arrivalsDepartures($org, $from, $to, $branchId),
+            'hospitality-folio-balances' => $this->folioBalances($org, $branchId),
+            'hospitality-room-revenue' => $this->roomRevenue($org, $from, $to, $branchId),
+            'hospitality-fnb-checks' => $this->fnbChecks($org, $from, $to, $branchId),
+            'hospitality-fnb-by-outlet' => $this->fnbByOutlet($org, $from, $to, $branchId),
+            'hospitality-fnb-by-hour' => $this->fnbByHour($org, $from, $to, $branchId),
+            'hospitality-fnb-by-category' => $this->fnbByCategory($org, $from, $to, $branchId),
+            'hospitality-open-checks' => $this->openChecks($org, $from, $to, $branchId),
+            'hospitality-voids' => $this->voids($org, $from, $to, $branchId),
+            'hospitality-manager-flash' => $this->managerFlash($org, $from, $to, $branchId),
+            'hospitality-profit-loss' => $this->profitLoss($org, $from, $to, $branchId),
+            'hospitality-eod-cashier' => $this->eodCashier($org, $from, $to, $branchId),
+            'hospitality-consumption-variance' => $this->consumptionVariance($org, $from, $to, $branchId),
             default => ['columns' => [], 'rows' => []],
         };
     }
@@ -63,11 +69,12 @@ class HospitalityReportService
         ];
     }
 
-    protected function occupancy(Organization $org): array
+    protected function occupancy(Organization $org, ?int $branchId): array
     {
         $rows = HospitalityRoom::query()
             ->with('roomType:id,name')
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->where('is_active', true)
             ->orderBy('room_number')
             ->get()
@@ -90,11 +97,12 @@ class HospitalityReportService
         ];
     }
 
-    protected function arrivalsDepartures(Organization $org, string $from, string $to): array
+    protected function arrivalsDepartures(Organization $org, string $from, string $to, ?int $branchId): array
     {
         $rows = HospitalityReservation::query()
             ->with(['room:id,room_number', 'roomType:id,name'])
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->where(function ($q) use ($from, $to) {
                 $q->whereBetween('arrival_date', [$from, $to])
                     ->orWhereBetween('departure_date', [$from, $to]);
@@ -126,11 +134,12 @@ class HospitalityReportService
         ];
     }
 
-    protected function folioBalances(Organization $org): array
+    protected function folioBalances(Organization $org, ?int $branchId): array
     {
         $rows = HospitalityFolio::query()
             ->with('room:id,room_number')
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->where('status', 'open')
             ->orderByDesc('balance')
             ->get()
@@ -155,10 +164,11 @@ class HospitalityReportService
         ];
     }
 
-    protected function fnbChecks(Organization $org, string $from, string $to): array
+    protected function fnbChecks(Organization $org, string $from, string $to, ?int $branchId): array
     {
         $rows = HospitalityCheck::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereIn('status', ['paid', 'settled'])
             ->whereBetween(DB::raw('DATE(closed_at)'), [$from, $to])
             ->orderByDesc('closed_at')
@@ -191,16 +201,18 @@ class HospitalityReportService
      * Hospitality P&L: F&B + room revenue − F&B COGS (inventory HOSPITALITY_SALE costs).
      * Gross profit = revenue − COGS. Net = gross (no shared opex allocated here).
      */
-    protected function profitLoss(Organization $org, string $from, string $to): array
+    protected function profitLoss(Organization $org, string $from, string $to, ?int $branchId): array
     {
         $fnbRevenue = (float) HospitalityCheck::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereIn('status', ['paid', 'settled'])
             ->whereBetween(DB::raw('DATE(closed_at)'), [$from, $to])
             ->sum('total');
 
         $fnbVat = (float) HospitalityCheck::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereIn('status', ['paid', 'settled'])
             ->whereBetween(DB::raw('DATE(closed_at)'), [$from, $to])
             ->sum('vat_total');
@@ -209,14 +221,18 @@ class HospitalityReportService
         $otherFolioRevenue = 0.0;
         if (Schema::hasTable('hospitality_folio_charges')) {
             $roomRevenue = (float) DB::table('hospitality_folio_charges')
-                ->where('organization_id', $org->id)
+                ->join('hospitality_folios as f', 'f.id', '=', 'hospitality_folio_charges.folio_id')
+                ->where('hospitality_folio_charges.organization_id', $org->id)
+                ->when($branchId !== null, fn ($query) => $query->where('f.branch_id', $branchId))
                 ->where('charge_type', 'room')
-                ->whereBetween(DB::raw('DATE(COALESCE(business_date, posted_at, created_at))'), [$from, $to])
+                ->whereBetween(DB::raw('DATE(COALESCE(hospitality_folio_charges.business_date, hospitality_folio_charges.posted_at, hospitality_folio_charges.created_at))'), [$from, $to])
                 ->sum('amount');
             $otherFolioRevenue = (float) DB::table('hospitality_folio_charges')
-                ->where('organization_id', $org->id)
+                ->join('hospitality_folios as f', 'f.id', '=', 'hospitality_folio_charges.folio_id')
+                ->where('hospitality_folio_charges.organization_id', $org->id)
+                ->when($branchId !== null, fn ($query) => $query->where('f.branch_id', $branchId))
                 ->where('charge_type', '!=', 'room')
-                ->whereBetween(DB::raw('DATE(COALESCE(business_date, posted_at, created_at))'), [$from, $to])
+                ->whereBetween(DB::raw('DATE(COALESCE(hospitality_folio_charges.business_date, hospitality_folio_charges.posted_at, hospitality_folio_charges.created_at))'), [$from, $to])
                 ->sum('amount');
         }
 
@@ -224,10 +240,12 @@ class HospitalityReportService
         $fnbPostedToFolio = 0.0;
         if (Schema::hasTable('hospitality_folio_charges')) {
             $fnbPostedToFolio = (float) DB::table('hospitality_folio_charges')
-                ->where('organization_id', $org->id)
+                ->join('hospitality_folios as f', 'f.id', '=', 'hospitality_folio_charges.folio_id')
+                ->where('hospitality_folio_charges.organization_id', $org->id)
+                ->when($branchId !== null, fn ($query) => $query->where('f.branch_id', $branchId))
                 ->where('charge_type', 'fnb')
                 ->whereNotNull('check_id')
-                ->whereBetween(DB::raw('DATE(COALESCE(posted_at, created_at))'), [$from, $to])
+                ->whereBetween(DB::raw('DATE(COALESCE(hospitality_folio_charges.posted_at, hospitality_folio_charges.created_at))'), [$from, $to])
                 ->sum('amount');
         }
         // Room charge settles mark the check paid AND post folio fnb — count check revenue once.
@@ -238,6 +256,7 @@ class HospitalityReportService
         if (Schema::hasTable('inventory_transactions')) {
             $cogs = (float) DB::table('inventory_transactions')
                 ->where('organization_id', $org->id)
+                ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
                 ->where('transaction_type', HospitalityCheckStockService::TXN_TYPE)
                 ->whereBetween(DB::raw('DATE(created_at)'), [$from, $to])
                 ->selectRaw('COALESCE(SUM(ABS(quantity_change) * COALESCE(unit_cost, 0)), 0) as cogs')
@@ -246,7 +265,7 @@ class HospitalityReportService
 
         // Fallback COGS estimate when stock deduct is off: recipe ingredients × last_cost × sold qty.
         if ($cogs <= 0 && Schema::hasTable('hospitality_recipes')) {
-            $cogs = $this->estimateRecipeCogs($org, $from, $to);
+            $cogs = $this->estimateRecipeCogs($org, $from, $to, $branchId);
         }
 
         $grossRevenue = round($fnbRevenueNet + $roomRevenue + $otherFolioOnly, 2);
@@ -285,11 +304,12 @@ class HospitalityReportService
         ];
     }
 
-    protected function estimateRecipeCogs(Organization $org, string $from, string $to): float
+    protected function estimateRecipeCogs(Organization $org, string $from, string $to, ?int $branchId = null): float
     {
         $lines = DB::table('hospitality_check_lines as hcl')
             ->join('hospitality_checks as hc', 'hc.id', '=', 'hcl.check_id')
             ->where('hc.organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('hc.branch_id', $branchId))
             ->whereIn('hc.status', ['paid', 'settled'])
             ->whereBetween(DB::raw('DATE(hc.closed_at)'), [$from, $to])
             ->whereNotNull('hcl.product_code')
@@ -359,10 +379,11 @@ class HospitalityReportService
     }
 
     /** End-of-day F&B + POS room sales grouped by cashier (closed_by). */
-    protected function eodCashier(Organization $org, string $from, string $to): array
+    protected function eodCashier(Organization $org, string $from, string $to, ?int $branchId): array
     {
         $checks = HospitalityCheck::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereIn('status', ['paid', 'settled', 'partially_paid'])
             ->whereBetween(DB::raw('DATE(COALESCE(closed_at, updated_at))'), [$from, $to])
             ->get();
@@ -399,6 +420,7 @@ class HospitalityReportService
         $roomAgg = DB::table('hospitality_check_lines as l')
             ->join('hospitality_checks as c', 'c.id', '=', 'l.check_id')
             ->where('c.organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('c.branch_id', $branchId))
             ->whereIn('c.status', ['paid', 'settled', 'partially_paid'])
             ->whereBetween(DB::raw('DATE(COALESCE(c.closed_at, c.updated_at))'), [$from, $to])
             ->where('l.modifiers->type', HospitalityPosRoomSaleService::LINE_TYPE)
@@ -429,6 +451,7 @@ class HospitalityReportService
         $payments = DB::table('hospitality_check_payments as p')
             ->join('hospitality_checks as c', 'c.id', '=', 'p.check_id')
             ->where('c.organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('c.branch_id', $branchId))
             ->whereIn('c.status', ['paid', 'settled', 'partially_paid'])
             ->whereBetween(DB::raw('DATE(COALESCE(c.closed_at, c.updated_at))'), [$from, $to])
             ->select('c.closed_by', 'c.opened_by', 'p.method_code', DB::raw('SUM(p.amount) as amt'))
@@ -502,10 +525,11 @@ class HospitalityReportService
     /**
      * Daily occupancy KPIs: available rooms, occupied, occupancy %, room nights, ADR, RevPAR.
      */
-    protected function kpiOccupancy(Organization $org, string $from, string $to): array
+    protected function kpiOccupancy(Organization $org, string $from, string $to, ?int $branchId): array
     {
         $activeRooms = HospitalityRoom::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->where('is_active', true)
             ->get(['id', 'status']);
         $totalRooms = $activeRooms->count();
@@ -523,20 +547,25 @@ class HospitalityReportService
             $roomRevenue = 0.0;
             if (Schema::hasTable('hospitality_folio_charges')) {
                 $roomNights = (float) DB::table('hospitality_folio_charges')
-                    ->where('organization_id', $org->id)
+                    ->join('hospitality_folios as f', 'f.id', '=', 'hospitality_folio_charges.folio_id')
+                    ->where('hospitality_folio_charges.organization_id', $org->id)
+                    ->when($branchId !== null, fn ($query) => $query->where('f.branch_id', $branchId))
                     ->where('charge_type', 'room')
-                    ->whereDate(DB::raw('COALESCE(business_date, posted_at, created_at)'), $date)
+                    ->whereDate(DB::raw('COALESCE(hospitality_folio_charges.business_date, hospitality_folio_charges.posted_at, hospitality_folio_charges.created_at)'), $date)
                     ->count();
                 $roomRevenue = (float) DB::table('hospitality_folio_charges')
-                    ->where('organization_id', $org->id)
+                    ->join('hospitality_folios as f', 'f.id', '=', 'hospitality_folio_charges.folio_id')
+                    ->where('hospitality_folio_charges.organization_id', $org->id)
+                    ->when($branchId !== null, fn ($query) => $query->where('f.branch_id', $branchId))
                     ->where('charge_type', 'room')
-                    ->whereDate(DB::raw('COALESCE(business_date, posted_at, created_at)'), $date)
+                    ->whereDate(DB::raw('COALESCE(hospitality_folio_charges.business_date, hospitality_folio_charges.posted_at, hospitality_folio_charges.created_at)'), $date)
                     ->sum('amount');
             }
             // Fallback: open folios that overlap the night (checked in on/before date, not checked out before date).
             if ($roomNights <= 0) {
                 $roomNights = (float) HospitalityFolio::query()
                     ->where('organization_id', $org->id)
+                    ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
                     ->where('status', 'open')
                     ->whereNotNull('room_id')
                     ->whereDate('checked_in_at', '<=', $date)
@@ -579,7 +608,7 @@ class HospitalityReportService
         ];
     }
 
-    protected function roomRevenue(Organization $org, string $from, string $to): array
+    protected function roomRevenue(Organization $org, string $from, string $to, ?int $branchId): array
     {
         if (! Schema::hasTable('hospitality_folio_charges')) {
             return ['columns' => [], 'rows' => []];
@@ -592,6 +621,7 @@ class HospitalityReportService
             ->leftJoin('hospitality_reservations as res', 'res.folio_id', '=', 'f.id')
             ->leftJoin('hospitality_rate_plans as rp', 'rp.id', '=', 'res.rate_plan_id')
             ->where('c.organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('f.branch_id', $branchId))
             ->where('c.charge_type', 'room')
             ->whereBetween(DB::raw('DATE(COALESCE(c.business_date, c.posted_at, c.created_at))'), [$from, $to])
             ->groupBy('rt.name', 'rp.name')
@@ -623,11 +653,12 @@ class HospitalityReportService
         ];
     }
 
-    protected function fnbByOutlet(Organization $org, string $from, string $to): array
+    protected function fnbByOutlet(Organization $org, string $from, string $to, ?int $branchId): array
     {
         $rows = DB::table('hospitality_checks as c')
             ->leftJoin('hospitality_outlets as o', 'o.id', '=', 'c.outlet_id')
             ->where('c.organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('c.branch_id', $branchId))
             ->whereIn('c.status', ['paid', 'settled', 'partially_paid'])
             ->whereBetween(DB::raw('DATE(COALESCE(c.closed_at, c.updated_at))'), [$from, $to])
             ->groupBy('o.id', 'o.code', 'o.name')
@@ -662,10 +693,11 @@ class HospitalityReportService
         ];
     }
 
-    protected function fnbByHour(Organization $org, string $from, string $to): array
+    protected function fnbByHour(Organization $org, string $from, string $to, ?int $branchId): array
     {
         $rows = DB::table('hospitality_checks')
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereIn('status', ['paid', 'settled', 'partially_paid'])
             ->whereBetween(DB::raw('DATE(COALESCE(closed_at, updated_at))'), [$from, $to])
             ->groupBy(DB::raw('HOUR(COALESCE(closed_at, updated_at))'))
@@ -694,7 +726,7 @@ class HospitalityReportService
         ];
     }
 
-    protected function fnbByCategory(Organization $org, string $from, string $to): array
+    protected function fnbByCategory(Organization $org, string $from, string $to, ?int $branchId): array
     {
         $rows = DB::table('hospitality_check_lines as l')
             ->join('hospitality_checks as c', 'c.id', '=', 'l.check_id')
@@ -705,6 +737,7 @@ class HospitalityReportService
             ->leftJoin('sub_categories as sc', 'sc.id', '=', 'p.subcategory_id')
             ->leftJoin('categories as cat', 'cat.id', '=', 'sc.category_id')
             ->where('c.organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('c.branch_id', $branchId))
             ->whereIn('c.status', ['paid', 'settled', 'partially_paid'])
             ->whereBetween(DB::raw('DATE(COALESCE(c.closed_at, c.updated_at))'), [$from, $to])
             ->groupBy('cat.category_name')
@@ -733,12 +766,13 @@ class HospitalityReportService
         ];
     }
 
-    protected function openChecks(Organization $org, string $from, string $to): array
+    protected function openChecks(Organization $org, string $from, string $to, ?int $branchId): array
     {
         $today = now()->startOfDay();
         $rows = HospitalityCheck::query()
             ->with(['outlet:id,code,name', 'floorTable:id,code,label'])
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereIn('status', ['unpaid', 'partially_paid', 'held', 'open'])
             ->where(function ($q) use ($from, $to) {
                 $q->whereBetween(DB::raw('DATE(opened_at)'), [$from, $to])
@@ -784,11 +818,12 @@ class HospitalityReportService
         ];
     }
 
-    protected function voids(Organization $org, string $from, string $to): array
+    protected function voids(Organization $org, string $from, string $to, ?int $branchId): array
     {
         $rows = HospitalityCheck::query()
             ->with('outlet:id,code,name')
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->where('status', 'void')
             ->whereBetween(DB::raw('DATE(COALESCE(closed_at, updated_at))'), [$from, $to])
             ->orderByDesc('closed_at')
@@ -829,34 +864,39 @@ class HospitalityReportService
     }
 
     /** Manager flash for a single day (defaults to `to` / `from` when equal). */
-    protected function managerFlash(Organization $org, string $from, string $to): array
+    protected function managerFlash(Organization $org, string $from, string $to, ?int $branchId): array
     {
         $date = $from === $to ? $from : $to;
-        $kpi = $this->kpiOccupancy($org, $date, $date);
+        $kpi = $this->kpiOccupancy($org, $date, $date, $branchId);
         $kpiRow = $kpi['rows'][0] ?? [];
-        $fnb = $this->fnbByOutlet($org, $date, $date);
+        $fnb = $this->fnbByOutlet($org, $date, $date, $branchId);
         $fnbGross = array_sum(array_column($fnb['rows'], 'gross_sales'));
         $fnbCollected = array_sum(array_column($fnb['rows'], 'collected'));
-        $eod = $this->eodCashier($org, $date, $date);
+        $eod = $this->eodCashier($org, $date, $date, $branchId);
         $openFolios = HospitalityFolio::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->where('status', 'open')
             ->count();
         $openBalance = (float) HospitalityFolio::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->where('status', 'open')
             ->sum('balance');
         $openChecks = HospitalityCheck::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereIn('status', ['unpaid', 'partially_paid', 'held', 'open'])
             ->count();
         $arrivals = HospitalityReservation::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereDate('arrival_date', $date)
             ->whereNotIn('status', ['cancelled', 'no_show'])
             ->count();
         $departures = HospitalityReservation::query()
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
             ->whereDate('departure_date', $date)
             ->whereNotIn('status', ['cancelled', 'no_show'])
             ->count();
@@ -911,13 +951,14 @@ class HospitalityReportService
     }
 
     /** Theoretical recipe COGS vs actual HOSPITALITY_SALE inventory cost. */
-    protected function consumptionVariance(Organization $org, string $from, string $to): array
+    protected function consumptionVariance(Organization $org, string $from, string $to, ?int $branchId): array
     {
-        $theoretical = $this->estimateRecipeCogs($org, $from, $to);
+        $theoretical = $this->estimateRecipeCogs($org, $from, $to, $branchId);
         $actual = 0.0;
         if (Schema::hasTable('inventory_transactions')) {
             $actual = (float) DB::table('inventory_transactions')
                 ->where('organization_id', $org->id)
+                ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
                 ->where('transaction_type', HospitalityCheckStockService::TXN_TYPE)
                 ->whereBetween(DB::raw('DATE(created_at)'), [$from, $to])
                 ->selectRaw('COALESCE(SUM(ABS(quantity_change) * COALESCE(unit_cost, 0)), 0) as cogs')

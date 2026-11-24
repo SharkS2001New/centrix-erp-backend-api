@@ -10,6 +10,7 @@ use App\Models\Supplier;
 use App\Models\User;
 use App\Services\Kra\SalesVatCalculator;
 use Laravel\Sanctum\Sanctum;
+use Illuminate\Support\Facades\DB;
 use ReflectionMethod;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -21,6 +22,7 @@ class LpoMstStoreFullTest extends TestCase
     public function test_store_full_sets_organization_id_and_lpo_seq(): void
     {
         $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
+        $this->seedLpoStatuses();
 
         $admin = User::where('username', 'admin')->firstOrFail();
         Sanctum::actingAs($admin);
@@ -78,6 +80,83 @@ class LpoMstStoreFullTest extends TestCase
         }
     }
 
+    public function test_branch_limited_user_cannot_raise_lpo_for_another_branch(): void
+    {
+        $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $orgId = (int) $admin->organization_id;
+
+        $otherBranch = \App\Models\Branch::query()->create([
+            'organization_id' => $orgId,
+            'branch_code' => 'LPO-BR',
+            'branch_name' => 'LPO Branch',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+
+        $branchUser = User::create([
+            'organization_id' => $orgId,
+            'branch_id' => (int) $admin->branch_id,
+            'role_id' => $admin->role_id,
+            'username' => 'lpobranch',
+            'email' => 'lpobranch@example.com',
+            'password' => bcrypt('secret'),
+            'full_name' => 'LPO Branch User',
+            'is_admin' => 0,
+            'access_scope' => 'branch',
+            'is_active' => true,
+        ]);
+
+        $supplier = Supplier::where('supplier_code', 'SUP-001')->firstOrFail();
+        $product = Product::firstOrFail();
+
+        Sanctum::actingAs($branchUser);
+
+        $this->postJson('/api/v1/lpo-mst/full', [
+            'supplier_id' => $supplier->id,
+            'branch_id' => $otherBranch->id,
+            'lines' => [
+                [
+                    'product_code' => $product->product_code,
+                    'ordered_qty' => 1,
+                    'cost_price' => 100,
+                ],
+            ],
+        ])->assertForbidden();
+    }
+
+    public function test_lpo_summary_exposes_the_order_branch(): void
+    {
+        $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
+        $this->seedLpoStatuses();
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+
+        $supplier = Supplier::where('supplier_code', 'SUP-001')->firstOrFail();
+        $product = Product::firstOrFail();
+
+        $created = $this->postJson('/api/v1/lpo-mst/full', [
+            'supplier_id' => $supplier->id,
+            'branch_id' => $admin->branch_id,
+            'lines' => [
+                [
+                    'product_code' => $product->product_code,
+                    'ordered_qty' => 1,
+                    'cost_price' => 100,
+                ],
+            ],
+        ])->assertCreated()->json();
+
+        $summary = $this->getJson('/api/v1/lpo-mst/'.$created['lpo_no'].'/summary')
+            ->assertOk()
+            ->json('lpo');
+
+        $this->assertSame((int) $admin->branch_id, (int) $summary['branch_id']);
+        $this->assertNotEmpty($summary['branch_name']);
+    }
+
     public function test_admin_can_delete_sent_or_received_lpo_status(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
@@ -107,5 +186,15 @@ class LpoMstStoreFullTest extends TestCase
         $this->assertTrue($service->canDeleteLpo($staff, 2));
         $this->assertFalse($service->canDeleteLpo($staff, 3));
         $this->assertFalse($service->canDeleteLpo($staff, 5));
+    }
+
+    protected function seedLpoStatuses(): void
+    {
+        foreach (\App\Services\LpoModuleService::STATUS_LABELS as $code => $name) {
+            DB::table('lpo_statuses')->updateOrInsert(
+                ['status_code' => $code],
+                ['status_name' => $name],
+            );
+        }
     }
 }

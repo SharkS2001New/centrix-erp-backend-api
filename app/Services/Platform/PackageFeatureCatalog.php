@@ -56,11 +56,25 @@ class PackageFeatureCatalog
         }
 
         if ($industry === 'driving') {
-            $modules[] = $this->flagModule('driving', 'Driving School', 'Students, lessons, vehicles, and school fees.', [
-                'vehicles' => 'Vehicles',
+            $modules[] = $this->flagModule('driving', 'Driving School', 'Students, lessons, staff, salaries, and school administration.', [
+                'dashboard' => 'Dashboard',
+                'students' => 'Students',
+                'courses' => 'Courses & packages',
+                'schedule' => 'Lessons & appointments',
+                'attendance' => 'Attendance',
                 'assessments' => 'Assessments',
+                'instructors' => 'Instructors',
+                'vehicles' => 'Vehicles',
                 'fees' => 'Payments',
                 'expenses' => 'Expenses',
+                'reports' => 'Reports',
+                'outreach' => 'Outreach',
+                'staff' => 'Staff',
+                'payroll' => 'Salaries',
+                'users' => 'Users',
+                'roles' => 'Roles & permissions',
+                'branches' => 'Branches',
+                'settings' => 'School settings',
             ]);
         }
 

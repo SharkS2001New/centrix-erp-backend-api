@@ -150,7 +150,9 @@ class PayrollOperationsController extends Controller
 
             // Preload employees referenced by the input lines to avoid N+1 queries.
             $employeeIds = array_values(array_unique(array_map(fn($l) => (int) ($l['employee_id'] ?? 0), $payload['lines'])));
-            $employeeQuery = Employee::query()->whereIn('id', $employeeIds);
+            $employeeQuery = Employee::query()
+                ->where('is_driving_school_staff', false)
+                ->whereIn('id', $employeeIds);
             $user = $request->user();
             if ($user) {
                 app(UserAccessService::class)->scopeOrganization($employeeQuery, $user, 'organization_id', $request);

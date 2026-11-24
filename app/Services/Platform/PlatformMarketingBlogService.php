@@ -138,6 +138,7 @@ class PlatformMarketingBlogService
             'category' => $blog->category,
             'author_name' => $blog->author_name ?: 'CentrixERP',
             'read_time' => $blog->read_time,
+            'view_count' => (int) $blog->view_count,
             'seo_title' => $blog->seo_title,
             'seo_description' => $blog->seo_description,
             'status' => $blog->status,

@@ -395,10 +395,14 @@ class BranchStockService
     /**
      * Attach reserved + sellable (on-hand − reserved) quantities per stock report row.
      *
+     * Pass $scopeBranchIds to treat rows with no branch as aggregate rows spanning
+     * those branches (all-branches reports).
+     *
      * @param  list<array<string, mixed>>  $rows
+     * @param  list<int>|null  $scopeBranchIds
      * @return list<array<string, mixed>>
      */
-    public function attachAvailabilityToRows(array $rows): array
+    public function attachAvailabilityToRows(array $rows, ?array $scopeBranchIds = null): array
     {
         if ($rows === []) {
             return [];
@@ -409,18 +413,28 @@ class BranchStockService
             $normalized[] = is_array($row) ? $row : (array) $row;
         }
 
-        $byBranch = [];
-        foreach ($normalized as $row) {
-            $branchId = (int) ($row['branch_id'] ?? 0);
-            if ($branchId <= 0) {
-                continue;
-            }
-            $byBranch[$branchId][] = (string) ($row['product_code'] ?? '');
-        }
+        $scopeBranchIds = $scopeBranchIds === null
+            ? null
+            : array_values(array_unique(array_filter(array_map('intval', $scopeBranchIds))));
 
         $reservedByBranch = [];
-        foreach ($byBranch as $branchId => $codes) {
-            $reservedByBranch[$branchId] = $this->activeReservedQtyMap($codes, $branchId);
+        $aggregatedReserved = [];
+        if ($scopeBranchIds !== null) {
+            $codes = array_map(static fn (array $row) => (string) ($row['product_code'] ?? ''), $normalized);
+            $aggregatedReserved = $this->activeReservedQtyMapForBranches($codes, $scopeBranchIds);
+        } else {
+            $byBranch = [];
+            foreach ($normalized as $row) {
+                $branchId = (int) ($row['branch_id'] ?? 0);
+                if ($branchId <= 0) {
+                    continue;
+                }
+                $byBranch[$branchId][] = (string) ($row['product_code'] ?? '');
+            }
+
+            foreach ($byBranch as $branchId => $codes) {
+                $reservedByBranch[$branchId] = $this->activeReservedQtyMap($codes, $branchId);
+            }
         }
 
         foreach ($normalized as &$row) {
@@ -428,8 +442,12 @@ class BranchStockService
             $code = (string) ($row['product_code'] ?? '');
             $shop = (float) ($row['shop_quantity'] ?? $row['current_shop_stock'] ?? 0);
             $store = (float) ($row['store_quantity'] ?? $row['current_store_stock'] ?? 0);
-            $reservedShop = (float) ($reservedByBranch[$branchId][$code]['shop'] ?? 0);
-            $reservedStore = (float) ($reservedByBranch[$branchId][$code]['store'] ?? 0);
+            $reservedShop = $scopeBranchIds !== null
+                ? (float) ($aggregatedReserved[$code]['shop'] ?? 0)
+                : (float) ($reservedByBranch[$branchId][$code]['shop'] ?? 0);
+            $reservedStore = $scopeBranchIds !== null
+                ? (float) ($aggregatedReserved[$code]['store'] ?? 0)
+                : (float) ($reservedByBranch[$branchId][$code]['store'] ?? 0);
             $availableShop = max(0, $shop - $reservedShop);
             $availableStore = max(0, $store - $reservedStore);
 
@@ -475,8 +493,21 @@ class BranchStockService
      */
     protected function activeReservedQtyMap(array $productCodes, int $branchId, bool $releaseExpired = true): array
     {
+        return $this->activeReservedQtyMapForBranches($productCodes, [$branchId], $releaseExpired);
+    }
+
+    /**
+     * Active reserved qty by product, summed across the given branches.
+     *
+     * @param  list<string>  $productCodes
+     * @param  list<int>  $branchIds
+     * @return array<string, array{shop: float, store: float}>
+     */
+    protected function activeReservedQtyMapForBranches(array $productCodes, array $branchIds, bool $releaseExpired = true): array
+    {
         $productCodes = array_values(array_unique(array_filter($productCodes)));
-        if ($productCodes === []) {
+        $branchIds = array_values(array_unique(array_filter(array_map('intval', $branchIds))));
+        if ($productCodes === [] || $branchIds === []) {
             return [];
         }
 
@@ -490,7 +521,7 @@ class BranchStockService
             sort($codes);
             try {
                 DB::table('stock_reservations')
-                    ->where('branch_id', $branchId)
+                    ->whereIn('branch_id', $branchIds)
                     ->whereIn('product_code', $codes)
                     ->whereNull('released_at')
                     ->whereNotNull('expires_at')
@@ -507,7 +538,7 @@ class BranchStockService
                 $query->whereNull('expires_at')
                     ->orWhere('expires_at', '>', now());
             })
-            ->where('branch_id', $branchId)
+            ->whereIn('branch_id', $branchIds)
             ->whereIn('product_code', $productCodes)
             ->groupBy('product_code', 'stock_location')
             ->selectRaw('product_code, stock_location, COALESCE(SUM(quantity), 0) AS qty')

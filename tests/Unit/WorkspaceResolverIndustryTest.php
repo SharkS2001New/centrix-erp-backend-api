@@ -224,6 +224,39 @@ class WorkspaceResolverIndustryTest extends TestCase
         $this->assertSame(['spa'], $ids);
     }
 
+    public function test_driving_school_org_never_sees_a_separate_administration_workspace(): void
+    {
+        $this->mockPermissionMap([
+            'admin.users.view' => true,
+            'admin.roles.view' => true,
+            'admin.branches.view' => true,
+            'driving.students.view' => true,
+            'driving.users.view' => true,
+        ]);
+
+        $org = $this->organization([
+            'deployment_profile' => 'driving_school',
+            'enabled_modules' => [
+                'driving' => true,
+                // Administration may still be licensed on the plan; the shell must stay hidden.
+                'admin' => true,
+            ],
+        ]);
+
+        $user = new User([
+            'is_admin' => false,
+            'is_super_admin' => false,
+            'login_channels' => ['backoffice'],
+        ]);
+
+        $ids = array_column(
+            app(WorkspaceResolver::class)->availableForUser($user, new CapabilityGate($org)),
+            'id',
+        );
+
+        $this->assertSame(['driving'], $ids);
+    }
+
     public function test_licensed_accounting_without_permission_is_hidden(): void
     {
         $this->mockPermissionMap([

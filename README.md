@@ -255,8 +255,10 @@ Background report exports and large fetch caches write files under `BACKGROUND_E
 Recommended queue worker flags for large exports:
 
 ```bash
-php artisan queue:work --memory=512 --timeout=3600
+php artisan queue:work --queue=checkout,kra,exports,default --memory=512 --timeout=7200
 ```
+
+The `--queue` list is required: KRA registration, report exports and checkout side-effects are dispatched to the `kra` / `exports` / `checkout` queues (see `config/queue.php`). A worker started without it only consumes `default` and those jobs stay `pending` forever (the UI shows "Starting…" / "Waiting for server…").
 
 Enable the scheduler on the server:
 

@@ -37,6 +37,7 @@ class PlatformSubscriptionController extends Controller
             'organization_id' => 'required|integer|exists:organizations,id',
             'plan_id' => 'nullable|integer|exists:platform_plans,id',
             'status' => 'sometimes|string|max:30',
+            'billing_cycle' => 'sometimes|in:monthly,yearly',
             'seat_count' => 'sometimes|integer|min:1',
             'current_period_start' => 'nullable|date',
             'current_period_end' => 'nullable|date',
@@ -79,6 +80,7 @@ class PlatformSubscriptionController extends Controller
         $data = $request->validate([
             'plan_id' => 'nullable|integer|exists:platform_plans,id',
             'status' => 'sometimes|string|max:30',
+            'billing_cycle' => 'sometimes|in:monthly,yearly',
             'seat_count' => 'sometimes|integer|min:1',
             'current_period_start' => 'nullable|date',
             'current_period_end' => 'nullable|date',

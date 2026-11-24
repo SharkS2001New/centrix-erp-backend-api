@@ -1148,11 +1148,19 @@ class ReportController extends Controller
     public function stockMovement(Request $request)
     {
         $q = InventoryTransaction::query();
-        $orgId = app(UserAccessService::class)->organizationId($request->user(), $request);
+        $access = app(UserAccessService::class);
+        $orgId = $access->organizationId($request->user(), $request);
         if ($orgId) {
             $this->scopeOrganizationBranches($q, $orgId);
         }
-        foreach (['branch_id', 'product_code', 'transaction_type', 'stock_location'] as $col) {
+        $limitedBranch = $access->branchId($request->user());
+        if ($limitedBranch !== null) {
+            $q->where('branch_id', $limitedBranch);
+        } elseif ($request->filled('branch_id')) {
+            $access->assertBranchInOrganization($request->user(), (int) $request->input('branch_id'), $request);
+            $q->where('branch_id', $request->input('branch_id'));
+        }
+        foreach (['product_code', 'transaction_type', 'stock_location'] as $col) {
             if ($request->filled($col)) {
                 $q->where($col, $request->input($col));
             }
@@ -1307,9 +1315,22 @@ class ReportController extends Controller
             ]);
         }
 
-        return response()->json($this->reportFromView('v_branch_stock_transfers', $this->filters($request), [
+        $filters = $this->filters($request);
+
+        // Transfers touch two branches; a branch-limited user may see rows where
+        // either side is their branch.
+        $access = app(UserAccessService::class);
+        $limitedBranch = $access->branchId($request->user());
+        $options = $limitedBranch !== null
+            ? ['apply' => fn ($query) => $query->where(function ($inner) use ($limitedBranch) {
+                $inner->where('from_branch_id', $limitedBranch)
+                    ->orWhere('to_branch_id', $limitedBranch);
+            })]
+            : [];
+
+        return response()->json($this->reportFromView('v_branch_stock_transfers', $filters, [
             'transfer_date', 'from_branch_id', 'to_branch_id', 'product_code', 'from_location', 'to_location',
-        ]));
+        ], null, $options));
     }
 
     public function openLpo(Request $request)
@@ -3262,6 +3283,9 @@ class ReportController extends Controller
         $request = request();
         $q = DB::table($view);
         $this->scopeReportQueryToOrganization($q, $request, $view, $allowedCols);
+        if (isset($options['apply']) && is_callable($options['apply'])) {
+            ($options['apply'])($q);
+        }
 
         $filterColumns = $allowedCols;
         if ($this->viewColumnExists($view, 'branch_id') && ! in_array('branch_id', $filterColumns, true)) {

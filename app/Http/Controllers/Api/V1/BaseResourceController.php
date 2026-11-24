@@ -164,7 +164,7 @@ abstract class BaseResourceController extends Controller
         }
 
         if ($this->scopesByBranch() && $hasBranch) {
-            $this->access()->scopeBranchIfLimited($query, $user);
+            $this->access()->applyBranchListFilter($query, $user, $request);
         }
 
         return $query;

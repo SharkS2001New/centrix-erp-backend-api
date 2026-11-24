@@ -147,6 +147,9 @@ class SetupProfileMenuController extends Controller
             'applications.*' => 'sometimes|boolean',
             'business_types' => 'sometimes|array',
             'business_types.*' => 'sometimes|string|max:100',
+            'sidebar_features' => 'sometimes|array',
+            'sidebar_features.*' => 'sometimes|boolean',
+            'limit_sidebar_features' => 'sometimes|boolean',
             'label' => 'sometimes|string|max:80',
         ]));
 

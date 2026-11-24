@@ -34,7 +34,19 @@ class LpoTxnController extends BaseResourceController
                 fn ($lpo) => $lpo->where('organization_id', $orgId)->whereNull('deleted_at'),
             ));
 
+        $limitedBranch = $this->access()->branchId($user);
+        $rawBranch = $request->input('filter.branch_id', $request->input('branch_id'));
+        if ($limitedBranch !== null) {
+            $query->whereHas('lpo', fn ($lpo) => $lpo->where('branch_id', $limitedBranch));
+        } elseif ($rawBranch !== null && $rawBranch !== '') {
+            $this->access()->assertBranchInOrganization($user, (int) $rawBranch, $request);
+            $query->whereHas('lpo', fn ($lpo) => $lpo->where('branch_id', (int) $rawBranch));
+        }
+
         foreach ((array) $request->input('filter', []) as $col => $val) {
+            if ($col === 'branch_id') {
+                continue;
+            }
             if (in_array($col, $this->fillableFields(), true)) {
                 $query->where($col, $val);
             }

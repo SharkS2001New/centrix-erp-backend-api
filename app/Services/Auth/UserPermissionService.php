@@ -278,6 +278,16 @@ class UserPermissionService
             );
         }
 
+        // The driving-school owner administers its own staff, salaries, users and branches.
+        if ($module === 'driving') {
+            if ($gate === null) {
+                return true;
+            }
+
+            return $gate->enabled('driving')
+                && PermissionMatrixService::permissionModuleEnabled($permissionCode, 'driving', $gate);
+        }
+
         // Standalone Centrix Payments tenants: org admins configure channels without a full role matrix grant.
         if ($module === 'centrix_payments') {
             if ($gate === null) {
@@ -627,6 +637,7 @@ class UserPermissionService
             $map = $this->grantOrgAdminEnabledModulePermissions($map, $gate);
         } elseif ($user->is_admin && $gate !== null) {
             $map = $this->grantOrgAdminAdministrationPermissions($map, $gate);
+            $map = $this->grantOrgAdminDrivingPermissions($map, $gate);
             $map = $this->grantOrgAdminCentrixPaymentsPermissions($map, $gate);
             // Org admins must always unlock enabled application shells (Hotel POS /
             // Hotel Backoffice / retail POS / …) even when the shared Administrator
@@ -656,6 +667,7 @@ class UserPermissionService
             // Org admins keep Administration; finer feature rights follow the role matrix.
             // Enabled application shells are unlocked via entry permissions below.
             $map = $this->grantOrgAdminAdministrationPermissions($map, $gate);
+            $map = $this->grantOrgAdminDrivingPermissions($map, $gate);
             $map = $this->grantOrgAdminCentrixPaymentsPermissions($map, $gate);
             $map = $this->grantOrgAdminEnabledApplicationEntryPermissions($map, $gate);
         }
@@ -837,6 +849,30 @@ class UserPermissionService
 
         $map['admin.view'] = true;
         $map['admin.manage'] = true;
+
+        return $this->expandCapabilityAliases($map);
+    }
+
+    /**
+     * The driving-school application carries its own access management (staff,
+     * salaries, users, roles, branches, settings). Org administrators own the
+     * school, so they receive the whole catalog when Driving is enabled; staff
+     * accounts still follow their assigned role matrix.
+     */
+    protected function grantOrgAdminDrivingPermissions(array $map, CapabilityGate $gate): array
+    {
+        if (! $gate->enabled('driving')) {
+            return $map;
+        }
+
+        foreach ($this->catalog()->forModule('driving') as $permission) {
+            $code = (string) $permission->permission_code;
+            if (! PermissionMatrixService::permissionModuleEnabled($code, 'driving', $gate)) {
+                continue;
+            }
+
+            $map[$code] = true;
+        }
 
         return $this->expandCapabilityAliases($map);
     }

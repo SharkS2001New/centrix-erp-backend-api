@@ -19,6 +19,7 @@ class HospitalityFolioService
         $query = HospitalityFolio::query()
             ->with(['room:id,room_number,floor,status'])
             ->where('organization_id', $org->id)
+            ->when(isset($filters['branch_id']), fn ($query) => $query->where('branch_id', (int) $filters['branch_id']))
             ->orderByDesc('id');
 
         if (! empty($filters['status'])) {

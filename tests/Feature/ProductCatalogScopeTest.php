@@ -17,6 +17,7 @@ class ProductCatalogScopeTest extends TestCase
     public function test_single_branch_org_creates_organization_wide_products(): void
     {
         Sanctum::actingAs(User::where('username', 'admin')->firstOrFail());
+        $branchId = (int) User::where('username', 'admin')->value('branch_id');
 
         $this->postJson('/api/v1/products', [
             'product_name' => 'Scoped Sugar',
@@ -25,7 +26,7 @@ class ProductCatalogScopeTest extends TestCase
             'unit_price' => 120,
             'vat_id' => 1,
             'catalog_scope' => 'branch',
-            'branch_id' => 999,
+            'branch_id' => $branchId,
         ])->assertCreated()
             ->assertJsonPath('catalog_scope', 'organization')
             ->assertJsonPath('branch_id', null);
@@ -133,6 +134,66 @@ class ProductCatalogScopeTest extends TestCase
 
         $this->assertContains('ORG-WIDE-1', $codes);
         $this->assertNotContains('BR3-ONLY-1', $codes);
+    }
+
+    public function test_branch_limited_user_cannot_request_another_branch_catalog(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $orgId = (int) $admin->organization_id;
+        $hqId = (int) $admin->branch_id;
+
+        $branchTwo = Branch::query()->create([
+            'organization_id' => $orgId,
+            'branch_code' => 'BR7',
+            'branch_name' => 'Branch Seven',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+
+        Product::query()->create([
+            'product_code' => 'BR7-ONLY-1',
+            'product_name' => 'Branch Seven Item',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'discount_percentage' => 0,
+            'vat_id' => 1,
+            'organization_id' => $orgId,
+            'branch_id' => $branchTwo->id,
+        ]);
+
+        $branchUser = User::create([
+            'organization_id' => $orgId,
+            'branch_id' => $hqId,
+            'role_id' => $admin->role_id,
+            'username' => 'branchscope',
+            'email' => 'branchscope@example.com',
+            'password' => bcrypt('secret'),
+            'full_name' => 'Branch Scope User',
+            'is_admin' => 0,
+            'access_scope' => 'branch',
+            'is_active' => true,
+        ]);
+
+        Sanctum::actingAs($branchUser);
+
+        $this->getJson('/api/v1/products?branch_id='.$branchTwo->id)->assertForbidden();
+        $this->getJson('/api/v1/products?filter[branch_id]='.$branchTwo->id)->assertForbidden();
+
+        $codes = collect(
+            $this->getJson('/api/v1/products?per_page=200')->assertOk()->json('data'),
+        )->pluck('product_code')->all();
+
+        $this->assertNotContains('BR7-ONLY-1', $codes);
+    }
+
+    public function test_product_branch_filter_must_belong_to_the_organization(): void
+    {
+        Sanctum::actingAs(User::where('username', 'admin')->firstOrFail());
+
+        $this->getJson('/api/v1/products?branch_id=999999')
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['branch_id']);
     }
 
     public function test_capabilities_include_catalog_metadata(): void

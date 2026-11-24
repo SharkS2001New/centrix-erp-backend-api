@@ -2,8 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Models\Branch;
 use App\Models\User;
 use App\Services\Reports\ReportBuilderService;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -114,6 +117,48 @@ class ReportBuilderTest extends TestCase
             'per_page' => 10,
             'workspace_id' => 'hospitality_backoffice',
         ])->assertOk()->assertJsonStructure(['data']);
+    }
+
+    public function test_branch_scoped_preview_uses_the_assigned_branch(): void
+    {
+        $assignedBranch = Branch::query()->create([
+            'organization_id' => (int) $this->user->organization_id,
+            'branch_code' => 'REPORT-'.Str::upper(Str::random(6)),
+            'branch_name' => 'Assigned report branch',
+            'is_active' => true,
+        ]);
+        $otherBranch = Branch::query()->create([
+            'organization_id' => (int) $this->user->organization_id,
+            'branch_code' => 'REPORT-'.Str::upper(Str::random(6)),
+            'branch_name' => 'Other report branch',
+            'is_active' => true,
+        ]);
+        $this->user->forceFill([
+            'access_scope' => 'branch',
+            'branch_id' => $assignedBranch->id,
+            'is_admin' => false,
+        ])->save();
+        Sanctum::actingAs($this->user);
+
+        $spec = [
+            'source' => 'sales',
+            'columns' => [['field' => 'order_num', 'label' => 'Order']],
+        ];
+        $builder = \Mockery::mock(ReportBuilderService::class);
+        $builder->shouldReceive('validateSpec')->once()->andReturn($spec);
+        $builder->shouldReceive('run')
+            ->once()
+            ->andReturnUsing(function ($user, $actualSpec, $filters) use ($assignedBranch) {
+                $this->assertSame((int) $assignedBranch->id, (int) $filters['branch_id']);
+
+                return new LengthAwarePaginator([], 0, 50);
+            });
+        $this->app->instance(ReportBuilderService::class, $builder);
+
+        $this->postJson('/api/v1/reports/builder/preview?branch_id='.$otherBranch->id, [
+            'spec' => $spec,
+            'branch_id' => $otherBranch->id,
+        ])->assertOk();
     }
 
     public function test_distribution_can_preview_dispatch_trips(): void

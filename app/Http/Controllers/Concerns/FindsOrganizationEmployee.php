@@ -11,7 +11,9 @@ trait FindsOrganizationEmployee
     protected function findOrgEmployee(int|string $id, ?Request $request = null): Employee
     {
         $request ??= request();
-        $query = Employee::query()->whereKey($id);
+        $query = Employee::query()
+            ->where('is_driving_school_staff', false)
+            ->whereKey($id);
         $user = $request->user();
         if ($user) {
             $access = app(UserAccessService::class);

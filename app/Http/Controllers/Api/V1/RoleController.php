@@ -2,8 +2,10 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\Auth\PermissionCatalog;
 use App\Services\Auth\RoleTemplateService;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Cache\CapabilitiesCacheInvalidator;
@@ -53,6 +55,11 @@ class RoleController extends BaseResourceController
             });
         }
 
+        // Driving School lists its own roles plus global roles that actually grant driving access.
+        if ($this->isDrivingSchoolRequest($request)) {
+            $this->whereDrivingRole($query, (int) $orgId);
+        }
+
         $perPage = min((int) $request->input('per_page', 25), 200);
         $payload = $query->paginate($perPage)->toArray();
         $ids = collect($payload['data'] ?? [])->pluck('id');
@@ -98,8 +105,14 @@ class RoleController extends BaseResourceController
 
         $gate = app(ErpContext::class)->gateForRequest($request);
         $includeAdmin = $this->includeAdminPermissionsWhenActing($request);
-        $industry = $this->industryForRequest($gate);
+        $drivingOnly = $this->isDrivingSchoolRequest($request);
+        // Driving School manages the driving registry module even when the org profile
+        // is a retail one with the driving module switched on.
+        $industry = $drivingOnly ? 'driving' : $this->industryForRequest($gate);
         $allowedIds = PermissionMatrixService::industryEnabledPermissionIds($industry, $gate, $includeAdmin);
+        if ($drivingOnly) {
+            $allowedIds = array_values(array_intersect($allowedIds, $this->drivingPermissionIds()));
+        }
         $allowedFlip = array_flip($allowedIds);
         $permissionIds = array_values(array_filter(
             $permissionIds,
@@ -143,7 +156,11 @@ class RoleController extends BaseResourceController
         $gate = app(ErpContext::class)->gateForRequest($request);
         $includeAdmin = $this->includeAdminPermissionsWhenActing($request);
         $profile = (string) ($gate->organization()?->deployment_profile ?? 'wholesale_retail');
-        $industry = IndustryRegistry::industryForProfile($profile);
+        // The Driving School roles screen manages driving permissions only; building the
+        // matrix for the driving registry industry keeps it available even when the org
+        // profile is retail with the driving module enabled.
+        $drivingOnly = $this->isDrivingSchoolRequest($request);
+        $industry = $drivingOnly ? 'driving' : IndustryRegistry::industryForProfile($profile);
         $orgId = (int) ($gate->organization()?->id ?? 0);
 
         $build = static fn (): array => PermissionMatrixService::uiMatrixPayload(
@@ -151,6 +168,11 @@ class RoleController extends BaseResourceController
             $includeAdmin,
             $industry,
         );
+
+        // Administration and other ERP application groups belong to their own admin screens.
+        $decorate = static fn (array $payload): array => $drivingOnly
+            ? self::drivingOnlyMatrix($payload)
+            : $payload;
 
         // Cache per org + capabilities generation so module/section edits invalidate
         // via CapabilitiesCacheInvalidator → OrganizationCache::invalidateCapabilities.
@@ -164,11 +186,56 @@ class RoleController extends BaseResourceController
             );
 
             return response()->json(
-                OrganizationCache::remember($orgId, $cacheKey, 600, $build),
+                $decorate(OrganizationCache::remember($orgId, $cacheKey, 600, $build)),
             );
         }
 
-        return response()->json($build());
+        return response()->json($decorate($build()));
+    }
+
+    private function isDrivingSchoolRequest(Request $request): bool
+    {
+        return in_array('driving-school', $request->segments(), true);
+    }
+
+    /** @return list<int> */
+    private function drivingPermissionIds(): array
+    {
+        return app(PermissionCatalog::class)
+            ->all()
+            ->filter(fn (Permission $permission) => (string) $permission->module === 'driving')
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->values()
+            ->all();
+    }
+
+    /** @param  array<string, mixed>  $payload */
+    private static function drivingOnlyMatrix(array $payload): array
+    {
+        $groups = array_values(array_filter(
+            $payload['groups'] ?? [],
+            static fn (array $group) => (string) ($group['module'] ?? '') === 'driving',
+        ));
+
+        $applications = [];
+        foreach ($payload['applications'] ?? [] as $application) {
+            $modules = array_values(array_filter(
+                $application['modules'] ?? [],
+                static fn (array $module) => (string) ($module['module'] ?? '') === 'driving',
+            ));
+            if ($modules === []) {
+                continue;
+            }
+            $application['modules'] = $modules;
+            $applications[] = $application;
+        }
+
+        $payload['groups'] = $groups;
+        $payload['applications'] = $applications;
+        $payload['permissions'] = PermissionMatrixService::flattenPermissionsFromGroups($groups);
+
+        return $payload;
     }
 
     /** Platform acting-as runs when Administration is off — still show admin.* in the matrix. */
@@ -209,16 +276,36 @@ class RoleController extends BaseResourceController
         }
 
         $orgId = $this->access()->organizationId($request->user(), $request);
-
-        return Role::query()
+        $query = Role::query()
             ->where('id', (int) $id)
             ->where(function ($q) use ($orgId) {
                 $q->whereNull('organization_id');
                 if ($orgId) {
                     $q->orWhere('organization_id', $orgId);
                 }
-            })
-            ->firstOrFail();
+            });
+        if ($this->isDrivingSchoolRequest($request)) {
+            $this->whereDrivingRole($query, $orgId);
+        }
+
+        return $query->firstOrFail();
+    }
+
+    /** Restrict to the organization's own roles and global roles that grant driving access. */
+    private function whereDrivingRole($query, ?int $orgId): void
+    {
+        $drivingIds = $this->drivingPermissionIds();
+        $query->where(function ($q) use ($orgId, $drivingIds) {
+            if ($orgId) {
+                $q->where('organization_id', $orgId);
+            }
+            $q->orWhereExists(function ($sub) use ($drivingIds) {
+                $sub->selectRaw('1')
+                    ->from('role_permissions')
+                    ->whereColumn('role_permissions.role_id', 'roles.id')
+                    ->whereIn('role_permissions.permission_id', $drivingIds);
+            });
+        });
     }
 
     /** @return array{role_id: int, permission_ids: list<int>} */

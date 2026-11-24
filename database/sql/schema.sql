@@ -236,6 +236,7 @@ CREATE TABLE suppliers (
     additional_info TEXT,
     contacts        JSON,         -- [{ "label","phone","email" }, ...]
     organization_id INT           NULL,
+    branch_id       INT           NULL,
     is_active       BOOLEAN       DEFAULT TRUE,
     created_by      INT           NULL,
     created_at      TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
@@ -244,6 +245,7 @@ CREATE TABLE suppliers (
     deleted_at      TIMESTAMP     NULL,
     FOREIGN KEY (created_by)      REFERENCES users(id),
     FOREIGN KEY (organization_id) REFERENCES organizations(id),
+    FOREIGN KEY (branch_id) REFERENCES branches(id),
     UNIQUE KEY uq_org_supplier_code (organization_id, supplier_code),
     INDEX idx_is_active (is_active)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

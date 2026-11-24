@@ -226,7 +226,17 @@ class WorkspaceResolver
         }
 
         if ($industry === 'driving') {
-            return ! in_array($workspaceId, ['pos', 'backoffice', 'distribution', 'hotel_bar_pos', 'hospitality_backoffice', 'spa'], true);
+            // Driving School is self-contained: users, roles, branches, staff, and
+            // settings live inside /driving-school, so Administration is not a shell.
+            return ! in_array($workspaceId, [
+                'pos',
+                'backoffice',
+                'distribution',
+                'hotel_bar_pos',
+                'hospitality_backoffice',
+                'spa',
+                'admin',
+            ], true);
         }
 
         // Retail & Distribution (and other commerce profiles).

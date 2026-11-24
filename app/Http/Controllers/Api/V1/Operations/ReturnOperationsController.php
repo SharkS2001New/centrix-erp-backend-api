@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Operations;
 use App\Http\Controllers\Api\V1\Operations\Concerns\HandlesInventory;
 use App\Http\Controllers\Controller;
 use App\Models\ReturnRecord;
+use App\Services\Auth\UserAccessService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -25,6 +26,11 @@ class ReturnOperationsController extends Controller
             'return_type' => 'required|in:CURRENT,PREVIOUS,MOBILE,SUPPLIER',
             'stock_location' => 'nullable|in:shop,store',
         ]);
+
+        $user = $request->user();
+        $access = app(UserAccessService::class);
+        $access->assertBranchInOrganization($user, (int) $data['branch_id'], $request);
+        $access->assertBranchAccess($user, (int) $data['branch_id'], 'You can only record returns for your assigned branch.');
 
         return DB::transaction(function () use ($data, $request) {
             $return = ReturnRecord::create([

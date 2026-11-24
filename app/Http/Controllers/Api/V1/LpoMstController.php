@@ -165,6 +165,7 @@ class LpoMstController extends BaseResourceController
 
         if (! empty($payload['branch_id'])) {
             $this->access()->assertBranchInOrganization($user, (int) $payload['branch_id'], $request);
+            $this->access()->assertBranchAccess($user, (int) $payload['branch_id']);
         }
 
         $lpo = DB::transaction(function () use ($payload, $user, $settings, $org) {
@@ -227,10 +228,16 @@ class LpoMstController extends BaseResourceController
 
         $payload = $this->validateFullPayload($request, updating: true);
 
+        if (array_key_exists('branch_id', $payload) && $payload['branch_id'] !== null) {
+            $this->access()->assertBranchInOrganization($request->user(), (int) $payload['branch_id'], $request);
+            $this->access()->assertBranchAccess($request->user(), (int) $payload['branch_id']);
+        }
+
         DB::transaction(function () use ($lpo, $payload) {
             $totals = $this->computeTotals($payload['lines']);
 
             $lpo->update([
+                'branch_id' => $payload['branch_id'] ?? $lpo->branch_id,
                 'supplier_id' => $payload['supplier_id'],
                 'reference_number' => $payload['reference_number'] ?? null,
                 'due_date' => $payload['due_date'] ?? $lpo->due_date,

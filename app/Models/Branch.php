@@ -11,7 +11,7 @@ class Branch extends Model
     protected $table = 'branches';
     protected $fillable = [
         'organization_id', 'branch_code', 'branch_name', 'branch_address',
-        'branch_phone', 'branch_email', 'branch_type', 'is_active', 'settings',
+        'branch_phone', 'branch_email', 'manager_employee_id', 'branch_type', 'is_active', 'settings',
         'mpesa_paybill_account_id',
         'equity_bank_account_id',
     ];

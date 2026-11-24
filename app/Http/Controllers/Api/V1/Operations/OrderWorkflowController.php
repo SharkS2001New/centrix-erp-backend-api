@@ -288,14 +288,18 @@ class OrderWorkflowController extends Controller
                 'expired_by' => null,
             ];
 
-            if ($gate->shouldDeductStockOnWorkflowTransition($workflow, $toStatus, (string) $sale->channel) && ! $sale->stock_balanced) {
-                $this->deductSaleStockIfNeeded($sale, $user);
-            } elseif ($gate->shouldReserveStockOnTransition($workflow, $toStatus, (string) $sale->channel) && ! $sale->stock_balanced) {
-                $this->reserveSaleStockIfNeeded($sale, $user, $gate);
-            }
+            $sale = DB::transaction(function () use ($sale, $user, $gate, $workflow, $toStatus, $updates): Sale {
+                if ($gate->shouldDeductStockOnWorkflowTransition($workflow, $toStatus, (string) $sale->channel) && ! $sale->stock_balanced) {
+                    $this->deductSaleStockIfNeeded($sale, $user);
+                } elseif ($gate->shouldReserveStockOnTransition($workflow, $toStatus, (string) $sale->channel) && ! $sale->stock_balanced) {
+                    $this->syncSaleStockReservations($sale, $user, $gate);
+                }
 
-            $sale->update($updates);
-            $sale = $sale->fresh();
+                $sale->update($updates);
+
+                return $sale->fresh();
+            });
+
             $this->notifyWorkflowTransition($sale, $from, $toStatus, $user);
 
             return $sale;

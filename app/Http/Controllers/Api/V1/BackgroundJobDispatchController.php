@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Jobs\GenerateReportExportJob;
 use App\Jobs\ReportBuilderPreviewJob;
 use App\Jobs\ReportRunJob;
+use App\Services\Background\BackgroundTaskBranchContext;
 use App\Services\Background\BackgroundTaskService;
 use App\Services\Background\InternalApiPaginator;
 use App\Services\Background\ReportExportSearchParams;
@@ -16,6 +17,7 @@ class BackgroundJobDispatchController extends Controller
     public function __construct(
         protected BackgroundTaskService $tasks,
         protected InternalApiPaginator $paginator,
+        protected BackgroundTaskBranchContext $branchContext,
     ) {}
 
     /** POST /background-tasks/report-export */
@@ -54,6 +56,7 @@ class BackgroundJobDispatchController extends Controller
         if (isset($data['search_params']) && is_array($data['search_params'])) {
             $data['search_params'] = ReportExportSearchParams::sanitize($data['search_params']);
         }
+        $data['search_params'] = $this->branchContext->apply($data['search_params'] ?? [], $request);
         if ($source === 'api') {
             $path = (string) ($data['path'] ?? '');
             abort_if($path === '', 422, 'API path is required for report export.');
@@ -86,12 +89,13 @@ class BackgroundJobDispatchController extends Controller
         if (isset($data['search_params']) && is_array($data['search_params'])) {
             $data['search_params'] = ReportExportSearchParams::sanitize($data['search_params']);
         }
+        $searchParams = $this->branchContext->apply($data['search_params'] ?? [], $request);
 
         $this->tasks->assertNoBlockingTask($request->user());
 
         $task = $this->tasks->create('report_run', $request->user(), [
             'path' => $data['path'],
-            'search_params' => $data['search_params'] ?? [],
+            'search_params' => $searchParams,
         ]);
 
         $this->tasks->dispatch(ReportRunJob::class, $task);
@@ -112,10 +116,11 @@ class BackgroundJobDispatchController extends Controller
         ]);
 
         $this->tasks->assertNoBlockingTask($request->user());
+        $filters = $this->branchContext->apply($data['filters'] ?? [], $request);
 
         $task = $this->tasks->create('report_builder_preview', $request->user(), [
             'spec' => $data['spec'],
-            'filters' => $data['filters'] ?? [],
+            'filters' => $filters,
             'workspace_id' => $data['workspace_id'] ?? null,
         ]);
 

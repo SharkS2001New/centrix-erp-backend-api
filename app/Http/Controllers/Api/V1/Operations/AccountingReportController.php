@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Services\Accounting\AccountingReportService;
 use App\Services\Accounting\CustomerInvoiceService;
 use App\Services\Accounting\SubledgerReconciliationService;
+use App\Services\Auth\UserAccessService;
 use App\Services\Erp\OrderWorkflowService;
 use App\Support\EffectiveSaleDate;
 use Illuminate\Http\Request;
@@ -21,13 +22,13 @@ class AccountingReportController extends Controller
     public function generalLedger(Request $request)
     {
         return response()->json(
-            $this->reports->generalLedger((int) $request->user()->organization_id, $this->filters($request)),
+            $this->reports->generalLedger((int) $request->user()->organization_id, $this->reportFilters($request)),
         );
     }
 
     public function trialBalance(Request $request)
     {
-        $result = $this->reports->trialBalance((int) $request->user()->organization_id, $this->filters($request));
+        $result = $this->reports->trialBalance((int) $request->user()->organization_id, $this->reportFilters($request));
 
         return response()->json([
             'data' => $result['rows'],
@@ -37,7 +38,7 @@ class AccountingReportController extends Controller
 
     public function balanceSheet(Request $request)
     {
-        $result = $this->reports->balanceSheet((int) $request->user()->organization_id, $this->filters($request));
+        $result = $this->reports->balanceSheet((int) $request->user()->organization_id, $this->reportFilters($request));
 
         return response()->json([
             'data' => $result['rows'],
@@ -47,7 +48,7 @@ class AccountingReportController extends Controller
 
     public function profitLossGl(Request $request)
     {
-        $result = $this->reports->profitAndLoss((int) $request->user()->organization_id, $this->filters($request));
+        $result = $this->reports->profitAndLoss((int) $request->user()->organization_id, $this->reportFilters($request));
 
         return response()->json([
             'data' => $result['rows'],
@@ -58,7 +59,7 @@ class AccountingReportController extends Controller
     public function cashFlow(Request $request)
     {
         $orgId = (int) $request->user()->organization_id;
-        $filters = $this->filters($request);
+        $filters = $this->reportFilters($request);
 
         if ($request->input('method') === 'gaap') {
             $result = $this->reports->gaapCashFlow($orgId, $filters);
@@ -82,13 +83,22 @@ class AccountingReportController extends Controller
     public function accountsReceivable(Request $request)
     {
         $orgId = (int) $request->user()->organization_id;
+        $branchId = $this->resolveBranchId($request);
+        $customerBranchScope = fn ($query) => $query->whereIn('customer_num', function ($sub) use ($orgId, $branchId) {
+            $sub->select('customer_num')
+                ->from('customers')
+                ->where('organization_id', $orgId)
+                ->whereNull('deleted_at')
+                ->when($branchId !== null, fn ($inner) => $inner->where('branch_id', $branchId));
+        });
         $fromDate = $request->input('from_date');
         $toDate = $request->input('to_date');
         $hasDateFilter = $request->filled('from_date') || $request->filled('to_date');
 
         if (! $hasDateFilter) {
             $q = DB::table('v_accounts_receivable_summary')
-                ->where('organization_id', $orgId);
+                ->where('organization_id', $orgId)
+                ->when($branchId !== null, $customerBranchScope);
             foreach (['customer_num'] as $col) {
                 if ($request->filled($col)) {
                     $q->where($col, $request->input($col));
@@ -100,6 +110,7 @@ class AccountingReportController extends Controller
             );
             $totalOutstanding = (float) DB::table('v_accounts_receivable_summary')
                 ->where('organization_id', $orgId)
+                ->when($branchId !== null, $customerBranchScope)
                 ->when($request->filled('customer_num'), fn ($query) => $query->where('customer_num', $request->input('customer_num')))
                 ->sum('total_outstanding');
 
@@ -161,6 +172,7 @@ class AccountingReportController extends Controller
                     ->on('credit.organization_id', '=', 'c.organization_id');
             })
             ->where('c.organization_id', $orgId)
+            ->when($branchId !== null, fn ($query) => $query->where('c.branch_id', $branchId))
             ->whereNull('c.deleted_at')
             ->when($request->filled('customer_num'), fn ($query) => $query->where('c.customer_num', $request->input('customer_num')))
             ->select([
@@ -196,11 +208,13 @@ class AccountingReportController extends Controller
     public function accountsPayable(Request $request)
     {
         $orgId = (int) $request->user()->organization_id;
+        $branchId = $this->resolveBranchId($request);
         $q = DB::table('v_supplier_payables as sp')
-            ->whereIn('sp.supplier_id', function ($sub) use ($orgId) {
+            ->whereIn('sp.supplier_id', function ($sub) use ($orgId, $branchId) {
                 $sub->select('id')
                     ->from('suppliers')
                     ->where('organization_id', $orgId)
+                    ->when($branchId !== null, fn ($inner) => $inner->where('branch_id', $branchId))
                     ->whereNull('deleted_at');
             });
 
@@ -246,7 +260,7 @@ class AccountingReportController extends Controller
         return response()->json(
             $this->subledgers->summarize(
                 (int) $request->user()->organization_id,
-                $this->filters($request),
+                $this->reportFilters($request),
             ),
         );
     }
@@ -257,5 +271,48 @@ class AccountingReportController extends Controller
         return $request->only([
             'branch_id', 'account_id', 'from_date', 'to_date', 'per_page', 'page', 'method', 'q',
         ]);
+    }
+
+    /**
+     * Branch-limited users always report on their own branch; org-wide users may
+     * narrow with branch_id (must belong to their organization).
+     *
+     * @return array<string, mixed>
+     */
+    protected function reportFilters(Request $request): array
+    {
+        $filters = $this->filters($request);
+        $user = $request->user();
+        if (! $user) {
+            unset($filters['branch_id']);
+
+            return $filters;
+        }
+
+        $access = app(UserAccessService::class);
+        $limitedBranch = $access->branchId($user);
+        if ($limitedBranch !== null) {
+            $filters['branch_id'] = $limitedBranch;
+
+            return $filters;
+        }
+
+        $raw = $filters['branch_id'] ?? $request->input('filter.branch_id');
+        if ($raw === null || $raw === '') {
+            unset($filters['branch_id']);
+
+            return $filters;
+        }
+
+        $access->assertBranchInOrganization($user, (int) $raw, $request);
+        $filters['branch_id'] = (int) $raw;
+
+        return $filters;
+    }
+
+    protected function resolveBranchId(Request $request): ?int
+    {
+        $branch = $this->reportFilters($request)['branch_id'] ?? null;
+        return $branch !== null ? (int) $branch : null;
     }
 }

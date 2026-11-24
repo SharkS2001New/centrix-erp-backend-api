@@ -302,14 +302,13 @@ class HrReportController extends Controller
 
         $user = $request->user();
         if ($user) {
-            if (empty($filters['organization_id']) && $user->organization_id) {
-                $filters['organization_id'] = $user->organization_id;
-            }
-            if (empty($filters['branch_id'])) {
-                $branchId = app(UserAccessService::class)->branchId($user);
-                if ($branchId !== null) {
-                    $filters['branch_id'] = $branchId;
-                }
+            $access = app(UserAccessService::class);
+            $filters['organization_id'] = $access->organizationId($user, $request);
+            $limitedBranch = $access->branchId($user);
+            if ($limitedBranch !== null) {
+                $filters['branch_id'] = $limitedBranch;
+            } elseif (! empty($filters['branch_id'])) {
+                $access->assertBranchInOrganization($user, (int) $filters['branch_id'], $request);
             }
         }
 

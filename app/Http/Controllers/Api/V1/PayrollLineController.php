@@ -7,7 +7,9 @@ use Illuminate\Http\Request;
 
 class PayrollLineController extends BaseResourceController
 {
-    use ScopesViaParentOrganization;
+    use ScopesViaParentOrganization {
+        baseQuery as parentScopedQuery;
+    }
 
     protected function modelClass(): string
     {
@@ -21,7 +23,23 @@ class PayrollLineController extends BaseResourceController
 
     protected function baseQuery(Request $request)
     {
-        return parent::baseQuery($request)->with(['employee.bankAccounts']);
+        $query = $this->parentScopedQuery($request)->with(['employee.bankAccounts']);
+        $user = $request->user();
+        if (! $user) {
+            return $query;
+        }
+
+        $branchId = $this->access()->branchId($user);
+        if ($branchId === null) {
+            $raw = $request->input('filter.branch_id', $request->input('branch_id'));
+            if ($raw === null || $raw === '') {
+                return $query;
+            }
+            $branchId = (int) $raw;
+            $this->access()->assertBranchInOrganization($user, $branchId, $request);
+        }
+
+        return $query->whereHas('employee', fn ($employee) => $employee->where('branch_id', $branchId));
     }
 
     public function show(Request $request, string $id)

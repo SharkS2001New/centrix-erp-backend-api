@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Operations;
 use App\Http\Controllers\Controller;
 use App\Models\EmployeeClockSession;
 use App\Services\Attendance\AttendanceClockPunchService;
+use App\Services\Auth\UserAccessService;
 use App\Support\AppTimezone;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -116,6 +117,9 @@ class AttendanceClockController extends Controller
         $orgId = $request->user()?->organization_id;
         if ($orgId) {
             $query->where('organization_id', $orgId);
+        }
+        if ($request->user()) {
+            app(UserAccessService::class)->scopeBranchIfLimited($query, $request->user());
         }
         if ($request->boolean('open_only')) {
             $query->whereNull('clock_out_at');
