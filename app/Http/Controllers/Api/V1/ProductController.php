@@ -66,8 +66,10 @@ class ProductController extends BaseResourceController
         ?Request $request = null,
         bool $skipBranchOverlay = false,
     ): array {
+        $product->loadMissing('subCategory:id,subcategory_name');
         $data = array_merge($product->toArray(), [
             'catalog_scope' => $this->catalogScope->catalogScopeForProduct($product),
+            'subcategory_name' => $product->subCategory?->subcategory_name,
         ]);
 
         if ($this->productImagesEnabledForRequest($request)) {
@@ -411,7 +413,9 @@ class ProductController extends BaseResourceController
             $select[] = 'products.image_path';
         }
 
-        $paginatorQuery = $query->select($select);
+        $paginatorQuery = $query
+            ->select($select)
+            ->with('subCategory:id,subcategory_name');
         // Skip branch relation on lean lists — callers rarely need it and it inflates payloads.
         if (! $useLeanSelect) {
             $paginatorQuery->with('branch:id,branch_code,branch_name');

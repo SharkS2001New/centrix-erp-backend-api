@@ -150,6 +150,27 @@ class MobileProductStockDisplayTest extends TestCase
         $this->assertSame(0, $productCountQueries);
     }
 
+    public function test_mobile_product_list_includes_subcategory_name(): void
+    {
+        $this->setMobileProductListMode('all_products');
+        $user = $this->makeMobileUser();
+        $token = $this->loginMobile($user);
+        $product = Product::query()->whereNotNull('subcategory_id')->firstOrFail();
+        $subcategoryName = $product->subCategory?->subcategory_name;
+
+        $this->assertNotEmpty($subcategoryName);
+
+        $row = collect(
+            $this->withToken($token)
+                ->getJson('/api/v1/products?q='.urlencode($product->product_code).'&per_page=5')
+                ->assertOk()
+                ->json('data'),
+        )->firstWhere('product_code', $product->product_code);
+
+        $this->assertNotNull($row);
+        $this->assertSame($subcategoryName, $row['subcategory_name'] ?? null);
+    }
+
     public function test_mobile_product_list_includes_out_of_stock_when_configured(): void
     {
         $this->setMobileProductListMode('all_products');

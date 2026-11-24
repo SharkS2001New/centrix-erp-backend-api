@@ -261,6 +261,39 @@ class RolePermissionTest extends TestCase
         $this->assertTrue($applications->contains(fn (array $app) => ($app['id'] ?? '') === 'backoffice'));
     }
 
+    public function test_accounting_application_is_hidden_when_only_payments_are_enabled(): void
+    {
+        $admin = $this->actingAsLicensedAdmin();
+        $org = Organization::findOrFail($admin->organization_id);
+        $org->update([
+            'enabled_modules' => [
+                'sales' => true,
+                'sales.backend' => true,
+                'inventory' => true,
+                'customers_suppliers' => true,
+                'payments' => true,
+                'accounting' => false,
+                'admin' => true,
+            ],
+        ]);
+
+        $applications = collect(
+            $this->getJson('/api/v1/roles/permissions/matrix')
+                ->assertOk()
+                ->json('applications'),
+        );
+
+        $this->assertTrue($applications->contains(fn (array $app) => ($app['id'] ?? '') === 'backoffice'));
+        $this->assertFalse($applications->contains(fn (array $app) => ($app['id'] ?? '') === 'accounting'));
+        $backoffice = $applications->firstWhere('id', 'backoffice');
+        $this->assertTrue(
+            collect($backoffice['modules'] ?? [])->contains(
+                fn (array $module) => ($module['module'] ?? '') === 'payments',
+            ),
+            'Payments permissions should remain available under Backoffice.',
+        );
+    }
+
     public function test_clearing_role_permissions_persists_empty_set(): void
     {
         PermissionMatrixService::ensure();

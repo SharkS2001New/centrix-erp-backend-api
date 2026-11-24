@@ -701,6 +701,13 @@ class PermissionMatrixService
             if (! is_array($def)) {
                 continue;
             }
+            if ($gate !== null && ! self::permissionApplicationEnabledForUi(
+                (string) $appId,
+                $gate,
+                $includeAdminWhenDisabled,
+            )) {
+                continue;
+            }
 
             if (is_array($industryAppIds) && $industryAppIds !== [] && ! isset($industryAppIds[$appId])) {
                 continue;
@@ -771,6 +778,45 @@ class PermissionMatrixService
         }
 
         return $applications;
+    }
+
+    private static function permissionApplicationEnabledForUi(
+        string $applicationId,
+        CapabilityGate $gate,
+        bool $includeAdminWhenDisabled,
+    ): bool {
+        return match ($applicationId) {
+            'pos' => $gate->enabled('sales.pos'),
+            'hotel_bar_pos' => $gate->enabled('hospitality.bar_pos'),
+            'centrix_as_mobile' => $gate->centrixAsMobileEnabled(),
+            'mobile' => $gate->mobileSalesEnabled() || $gate->driverMobileEnabled(),
+            'manager' => $gate->managerAppEnabled(),
+            'backoffice' => $gate->enabled('sales.backend')
+                || $gate->enabled('inventory')
+                || $gate->enabled('customers_suppliers'),
+            'hospitality_backoffice' => $gate->enabled('hospitality.backend')
+                || $gate->enabled('hospitality.dashboard'),
+            'accounting' => self::explicitModuleEnabled($gate, 'accounting')
+                ?? $gate->enabled('accounting'),
+            'hr' => $gate->enabled('hr_payroll'),
+            'distribution' => $gate->enabled('distribution'),
+            'driving' => $gate->enabled('driving'),
+            'spa' => $gate->enabled('spa'),
+            'admin' => $includeAdminWhenDisabled || $gate->enabled('admin'),
+            default => true,
+        };
+    }
+
+    private static function explicitModuleEnabled(
+        CapabilityGate $gate,
+        string $moduleKey,
+    ): ?bool {
+        $modules = $gate->organization()?->enabled_modules;
+        if (! is_array($modules) || $modules === []) {
+            return null;
+        }
+
+        return (bool) ($modules[$moduleKey] ?? false);
     }
 
     /**

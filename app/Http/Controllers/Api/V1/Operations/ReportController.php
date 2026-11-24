@@ -757,15 +757,30 @@ class ReportController extends Controller
     public function salesByProduct(Request $request)
     {
         $filters = $this->filters($request);
+        $topSelling = $request->input('rank_by') === 'qty_sold';
+        $dimensions = [
+            'organization_id',
+            'branch_id',
+            'product_code',
+            'product_name',
+            'sell_uom',
+        ];
+        if (! $topSelling) {
+            $dimensions[] = 'channel';
+        }
 
         return response()->json($this->reportFromViewOverall(
             'v_sales_by_product',
             $filters,
             ['sale_date', 'branch_id', 'product_code', 'channel'],
-            ['organization_id', 'branch_id', 'product_code', 'product_name', 'channel', 'sell_uom'],
+            $dimensions,
             ['qty_sold', 'total_revenue', 'total_vat', 'total_discount'],
             $this->salesLineUomMaxColumns(),
-            fn ($q) => $q->orderBy('product_name')->orderBy('channel'),
+            $topSelling
+                ? fn ($q) => $q->orderByDesc('qty_sold')
+                    ->orderByDesc('total_revenue')
+                    ->orderBy('product_name')
+                : fn ($q) => $q->orderBy('product_name')->orderBy('channel'),
         ));
     }
 
