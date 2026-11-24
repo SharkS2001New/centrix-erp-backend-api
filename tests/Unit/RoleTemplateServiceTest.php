@@ -42,4 +42,18 @@ class RoleTemplateServiceTest extends TestCase
         $this->assertNotContains('Cashier', $names);
         $this->assertNotContains('Warehouse Clerk', $names);
     }
+
+    public function test_centrix_as_mobile_operator_is_visible_to_both_industries(): void
+    {
+        $roles = app(RoleTemplateService::class);
+
+        $this->assertContains(
+            'Centrix AS Mobile Operator',
+            $roles->templateRoleNamesForIndustry('commerce'),
+        );
+        $this->assertContains(
+            'Centrix AS Mobile Operator',
+            $roles->templateRoleNamesForIndustry('hospitality'),
+        );
+    }
 }

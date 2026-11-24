@@ -64,6 +64,12 @@ Schedule::command('erp:send-system-issue-digest')
     ->withoutOverlapping()
     ->appendOutputTo(storage_path('logs/system-issue-digest.log'));
 
+Schedule::command('erp:notify-expiring-stock')
+    ->dailyAt('09:00')
+    ->timezone(config('app.timezone', 'Africa/Nairobi'))
+    ->withoutOverlapping()
+    ->appendOutputTo(storage_path('logs/expiring-stock-alerts.log'));
+
 Schedule::command('erp:send-ai-insights')
     ->everyMinute()
     ->withoutOverlapping()

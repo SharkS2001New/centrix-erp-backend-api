@@ -103,6 +103,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('reconciliation', [MobileSalesController::class, 'reconciliation']);
         Route::get('orders', [MobileSalesController::class, 'index']);
         Route::get('orders/{saleId}', [MobileSalesController::class, 'show']);
+        Route::post('orders/{saleId}/returns', [MobileSalesController::class, 'storeReturn'])
+            ->middleware('erp.permission:sales.create|sales.returns.create|centrix_as_mobile.app.access');
     });
 
     // ---- Mobile field sales (route reps) ----
@@ -110,7 +112,6 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('dashboard', [MobileSalesController::class, 'dashboard']);
         Route::get('routes', [MobileSalesController::class, 'indexRoutes']);
         Route::patch('orders/{saleId}/editable-lines', [MobileSalesController::class, 'updateEditableLines']);
-        Route::post('orders/{saleId}/returns', [MobileSalesController::class, 'storeReturn']);
         Route::post('orders/{saleId}/payments', [MobileSalesController::class, 'storePayment']);
         Route::get('customers', [MobileSalesController::class, 'indexCustomers']);
         Route::get('customers/{customerNum}', [MobileSalesController::class, 'showCustomer']);
@@ -288,10 +289,6 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('bank-accounts/{accountId}/register', [BankReconciliationController::class, 'register']);
         Route::get('bank-reconciliations', [BankReconciliationController::class, 'index']);
         Route::get('bank-reconciliations/{reconciliationId}', [BankReconciliationController::class, 'show']);
-        Route::get('mpesa-reconciliation', [MpesaReconciliationController::class, 'index']);
-        Route::get('mpesa-reconciliation/{paymentId}', [MpesaReconciliationController::class, 'show']);
-        Route::get('equity-reconciliation', [EquityReconciliationController::class, 'index']);
-        Route::get('equity-reconciliation/{paymentId}', [EquityReconciliationController::class, 'show']);
     });
 
     Route::middleware(['erp.module:accounting', 'erp.permission:accounting.manage'])->prefix('accounting')->group(function () {
@@ -326,6 +323,24 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('bank-reconciliations/{reconciliationId}/adjustment', [BankReconciliationController::class, 'createAdjustment']);
         Route::post('bank-reconciliations/{reconciliationId}/complete', [BankReconciliationController::class, 'complete']);
         Route::delete('bank-reconciliations/{reconciliationId}', [BankReconciliationController::class, 'destroy']);
+    });
+
+    // Payment reconciliation is available through Centrix Payments even when the
+    // organization does not license the broader Accounting module.
+    Route::middleware([
+        'erp.module:accounting,centrix_payments',
+        'erp.permission:accounting.view|centrix_payments.reconcile.view',
+    ])->prefix('accounting')->group(function () {
+        Route::get('mpesa-reconciliation', [MpesaReconciliationController::class, 'index']);
+        Route::get('mpesa-reconciliation/{paymentId}', [MpesaReconciliationController::class, 'show']);
+        Route::get('equity-reconciliation', [EquityReconciliationController::class, 'index']);
+        Route::get('equity-reconciliation/{paymentId}', [EquityReconciliationController::class, 'show']);
+    });
+
+    Route::middleware([
+        'erp.module:accounting,centrix_payments',
+        'erp.permission:accounting.manage|centrix_payments.reconcile.manage',
+    ])->prefix('accounting')->group(function () {
         Route::post('mpesa-reconciliation/{paymentId}/apply', [MpesaReconciliationController::class, 'apply']);
         Route::post('mpesa-reconciliation/{paymentId}/ignore', [MpesaReconciliationController::class, 'ignore']);
         Route::post('equity-reconciliation/{paymentId}/apply', [EquityReconciliationController::class, 'apply']);

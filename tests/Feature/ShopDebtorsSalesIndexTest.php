@@ -173,6 +173,12 @@ class ShopDebtorsSalesIndexTest extends TestCase
             ->assertForbidden();
         $this->getJson('/api/v1/sales?filter[payment_status]=partial')
             ->assertForbidden();
+        $this->getJson('/api/v1/sales?filter[status]=unpaid')
+            ->assertForbidden();
+        $this->getJson('/api/v1/sales?filter[status]=pending_payment')
+            ->assertForbidden();
+        $this->getJson('/api/v1/sales?filter[status]=all')
+            ->assertOk();
 
         $catalog = $this->getJson('/api/v1/reports/')->assertOk()->json();
         $reportKeys = collect($catalog)

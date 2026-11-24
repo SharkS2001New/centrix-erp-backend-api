@@ -23,6 +23,8 @@ class SetupProfileMenuService
         'enable_mobile_orders_payments_card',
         'enable_mobile_orders_expenses_card',
         'enable_centrix_as_mobile',
+        'as_mobile_home_cards',
+        'as_mobile_auto_generate_product_code',
         'as_mobile_show_images',
         'require_product_images',
         'as_mobile_post_login_screen',

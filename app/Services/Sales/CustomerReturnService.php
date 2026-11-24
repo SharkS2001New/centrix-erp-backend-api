@@ -376,6 +376,9 @@ class CustomerReturnService
                     'quantity_change' => abs((float) $line->return_qty),
                     'unit_cost' => $unitCost,
                     'created_by' => $user->id,
+                    'lot_source_sale_id' => $return->sale_id
+                        ? (int) $return->sale_id
+                        : null,
                 ]);
 
                 $legacy = ReturnRecord::create([
@@ -1330,6 +1333,14 @@ class CustomerReturnService
                 continue;
             }
 
+            $sourceTransactionId = InventoryTransaction::query()
+                ->where('reference_type', 'customer_return')
+                ->where('reference_id', $return->id)
+                ->where('product_code', $line->product_code)
+                ->where('quantity_change', '>', 0)
+                ->orderByDesc('id')
+                ->value('id');
+
             $this->postStockLedger([
                 'branch_id' => $return->branch_id,
                 'product_code' => $line->product_code,
@@ -1344,6 +1355,7 @@ class CustomerReturnService
                     (int) $user->organization_id,
                 ),
                 'created_by' => $user->id,
+                'lot_source_transaction_id' => $sourceTransactionId,
             ], true);
         }
     }

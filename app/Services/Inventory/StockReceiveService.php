@@ -78,6 +78,7 @@ class StockReceiveService
                 'quantity_change' => $qty,
                 'unit_cost' => $effectiveCost,
                 'created_by' => $user->id,
+                'stock_receipt_id' => $receipt->id,
             ], (int) $user->organization_id);
 
             $this->postStockLedger($ledgerData);

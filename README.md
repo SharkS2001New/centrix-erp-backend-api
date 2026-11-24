@@ -159,7 +159,7 @@ php artisan erp:permissions-sync --grant-admin   # optional: grant all permissio
 
 Then re-save custom roles in **Admin → Roles & permissions** so new feature codes appear in the matrix.
 
-Production role templates (Branch Manager, Stock Clerk, Accountant, Payroll Clerk, Viewer) are seeded via `ProductionRoleSeeder` on `migrate:fresh --seed`.
+Production role templates (including Centrix AS Mobile Operator) are seeded via `ProductionRoleSeeder` on `migrate:fresh --seed`. After deploying template changes to an existing environment, run `php artisan erp:sync-role-templates` to add or update the global roles.
 
 ## Production safety
 

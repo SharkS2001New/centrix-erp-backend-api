@@ -595,13 +595,14 @@ class SupplierReturnDocumentService
                 continue;
             }
 
-            $unitCost = InventoryTransaction::query()
+            $sourceTransaction = InventoryTransaction::query()
                 ->where('reference_type', 'supplier_return_document')
                 ->where('reference_id', $doc->id)
                 ->where('product_code', $line->product_code)
                 ->where('quantity_change', '<', 0)
                 ->orderByDesc('id')
-                ->value('unit_cost');
+                ->first(['id', 'unit_cost']);
+            $unitCost = $sourceTransaction?->unit_cost;
             $unitCost = ($unitCost !== null && (float) $unitCost > 0)
                 ? (float) $unitCost
                 : ($this->productUnitCost((int) $user->organization_id, (string) $line->product_code) ?? 0);
@@ -617,6 +618,7 @@ class SupplierReturnDocumentService
                 'unit_cost' => $unitCost > 0 ? $unitCost : null,
                 'notes' => 'Reversal of supplier return '.$this->documentLabel($doc),
                 'created_by' => $user->id,
+                'lot_source_transaction_id' => $sourceTransaction?->id,
             ], allowBelowStock: true);
 
             $factor = \App\Services\Inventory\StockCostCalculation::conversionFactorForOrganizationProduct(

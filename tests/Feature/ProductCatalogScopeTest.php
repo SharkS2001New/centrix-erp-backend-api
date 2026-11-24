@@ -136,6 +136,32 @@ class ProductCatalogScopeTest extends TestCase
         $this->assertNotContains('BR3-ONLY-1', $codes);
     }
 
+    public function test_product_code_lookup_can_skip_embedded_sales_helpers(): void
+    {
+        Sanctum::actingAs(User::where('username', 'admin')->firstOrFail());
+        $product = Product::query()
+            ->whereNull('deleted_at')
+            ->whereNotNull('unit_id')
+            ->firstOrFail();
+        $url = '/api/v1/products?'.http_build_query([
+            'product_codes' => $product->product_code,
+            'fields' => 'lean',
+            'per_page' => 1,
+        ]);
+
+        $this->getJson($url.'&include_sales_helpers=1')
+            ->assertOk()
+            ->assertJsonPath('data.0.uom.id', $product->unit_id);
+
+        $leanItem = $this->getJson($url.'&include_sales_helpers=0')
+            ->assertOk()
+            ->json('data.0');
+
+        $this->assertIsArray($leanItem);
+        $this->assertArrayNotHasKey('uom', $leanItem);
+        $this->assertArrayNotHasKey('retail_package', $leanItem);
+    }
+
     public function test_branch_limited_user_cannot_request_another_branch_catalog(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();

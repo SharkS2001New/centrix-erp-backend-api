@@ -162,6 +162,7 @@ class BranchStockTransferController extends Controller
                 'unit_cost' => $unitCost > 0 ? $unitCost : null,
                 'created_by' => $user->id,
                 'notes' => "In from branch {$fromBranchId}: {$transferNote}",
+                'lot_source_transaction_id' => $out->id,
             ], $allowBelowStock);
 
             return $record->fresh(['fromBranch', 'toBranch', 'product']);

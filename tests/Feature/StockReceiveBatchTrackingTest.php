@@ -71,6 +71,32 @@ class StockReceiveBatchTrackingTest extends TestCase
         ]);
     }
 
+    public function test_batch_and_expiry_are_required_when_platform_flag_enabled(): void
+    {
+        $this->setBatchTracking(true);
+        $product = Product::query()->whereNull('deleted_at')->firstOrFail();
+        $payload = [
+            'product_code' => $product->product_code,
+            'branch_id' => $this->user->branch_id,
+            'units_received' => 1,
+            'stock_location' => 'store',
+        ];
+
+        $this->postJson('/api/v1/inventory/receive', $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['batch_no', 'expiry_date']);
+
+        $this->postJson('/api/v1/inventory/receive', [
+            ...$payload,
+            'batch_no' => 'LOT-ONLY',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['expiry_date']);
+
+        $this->postJson('/api/v1/inventory/receive', [
+            ...$payload,
+            'expiry_date' => '2027-06-30',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['batch_no']);
+    }
+
     public function test_receipts_searchable_by_batch_number(): void
     {
         $this->setBatchTracking(true);

@@ -3,11 +3,11 @@
 namespace App\Services\Inventory;
 
 use App\Http\Controllers\Api\V1\Operations\Concerns\HandlesInventory;
-use App\Models\CurrentStock;
 use App\Models\Damage;
 use App\Models\LpoSupplierInvoice;
 use App\Models\Product;
 use App\Models\StockReceipt;
+use App\Models\StockReceiptLotBalance;
 use App\Models\User;
 use App\Services\Accounting\InventoryMovementJournalService;
 use App\Services\Audit\OperationalAuditService;
@@ -59,41 +59,49 @@ class ExpiringBatchService
             $status = 'open';
         }
 
-        $query = StockReceipt::query()
+        $query = StockReceiptLotBalance::query()
             ->where('organization_id', $organizationId)
-            ->whereNotNull('expiry_date')
-            ->orderBy('expiry_date')
+            ->with('receipt')
+            ->whereHas('receipt', fn ($receipt) => $receipt->whereNotNull('expiry_date'))
+            ->orderByRaw('(SELECT expiry_date FROM stock_receipts WHERE stock_receipts.id = stock_receipt_lot_balances.stock_receipt_id)')
             ->orderByDesc('id');
 
         if ($status === 'cleared') {
-            $query->whereNotNull('expiry_cleared_at');
+            $query->whereNotNull('cleared_at');
         } elseif ($status === 'expired') {
-            $query->whereNull('expiry_cleared_at')->whereDate('expiry_date', '<', $today);
+            $query->whereNull('cleared_at')
+                ->where('quantity_on_hand', '>', 0)
+                ->whereHas('receipt', fn ($receipt) => $receipt->whereDate('expiry_date', '<', $today));
         } elseif ($status === 'expiring') {
-            $query->whereNull('expiry_cleared_at')
-                ->whereDate('expiry_date', '>=', $today)
-                ->whereDate('expiry_date', '<=', $horizon);
+            $query->whereNull('cleared_at')
+                ->where('quantity_on_hand', '>', 0)
+                ->whereHas('receipt', fn ($receipt) => $receipt
+                    ->whereDate('expiry_date', '>=', $today)
+                    ->whereDate('expiry_date', '<=', $horizon));
         } elseif ($status === 'open') {
-            $query->whereNull('expiry_cleared_at')
-                ->whereDate('expiry_date', '<=', $horizon);
+            $query->whereNull('cleared_at')
+                ->where('quantity_on_hand', '>', 0)
+                ->whereHas('receipt', fn ($receipt) => $receipt->whereDate('expiry_date', '<=', $horizon));
         }
 
         if ($branchId = $request->input('branch_id') ?? $request->input('filter.branch_id')) {
-            $query->where('branch_id', (int) $branchId);
+            $query->where('stock_receipt_lot_balances.branch_id', (int) $branchId);
         }
         if ($productCode = trim((string) ($request->input('product_code') ?? $request->input('filter.product_code') ?? ''))) {
-            $query->where('product_code', $productCode);
+            $query->where('stock_receipt_lot_balances.product_code', $productCode);
         }
         if ($q = trim((string) $request->input('q', ''))) {
-            $query->where(function ($inner) use ($q, $organizationId) {
-                $inner->where('batch_no', 'like', "%{$q}%")
-                    ->orWhere('invoice_number', 'like', "%{$q}%")
-                    ->orWhere('product_code', 'like', "%{$q}%")
-                    ->orWhereHas(
-                        'product',
-                        fn ($p) => $p->where('organization_id', $organizationId)
-                            ->where('product_name', 'like', "%{$q}%"),
-                    );
+            $query->whereHas('receipt', function ($receipt) use ($q, $organizationId) {
+                $receipt->where(function ($inner) use ($q, $organizationId) {
+                    $inner->where('batch_no', 'like', "%{$q}%")
+                        ->orWhere('invoice_number', 'like', "%{$q}%")
+                        ->orWhere('product_code', 'like', "%{$q}%")
+                        ->orWhereHas(
+                            'product',
+                            fn ($product) => $product->where('organization_id', $organizationId)
+                                ->where('product_name', 'like', "%{$q}%"),
+                        );
+                });
             });
         }
 
@@ -104,8 +112,8 @@ class ExpiringBatchService
 
         $rows = $paginator->getCollection();
         $productCodes = $rows->pluck('product_code')->unique()->filter()->values()->all();
-        $branchIds = $rows->pluck('branch_id')->unique()->filter()->values()->all();
-        $invoiceNos = $rows->pluck('invoice_number')->map(fn ($v) => trim((string) $v))->filter()->unique()->values()->all();
+        $invoiceNos = $rows->map(fn (StockReceiptLotBalance $balance) => trim((string) $balance->receipt?->invoice_number))
+            ->filter()->unique()->values()->all();
 
         $products = Product::query()
             ->where('organization_id', $organizationId)
@@ -113,22 +121,11 @@ class ExpiringBatchService
             ->get(['product_code', 'product_name', 'unit_id'])
             ->keyBy(fn ($p) => strtolower((string) $p->product_code));
 
-        $stockByKey = [];
-        if ($productCodes && $branchIds) {
-            CurrentStock::query()
-                ->whereIn('product_code', $productCodes)
-                ->whereIn('branch_id', $branchIds)
-                ->get()
-                ->each(function ($row) use (&$stockByKey) {
-                    $stockByKey[strtolower((string) $row->product_code).':'.(int) $row->branch_id] = $row;
-                });
-        }
-
         $supplierByInvoice = $this->suppliersByInvoiceNumber($organizationId, $invoiceNos);
 
         $paginator->setCollection(
-            $rows->map(function (StockReceipt $receipt) use ($today, $products, $stockByKey, $supplierByInvoice) {
-                return $this->mapRow($receipt, $today, $products, $stockByKey, $supplierByInvoice);
+            $rows->map(function (StockReceiptLotBalance $balance) use ($today, $products, $supplierByInvoice) {
+                return $this->mapRow($balance, $today, $products, $supplierByInvoice);
             }),
         );
 
@@ -141,72 +138,88 @@ class ExpiringBatchService
      * @param  array{quantity?: float|int|string|null, reason?: string|null}  $input
      * @return array{receipt: array<string, mixed>, damage: ?Damage, pending_approval?: bool, action_request_id?: int, message?: string}
      */
-    public function clear(StockReceipt $receipt, User $user, array $input = []): array
+    public function clear(StockReceiptLotBalance $balance, User $user, array $input = []): array
     {
-        if (! $this->batchTrackingEnabled((int) $receipt->organization_id)) {
+        if (! $this->batchTrackingEnabled((int) $balance->organization_id)) {
             throw ValidationException::withMessages([
                 'batch_tracking' => 'Batch / expiry tracking is not enabled for this organization.',
             ]);
         }
 
-        if ($receipt->expiry_date === null) {
+        $receipt = $balance->receipt;
+        if (! $receipt || $receipt->expiry_date === null) {
             throw ValidationException::withMessages([
                 'receipt' => 'This goods receipt has no expiry date.',
             ]);
         }
 
-        if ($receipt->expiry_cleared_at) {
+        if ($balance->cleared_at) {
             throw ValidationException::withMessages([
                 'receipt' => 'This batch has already been cleared from expiring stock.',
             ]);
         }
 
-        $location = in_array((string) $receipt->stock_location, ['shop', 'store'], true)
-            ? (string) $receipt->stock_location
-            : 'store';
-        $onHand = $this->stockOnHand((string) $receipt->product_code, (int) $receipt->branch_id, $location);
-        $received = max(0, (float) $receipt->units_received);
-        $requested = array_key_exists('quantity', $input) && $input['quantity'] !== null && $input['quantity'] !== ''
-            ? (float) $input['quantity']
-            : $received;
-        if ($requested < 0) {
-            throw ValidationException::withMessages([
-                'quantity' => 'Clear quantity cannot be negative.',
-            ]);
-        }
+        return DB::transaction(function () use ($balance, $user, $input) {
+            $this->lockCurrentStockForUpdate(
+                (string) $balance->product_code,
+                (int) $balance->branch_id,
+            );
+            $balance = StockReceiptLotBalance::query()
+                ->whereKey($balance->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+            $receipt = StockReceipt::query()->findOrFail((int) $balance->stock_receipt_id);
 
-        // Only deduct what is still on hand; allow clear-with-zero when stock already sold/moved.
-        $deductQty = min($requested, max(0, $onHand));
-        $reason = trim((string) ($input['reason'] ?? ''));
-        if ($reason === '') {
-            $batch = trim((string) ($receipt->batch_no ?? ''));
-            $expiry = $receipt->expiry_date?->format('Y-m-d') ?? '';
-            $reason = 'Cleared expired/expiring batch'
-                .($batch !== '' ? " {$batch}" : '')
-                .($expiry !== '' ? " (expiry {$expiry})" : '')
-                .' — physical stock finished or returned to supplier.';
-        }
+            if ($balance->cleared_at) {
+                throw ValidationException::withMessages([
+                    'receipt' => 'This batch has already been cleared from expiring stock.',
+                ]);
+            }
 
-        $gate = app(ErpContext::class)->gateForUser($user);
-        $approval = app(DamageApprovalService::class);
+            if ($balance->pending_action_request_id) {
+                $pending = \App\Models\ActionRequest::query()
+                    ->whereKey((int) $balance->pending_action_request_id)
+                    ->where('status', 'pending')
+                    ->exists();
+                if ($pending) {
+                    throw ValidationException::withMessages([
+                        'receipt' => 'A write-off for this batch is already awaiting approval.',
+                    ]);
+                }
+                $balance->pending_action_request_id = null;
+                $balance->save();
+            }
 
-        return DB::transaction(function () use (
-            $receipt,
-            $user,
-            $deductQty,
-            $reason,
-            $location,
-            $gate,
-            $approval,
-            $onHand,
-        ) {
+            $location = (string) $balance->stock_location;
+            $onHand = max(0, (float) $balance->quantity_on_hand);
+            $requested = array_key_exists('quantity', $input) && $input['quantity'] !== null && $input['quantity'] !== ''
+                ? (float) $input['quantity']
+                : $onHand;
+            if ($requested < 0) {
+                throw ValidationException::withMessages([
+                    'quantity' => 'Clear quantity cannot be negative.',
+                ]);
+            }
+            $deductQty = min($requested, $onHand);
+            $reason = trim((string) ($input['reason'] ?? ''));
+            if ($reason === '') {
+                $batch = trim((string) ($receipt->batch_no ?? ''));
+                $expiry = $receipt->expiry_date?->format('Y-m-d') ?? '';
+                $reason = 'Cleared expired/expiring batch'
+                    .($batch !== '' ? " {$batch}" : '')
+                    .($expiry !== '' ? " (expiry {$expiry})" : '')
+                    .' — physical stock finished or returned to supplier.';
+            }
+
+            $gate = app(ErpContext::class)->gateForUser($user);
+            $approval = app(DamageApprovalService::class);
             $damage = null;
 
             if ($deductQty > 0.0001) {
                 $damageData = [
-                    'product_code' => (string) $receipt->product_code,
-                    'branch_id' => (int) $receipt->branch_id,
-                    'organization_id' => (int) $receipt->organization_id,
+                    'product_code' => (string) $balance->product_code,
+                    'branch_id' => (int) $balance->branch_id,
+                    'organization_id' => (int) $balance->organization_id,
                     'quantity' => $deductQty,
                     'stock_location' => $location,
                     'reason' => $reason,
@@ -217,24 +230,21 @@ class ExpiringBatchService
                     $actionRequest = $approval->requestCreate($user, [
                         ...$damageData,
                         'stock_receipt_id' => (int) $receipt->id,
+                        'stock_receipt_lot_balance_id' => (int) $balance->id,
                         'batch_no' => $receipt->batch_no,
                         'expiry_date' => $receipt->expiry_date?->format('Y-m-d'),
                     ], $gate);
 
-                    // Still dismiss from expiring list so it does not keep alerting while approval pending.
-                    $receipt->update([
-                        'expiry_cleared_at' => now(),
-                        'expiry_cleared_by' => $user->id,
-                        'expiry_cleared_qty' => $deductQty,
-                        'expiry_clear_reason' => $reason.' (pending write-off approval)',
+                    $balance->update([
+                        'pending_action_request_id' => (int) $actionRequest->id,
                     ]);
 
                     return [
-                        'receipt' => $this->mapRowFresh($receipt->fresh(), Carbon::today()->toDateString()),
+                        'receipt' => $this->mapRowFresh($balance->fresh(), Carbon::today()->toDateString()),
                         'damage' => null,
                         'pending_approval' => true,
                         'action_request_id' => (int) $actionRequest->id,
-                        'message' => 'Batch cleared from the expiring list. Write-off of '
+                        'message' => 'Write-off of '
                             .rtrim(rtrim(number_format($deductQty, 3, '.', ''), '0'), '.')
                             .' submitted for approval.',
                     ];
@@ -256,6 +266,7 @@ class ExpiringBatchService
                     'quantity_change' => -abs($deductQty),
                     'notes' => $reason,
                     'created_by' => $user->id,
+                    'stock_lot_balance_id' => (int) $balance->id,
                 ], (int) $user->organization_id);
 
                 $this->postStockLedger($ledgerData, $allowBelowStock);
@@ -277,6 +288,7 @@ class ExpiringBatchService
                 app(OperationalAuditService::class)->logStockMovement($user, 'damage', [
                     'damage_id' => (int) $damage->id,
                     'stock_receipt_id' => (int) $receipt->id,
+                    'stock_receipt_lot_balance_id' => (int) $balance->id,
                     'product_code' => (string) $damage->product_code,
                     'branch_id' => (int) $damage->branch_id,
                     'stock_location' => (string) $damage->stock_location,
@@ -285,13 +297,29 @@ class ExpiringBatchService
                 ]);
             }
 
-            $receipt->update([
-                'expiry_cleared_at' => now(),
-                'expiry_cleared_by' => $user->id,
-                'expiry_cleared_qty' => $deductQty,
-                'expiry_clear_reason' => $reason,
-                'expiry_clear_damage_id' => $damage?->id,
-            ]);
+            $balance->refresh();
+            if ((float) $balance->quantity_on_hand <= 0.0001) {
+                $balance->update([
+                    'cleared_at' => now(),
+                    'cleared_by' => $user->id,
+                    'cleared_qty' => $deductQty,
+                    'clear_reason' => $reason,
+                ]);
+                $otherActiveLots = StockReceiptLotBalance::query()
+                    ->where('stock_receipt_id', (int) $receipt->id)
+                    ->where('quantity_on_hand', '>', 0)
+                    ->whereNull('cleared_at')
+                    ->exists();
+                if (! $otherActiveLots) {
+                    $receipt->update([
+                        'expiry_cleared_at' => now(),
+                        'expiry_cleared_by' => $user->id,
+                        'expiry_cleared_qty' => $deductQty,
+                        'expiry_clear_reason' => $reason,
+                        'expiry_clear_damage_id' => $damage?->id,
+                    ]);
+                }
+            }
 
             $message = $deductQty > 0.0001
                 ? 'Cleared batch and wrote off '
@@ -300,41 +328,38 @@ class ExpiringBatchService
                 : 'Cleared batch from the expiring list (no stock left to write off).';
 
             return [
-                'receipt' => $this->mapRowFresh($receipt->fresh(), Carbon::today()->toDateString()),
+                'receipt' => $this->mapRowFresh($balance->fresh(), Carbon::today()->toDateString()),
                 'damage' => $damage,
                 'message' => $message,
             ];
         });
     }
 
-    /**
-     * @param  \Illuminate\Support\Collection<string, Product>  $products
-     * @param  array<string, CurrentStock>  $stockByKey
-     * @param  array<string, array{supplier_id: int, supplier_name: string|null}>  $supplierByInvoice
-     * @return array<string, mixed>
+    /** @param  \Illuminate\Support\Collection<string, Product>  $products
+     *  @param  array<string, array{supplier_id: int, supplier_name: string|null}>  $supplierByInvoice
+     *  @return array<string, mixed>
      */
     protected function mapRow(
-        StockReceipt $receipt,
+        StockReceiptLotBalance $balance,
         string $today,
         $products,
-        array $stockByKey,
         array $supplierByInvoice,
     ): array {
-        $codeKey = strtolower((string) $receipt->product_code);
+        $receipt = $balance->receipt;
+        if (! $receipt) {
+            throw new \LogicException('Stock lot balance is missing its receipt.');
+        }
+
+        $codeKey = strtolower((string) $balance->product_code);
         $product = $products->get($codeKey);
-        $stock = $stockByKey[$codeKey.':'.(int) $receipt->branch_id] ?? null;
-        $location = in_array((string) $receipt->stock_location, ['shop', 'store'], true)
-            ? (string) $receipt->stock_location
-            : 'store';
-        $onHand = $stock
-            ? ($location === 'store' ? (float) $stock->store_quantity : (float) $stock->shop_quantity)
-            : 0.0;
+        $location = (string) $balance->stock_location;
+        $onHand = max(0, (float) $balance->quantity_on_hand);
 
         $expiry = $receipt->expiry_date?->format('Y-m-d');
         $days = $expiry !== null
             ? (int) Carbon::parse($today)->diffInDays(Carbon::parse($expiry), false)
             : null;
-        $status = $receipt->expiry_cleared_at
+        $status = $balance->cleared_at
             ? 'cleared'
             : ($days !== null && $days < 0 ? 'expired' : 'expiring');
 
@@ -342,10 +367,11 @@ class ExpiringBatchService
         $supplier = $invoiceKey !== '' ? ($supplierByInvoice[$invoiceKey] ?? null) : null;
 
         return [
-            'id' => (int) $receipt->id,
-            'product_code' => (string) $receipt->product_code,
+            'id' => (int) $balance->id,
+            'stock_receipt_id' => (int) $receipt->id,
+            'product_code' => (string) $balance->product_code,
             'product_name' => $product?->product_name,
-            'branch_id' => (int) $receipt->branch_id,
+            'branch_id' => (int) $balance->branch_id,
             'stock_location' => $location,
             'batch_no' => $receipt->batch_no,
             'expiry_date' => $expiry,
@@ -353,45 +379,43 @@ class ExpiringBatchService
             'status' => $status,
             'units_received' => round((float) $receipt->units_received, 3),
             'on_hand' => round($onHand, 3),
-            'suggested_clear_qty' => round(min((float) $receipt->units_received, max(0, $onHand)), 3),
+            'suggested_clear_qty' => round($onHand, 3),
             'cost_price' => $receipt->cost_price !== null ? round((float) $receipt->cost_price, 2) : null,
             'invoice_number' => $receipt->invoice_number,
             'supplier_id' => $supplier['supplier_id'] ?? null,
             'supplier_name' => $supplier['supplier_name'] ?? null,
             'received_at' => $receipt->created_at,
-            'cleared_at' => $receipt->expiry_cleared_at,
-            'cleared_qty' => $receipt->expiry_cleared_qty !== null
-                ? round((float) $receipt->expiry_cleared_qty, 3)
+            'cleared_at' => $balance->cleared_at,
+            'cleared_qty' => $balance->cleared_qty !== null
+                ? round((float) $balance->cleared_qty, 3)
                 : null,
-            'clear_reason' => $receipt->expiry_clear_reason,
+            'clear_reason' => $balance->clear_reason,
             'clear_damage_id' => $receipt->expiry_clear_damage_id
                 ? (int) $receipt->expiry_clear_damage_id
                 : null,
+            'pending_approval' => (bool) $balance->pending_action_request_id,
         ];
     }
 
     /** @return array<string, mixed> */
-    protected function mapRowFresh(StockReceipt $receipt, string $today): array
+    protected function mapRowFresh(StockReceiptLotBalance $balance, string $today): array
     {
+        $balance->load('receipt');
+        $receipt = $balance->receipt;
+        if (! $receipt) {
+            throw new \LogicException('Stock lot balance is missing its receipt.');
+        }
+
         $products = Product::query()
             ->where('organization_id', (int) $receipt->organization_id)
             ->where('product_code', $receipt->product_code)
             ->get(['product_code', 'product_name', 'unit_id'])
             ->keyBy(fn ($p) => strtolower((string) $p->product_code));
 
-        $stockByKey = [];
-        $stock = CurrentStock::query()
-            ->where('product_code', $receipt->product_code)
-            ->where('branch_id', (int) $receipt->branch_id)
-            ->first();
-        if ($stock) {
-            $stockByKey[strtolower((string) $receipt->product_code).':'.(int) $receipt->branch_id] = $stock;
-        }
-
         $invoiceNos = [trim((string) ($receipt->invoice_number ?? ''))];
         $suppliers = $this->suppliersByInvoiceNumber((int) $receipt->organization_id, array_filter($invoiceNos));
 
-        return $this->mapRow($receipt, $today, $products, $stockByKey, $suppliers);
+        return $this->mapRow($balance, $today, $products, $suppliers);
     }
 
     /**

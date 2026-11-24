@@ -116,6 +116,10 @@ class MobileAppModuleAccessTest extends TestCase
                     'products' => true,
                 ],
             ),
+            'as_mobile_home_cards' => [
+                'products' => false,
+                'reports' => false,
+            ],
         ]);
         $org->forceFill([
             'deployment_profile' => 'hotel_bar',
@@ -130,7 +134,11 @@ class MobileAppModuleAccessTest extends TestCase
             ->assertOk();
 
         $home = $response->json('mobile_app.home_modules');
+        $cards = $response->json('mobile_app.home_cards');
         $this->assertIsArray($home);
+        $this->assertIsArray($cards);
+        $this->assertFalse($cards['products']['accessible']);
+        $this->assertFalse($cards['reports']['accessible']);
         $this->assertTrue($home['menu_items']['accessible']);
         $this->assertTrue($home['hotel_bar_pos']['accessible']);
         $this->assertTrue($home['past_checks']['accessible']);

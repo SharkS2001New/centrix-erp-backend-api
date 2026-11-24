@@ -345,6 +345,9 @@ class ErpSettingsController extends Controller
             fn ($key) => in_array($key, $salesKeys, true),
             ARRAY_FILTER_USE_KEY
         ));
+        if (($nextSales['enable_shop_debtors'] ?? true) === false) {
+            $nextSales['enable_credit_payment'] = false;
+        }
 
         if (array_key_exists('classic_pos_theme_template', $data) || $request->exists('classic_pos_theme_template')) {
             $nextSales['classic_pos_theme_template'] = \App\Services\Sales\ClassicPosThemeSettings::normalizeThemeTemplate(

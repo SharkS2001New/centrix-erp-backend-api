@@ -3,7 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
-use App\Models\StockReceipt;
+use App\Models\StockReceiptLotBalance;
 use App\Services\Auth\UserAccessService;
 use App\Services\Inventory\ExpiringBatchService;
 use Illuminate\Http\Request;
@@ -38,14 +38,14 @@ class ExpiringBatchController extends Controller
             'reason' => 'nullable|string|max:500',
         ]);
 
-        $receipt = StockReceipt::query()
+        $balance = StockReceiptLotBalance::query()
             ->whereKey((int) $id)
             ->where('organization_id', $organizationId)
             ->firstOrFail();
 
-        $this->access->assertBranchAccess($user, (int) $receipt->branch_id);
+        $this->access->assertBranchAccess($user, (int) $balance->branch_id);
 
-        $result = $this->expiring->clear($receipt, $user, $data);
+        $result = $this->expiring->clear($balance, $user, $data);
         $status = ! empty($result['pending_approval']) ? 202 : 200;
 
         return response()->json($result, $status);

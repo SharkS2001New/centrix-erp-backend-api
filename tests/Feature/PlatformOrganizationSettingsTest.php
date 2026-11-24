@@ -221,6 +221,7 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
             'sales_platform' => [
                 'enable_backoffice_order_edit' => false,
+                'enable_shop_debtors' => false,
                 'backoffice_sections' => [
                     'shop_debtors' => false,
                     'customers' => false,
@@ -228,17 +229,21 @@ class PlatformOrganizationSettingsTest extends TestCase
             ],
         ])->assertOk()
             ->assertJsonPath('sales_platform.enable_backoffice_order_edit', false)
+            ->assertJsonPath('sales_platform.enable_shop_debtors', false)
             ->assertJsonPath('sales_platform.backoffice_sections.shop_debtors', false)
             ->assertJsonPath('sales_platform.backoffice_sections.customers', false);
 
         $org = Organization::query()->findOrFail($orgId);
         $this->assertFalse($org->module_settings['sales']['enable_backoffice_order_edit']);
+        $this->assertFalse($org->module_settings['sales']['enable_shop_debtors']);
+        $this->assertFalse($org->module_settings['sales']['enable_credit_payment']);
         $this->assertFalse($org->module_settings['sales']['backoffice_sections']['shop_debtors']);
         $this->assertFalse($org->module_settings['sales']['backoffice_sections']['customers']);
 
         $this->getJson("/api/v1/admin/organizations/{$orgId}")
             ->assertOk()
             ->assertJsonPath('sales_platform.enable_backoffice_order_edit', false)
+            ->assertJsonPath('sales_platform.enable_shop_debtors', false)
             ->assertJsonPath('sales_platform.backoffice_sections.shop_debtors', false)
             ->assertJsonPath('sales_platform.backoffice_sections.customers', false);
     }
@@ -268,24 +273,46 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
             'sales_platform' => [
                 'enable_mobile_orders' => true,
+                'as_mobile_home_cards' => [
+                    'products' => false,
+                    'reports' => false,
+                ],
+                'as_mobile_auto_generate_product_code' => false,
                 'as_mobile_show_images' => true,
                 'require_product_images' => true,
                 'as_mobile_post_login_screen' => 'operations_dashboard',
             ],
         ])->assertOk()
             ->assertJsonPath('sales_platform.enable_mobile_orders', true)
+            ->assertJsonPath('sales_platform.as_mobile_home_cards.products', false)
+            ->assertJsonPath('sales_platform.as_mobile_home_cards.reports', false)
+            ->assertJsonPath('sales_platform.as_mobile_auto_generate_product_code', false)
             ->assertJsonPath('sales_platform.as_mobile_show_images', true)
             ->assertJsonPath('sales_platform.require_product_images', true)
             ->assertJsonPath('sales_platform.as_mobile_post_login_screen', 'operations_dashboard');
 
         $org = Organization::query()->findOrFail($orgId);
         $this->assertTrue((bool) ($org->module_settings['sales']['as_mobile_show_images'] ?? false));
+        $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['products'] ?? true));
+        $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['reports'] ?? true));
+        $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_auto_generate_product_code'] ?? true));
         $this->assertTrue((bool) ($org->module_settings['sales']['require_product_images'] ?? false));
         $this->assertSame(
             'operations_dashboard',
             $org->module_settings['sales']['as_mobile_post_login_screen'] ?? null,
         );
 
+        Sanctum::actingAs(
+            User::query()
+                ->where('organization_id', $orgId)
+                ->where('username', 'asmobimg_admin')
+                ->firstOrFail(),
+        );
+        $this->getJson('/api/v1/erp/capabilities')
+            ->assertOk()
+            ->assertJsonPath('as_mobile_auto_generate_product_code', false);
+
+        Sanctum::actingAs(User::where('username', 'superadmin')->firstOrFail());
         $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
             'sales_platform' => [
                 'as_mobile_show_images' => false,

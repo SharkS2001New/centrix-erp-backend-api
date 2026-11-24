@@ -56,8 +56,8 @@ class StockReceiveRequest extends FormRequest
         ];
 
         if ($this->batchTrackingEnabled()) {
-            $rules['batch_no'] = 'nullable|string|max:100';
-            $rules['expiry_date'] = 'nullable|date';
+            $rules['batch_no'] = 'required|string|max:100';
+            $rules['expiry_date'] = 'required|date';
         }
 
         return $rules;
@@ -124,7 +124,10 @@ class StockReceiveRequest extends FormRequest
 
     protected function batchTrackingEnabled(): bool
     {
-        if (! Schema::hasColumn('stock_receipts', 'batch_no')) {
+        if (
+            ! Schema::hasColumn('stock_receipts', 'batch_no')
+            || ! Schema::hasColumn('stock_receipts', 'expiry_date')
+        ) {
             return false;
         }
 

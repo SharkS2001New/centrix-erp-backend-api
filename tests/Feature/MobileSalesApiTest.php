@@ -1790,6 +1790,86 @@ class MobileSalesApiTest extends TestCase
         ]);
     }
 
+    public function test_centrix_as_mobile_can_return_orders_without_field_mobile_module(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = \App\Models\Organization::findOrFail($admin->organization_id);
+        $modules = $organization->enabled_modules ?? [];
+        $modules['sales.mobile'] = false;
+        $modules['sales.backend'] = true;
+        $organization->update(['enabled_modules' => $modules]);
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $organization->id);
+
+        $role = \App\Models\Role::query()->create([
+            'role_name' => 'AS Return Operator '.uniqid(),
+            'organization_id' => $organization->id,
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        $permissionId = DB::table('permissions')
+            ->where('permission_code', 'centrix_as_mobile.app.access')
+            ->value('id');
+        $this->assertNotNull($permissionId);
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => (int) $permissionId,
+        ]);
+
+        $operator = $this->makeMobileUser([
+            'username' => 'as_return_'.uniqid(),
+            'role_id' => $role->id,
+            'is_admin' => false,
+            'access_scope' => 'org',
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+        $issued = $operator->createToken('AS_RETURN_TEST', ['*']);
+        $issued->accessToken->forceFill([
+            'organization_id' => $organization->id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+
+        $product = \App\Models\Product::firstOrFail();
+        $template = Sale::query()->where('channel', 'mobile')->firstOrFail();
+        $sale = Sale::create([
+            'order_num' => random_int(97000, 97999),
+            'branch_id' => $template->branch_id,
+            'organization_id' => $template->organization_id,
+            'channel' => 'mobile',
+            'cashier_id' => $operator->id,
+            'customer_num' => $template->customer_num,
+            'route_id' => $template->route_id,
+            'status' => 'paid',
+            'total_vat' => 0,
+            'order_total' => 100,
+            'payment_status' => 'paid',
+            'amount_paid' => 100,
+            'stock_balanced' => 1,
+        ]);
+        \App\Models\SaleItem::create([
+            'sale_id' => $sale->id,
+            'product_code' => $product->product_code,
+            'line_no' => 1,
+            'item_code' => '1',
+            'quantity' => 1,
+            'uom' => $product->uom,
+            'selling_price' => 100,
+            'discount_given' => 0,
+            'product_vat' => 0,
+            'amount' => 100,
+            'on_wholesale_retail' => 0,
+        ]);
+
+        $this->withToken($issued->plainTextToken)
+            ->postJson("/api/v1/mobile/orders/{$sale->id}/returns", [
+                'reason' => 'AS Mobile return',
+                'full_order' => true,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('status', 'pending')
+            ->assertJsonPath('sale_id', $sale->id);
+    }
+
     public function test_mobile_order_return_auto_approves_for_org_admin(): void
     {
         $admin = $this->makeMobileUser([

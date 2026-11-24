@@ -7,8 +7,10 @@ use App\Models\MpesaPaybillAccount;
 use App\Models\Organization;
 use App\Models\PaymentAccount;
 use App\Models\Permission;
+use App\Models\Role;
 use App\Models\User;
 use App\Services\Erp\PermissionMatrixService;
+use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -145,5 +147,45 @@ class CentrixPaymentsFlowTest extends TestCase
         $this->getJson('/api/v1/centrix-payments/dashboard')
             ->assertOk()
             ->assertJsonPath('availability.module_enabled', true);
+    }
+
+    public function test_reconciliation_permission_works_without_accounting_module(): void
+    {
+        $modules = $this->org->enabled_modules;
+        $modules['accounting'] = false;
+        $this->org->update(['enabled_modules' => $modules]);
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $this->org->id);
+
+        $role = Role::query()->create([
+            'role_name' => 'Payments Reconciler '.uniqid(),
+            'organization_id' => $this->org->id,
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        $permission = Permission::query()
+            ->where('permission_code', 'centrix_payments.reconcile.view')
+            ->firstOrFail();
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => $permission->id,
+        ]);
+        $reconciler = User::query()->create([
+            'organization_id' => $this->org->id,
+            'branch_id' => $this->user->branch_id,
+            'role_id' => $role->id,
+            'username' => 'payments_reconciler_'.uniqid(),
+            'password' => $this->user->password,
+            'full_name' => 'Payments Reconciler',
+            'is_admin' => false,
+            'is_active' => true,
+            'access_scope' => 'org',
+            'login_channels' => ['backoffice'],
+        ]);
+
+        Sanctum::actingAs($reconciler);
+        $this->getJson('/api/v1/accounting/mpesa-reconciliation')
+            ->assertOk()
+            ->assertJsonPath('enabled', true);
     }
 }

@@ -80,6 +80,7 @@ class MobileAppModuleAccessService
         $industry = IndustryRegistry::isHospitality($gate->organization()?->deployment_profile)
             ? 'hospitality'
             : 'commerce';
+        $homeModules = $this->homeModulesForUser($user, $gate, $salesUserAllowed);
 
         return [
             'modules_locked' => ! $isAdmin,
@@ -93,8 +94,79 @@ class MobileAppModuleAccessService
                 'driver' => $driver,
             ],
             // CentrixAsMobile home tiles — mirrors Platform Admin hotel/setup customization.
-            'home_modules' => $this->homeModulesForUser($user, $gate, $salesUserAllowed),
+            'home_modules' => $homeModules,
+            'home_cards' => $this->homeCardsForUser($gate, $homeModules, $sales, $industry === 'hospitality'),
         ];
+    }
+
+    /**
+     * @param  array<string, array<string, mixed>>  $homeModules
+     * @param  array<string, mixed>  $sales
+     * @return array<string, array{org_enabled: bool, user_allowed: bool, accessible: bool, disabled_message: ?string}>
+     */
+    protected function homeCardsForUser(
+        CapabilityGate $gate,
+        array $homeModules,
+        array $sales,
+        bool $isHospitality,
+    ): array {
+        $salesSettings = $gate->moduleSettings('sales');
+        $configuredCards = is_array($salesSettings['as_mobile_home_cards'] ?? null)
+            ? $salesSettings['as_mobile_home_cards']
+            : [];
+        $guestModule = $homeModules['guests'] ?? $this->modulePayload(
+            orgEnabled: false,
+            userAllowed: false,
+            orgDisabledMessage: 'Customers are disabled for this organization.',
+            userDisabledMessage: 'Your account is not authorized for CentrixAsMobile modules.',
+        );
+        $shopDebtorsEnabled = filter_var(
+            $salesSettings['enable_shop_debtors'] ?? true,
+            FILTER_VALIDATE_BOOLEAN,
+        );
+        $repayment = $isHospitality
+            ? ($homeModules['folio_pay'] ?? $guestModule)
+            : $this->modulePayload(
+                orgEnabled: (bool) ($guestModule['org_enabled'] ?? false)
+                    && $shopDebtorsEnabled,
+                userAllowed: (bool) ($guestModule['user_allowed'] ?? false),
+                orgDisabledMessage: ! $shopDebtorsEnabled
+                    ? 'Customer repayments are disabled for this organization.'
+                    : (string) ($guestModule['disabled_message'] ?? 'Customers are disabled for this organization.'),
+                userDisabledMessage: 'Your account is not authorized for CentrixAsMobile modules.',
+            );
+        $definitions = [
+            'products' => [$homeModules['menu_items'] ?? [], 'Products'],
+            'suppliers' => [$homeModules['vendors'] ?? [], 'Suppliers'],
+            'orders' => [$homeModules['orders'] ?? [], 'Orders'],
+            'sales' => [$sales, 'Sales'],
+            'stock' => [$homeModules['kitchen_stock'] ?? [], 'Stock'],
+            'purchases' => [$homeModules['receiving'] ?? [], 'Purchases'],
+            'reprint' => [$homeModules['past_checks'] ?? [], 'Past sales'],
+            'expenses' => [$homeModules['expenses'] ?? [], 'Expenses'],
+            'reconciliation' => [$homeModules['stock_count'] ?? [], 'Stock reconciliation'],
+            'customers' => [$guestModule, 'Customers'],
+            'reports' => [$homeModules['reports'] ?? [], 'Reports'],
+            'repayment' => [$repayment, 'Repayments'],
+        ];
+
+        $cards = [];
+        foreach ($definitions as $key => [$module, $label]) {
+            $module = is_array($module) ? $module : [];
+            $setting = $configuredCards[$key] ?? true;
+            $cardEnabled = filter_var($setting, FILTER_VALIDATE_BOOLEAN);
+            $orgEnabled = $cardEnabled && (bool) ($module['org_enabled'] ?? false);
+            $cards[$key] = $this->modulePayload(
+                orgEnabled: $orgEnabled,
+                userAllowed: (bool) ($module['user_allowed'] ?? false),
+                orgDisabledMessage: $cardEnabled
+                    ? (string) ($module['disabled_message'] ?? "$label is not enabled for this organization.")
+                    : "$label is disabled for this organization by Platform Admin.",
+                userDisabledMessage: (string) ($module['disabled_message'] ?? 'Your account is not authorized for CentrixAsMobile modules.'),
+            );
+        }
+
+        return $cards;
     }
 
     /**

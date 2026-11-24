@@ -109,6 +109,7 @@ class StockTransferService
                 'quantity_change' => abs($quantity),
                 'created_by' => $user->id,
                 'notes' => $inNote,
+                'lot_source_transaction_id' => $out->id,
             ], $orgId));
 
             StockMovementHistory::create([

@@ -121,6 +121,42 @@ class CustomerCreditLimitCheckoutTest extends TestCase
             ->assertJsonPath('is_credit_sale', 1);
     }
 
+    public function test_disabling_shop_debtors_blocks_new_credit_checkout(): void
+    {
+        $customer = Customer::firstOrFail();
+        $customer->update([
+            'credit_limit' => 50000,
+            'current_balance' => 0,
+        ]);
+
+        $this->patchJson('/api/v1/erp/settings/sales', [
+            'enable_shop_debtors' => false,
+        ])->assertOk();
+
+        $this->user->organization->refresh();
+        $this->assertFalse(
+            (bool) ($this->user->organization->module_settings['sales']['enable_credit_payment'] ?? true),
+        );
+
+        $cartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->user->branch_id,
+        ])->json('id');
+
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => Product::first()->product_code,
+            'quantity' => 1,
+        ])->assertCreated();
+
+        $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'is_credit_sale' => true,
+            'pay_now' => 0,
+            'payment_method_code' => 'CREDIT',
+            'customer_num' => $customer->customer_num,
+        ])->assertStatus(422)
+            ->assertJsonPath('message', 'Credit sales are disabled for this organization.');
+    }
+
     public function test_mobile_checkout_stores_customer_name_from_registered_customer(): void
     {
         $user = User::where('username', 'admin')->firstOrFail();

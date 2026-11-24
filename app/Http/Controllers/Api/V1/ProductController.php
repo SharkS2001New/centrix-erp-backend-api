@@ -450,7 +450,10 @@ class ProductController extends BaseResourceController
         // Embed UOM / VAT / retail pack helpers on sales-channel lean lists so mobile
         // does not need separate /uoms /vats /retail-package-settings fan-out.
         // Backoffice catalogue uses lean columns by default but skips this embed.
-        if ($leanSalesList || $leanOptIn) {
+        if (
+            ($leanSalesList || $leanOptIn)
+            && $request->boolean('include_sales_helpers', true)
+        ) {
             $presented = $this->embedSalesHelpers($presented);
         }
 
@@ -518,7 +521,16 @@ class ProductController extends BaseResourceController
             ? collect()
             : RetailPackageSetting::query()
                 ->whereIn('product_code', $productCodes)
-                ->get()
+                ->get([
+                    'product_code',
+                    'max_qty_measure',
+                    'markup_price',
+                    'min_uom_measure',
+                    'wholesale_qty_measure',
+                    'wholesale_markup_price',
+                    'max_uom_measure',
+                    'pricing_tiers',
+                ])
                 ->keyBy('product_code');
 
         return $rows->map(function (array $item) use ($uoms, $vats, $retail) {

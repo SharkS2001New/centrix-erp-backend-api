@@ -80,6 +80,31 @@ return [
             ],
         ],
 
+        'Centrix AS Mobile Operator' => [
+            'scope' => 'branch',
+            'industries' => ['commerce', 'hospitality'],
+            'requires_modules' => [
+                'sales.backend',
+                'sales.pos',
+                'sales.mobile',
+                'hospitality.backend',
+                'hospitality.bar_pos',
+            ],
+            'description' => 'Branch-level access to Centrix AS Mobile sales and outlet operations.',
+            'permissions' => [
+                'centrix_as_mobile.app.access',
+                'dashboard.overview.view',
+                'catalogue.products.view',
+                'sales.orders.view',
+                'sales.orders.create',
+                'sales.collect_payment.create',
+                'payments.sale_payments.view',
+                'payments.sale_payments.create',
+                'inventory.stock.view',
+                'customers.customers.view',
+            ],
+        ],
+
         'Warehouse Clerk' => [
             'scope' => 'branch',
             'industries' => ['commerce'],
@@ -418,11 +443,23 @@ return [
 
     /** Default role names suggested per deployment profile (before module filtering). */
     'profile_roles' => [
-        'small_shop' => ['Branch Manager', 'Warehouse Clerk', 'Viewer'],
-        'supermarket' => ['Branch Manager', 'Cashier', 'Warehouse Clerk', 'Viewer'],
+        'small_shop' => [
+            'Branch Manager',
+            'Centrix AS Mobile Operator',
+            'Warehouse Clerk',
+            'Viewer',
+        ],
+        'supermarket' => [
+            'Branch Manager',
+            'Cashier',
+            'Centrix AS Mobile Operator',
+            'Warehouse Clerk',
+            'Viewer',
+        ],
         'wholesale_retail' => [
             'Branch Manager',
             'Cashier',
+            'Centrix AS Mobile Operator',
             'Warehouse Clerk',
             'Mobile Sales Rep',
             'Field Manager',
@@ -433,6 +470,7 @@ return [
         'distribution' => [
             'Branch Manager',
             'Warehouse Clerk',
+            'Centrix AS Mobile Operator',
             'Dispatch Coordinator',
             'Mobile Sales Rep',
             'Driver',
@@ -442,6 +480,7 @@ return [
         'hotel_bar' => [
             'Hotel Manager',
             'Hotel Cashier',
+            'Centrix AS Mobile Operator',
             'Front Desk',
             'Hotel Store Keeper',
             'Accountant',

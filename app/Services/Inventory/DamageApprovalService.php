@@ -90,12 +90,21 @@ class DamageApprovalService
         if (! is_array($data)) {
             throw new InvalidArgumentException('Damage approval payload is invalid.');
         }
+        $stockLotBalanceId = (int) ($data['stock_receipt_lot_balance_id'] ?? 0);
+        unset($data['stock_receipt_lot_balance_id']);
 
         $requester = User::query()->findOrFail((int) $request->requested_by);
         $this->access->assertBranchAccess($requester, (int) $data['branch_id']);
         $allowBelowStock = $this->organizationAllowsBelowStock($requester->organization_id);
 
-        return DB::transaction(function () use ($data, $requester, $allowBelowStock, $approver, $request) {
+        return DB::transaction(function () use (
+            $data,
+            $stockLotBalanceId,
+            $requester,
+            $allowBelowStock,
+            $approver,
+            $request,
+        ) {
             $damage = Damage::create([
                 ...$data,
                 'organization_id' => (int) (
@@ -115,9 +124,26 @@ class DamageApprovalService
                 'quantity_change' => -abs((float) $damage->quantity),
                 'notes' => $damage->reason ?: 'Stock damage / write-off',
                 'created_by' => $requester->id,
+                ...($stockLotBalanceId > 0 ? ['stock_lot_balance_id' => $stockLotBalanceId] : []),
             ], (int) $requester->organization_id);
 
             $this->postStockLedger($ledgerData, $allowBelowStock);
+            if ($stockLotBalanceId > 0) {
+                $balance = \App\Models\StockReceiptLotBalance::query()
+                    ->whereKey($stockLotBalanceId)
+                    ->lockForUpdate()
+                    ->first();
+                if ($balance) {
+                    $balance->pending_action_request_id = null;
+                    if ((float) $balance->quantity_on_hand <= 0.0001) {
+                        $balance->cleared_at = now();
+                        $balance->cleared_by = $requester->id;
+                        $balance->cleared_qty = (float) $damage->quantity;
+                        $balance->clear_reason = $damage->reason;
+                    }
+                    $balance->save();
+                }
+            }
 
             $gate = app(ErpContext::class)->gateForUser($approver);
             $this->postInventoryMovementJournal(

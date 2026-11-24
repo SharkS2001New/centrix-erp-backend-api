@@ -118,6 +118,8 @@ trait HandlesInventory
                 'created_by' => $data['created_by'],
             ]);
 
+            app(\App\Services\Inventory\StockReceiptLotService::class)->apply($txn, $data);
+
             // Keep current_stock in lockstep with quantity_after even when the DB
             // trigger is missing (schema expects trg_sync_stock AFTER INSERT).
             $this->applyLedgerBalanceToCurrentStock($productCode, $branchId, (string) $location, $after);
@@ -235,6 +237,7 @@ trait HandlesInventory
                 'unit_cost' => $row['unit_cost'],
                 'notes' => 'Sale restored to cart for editing',
                 'created_by' => $user->id,
+                'lot_source_sale_id' => $net < 0 ? (int) $sale->id : null,
             ], $allowBelowStock);
         }
 

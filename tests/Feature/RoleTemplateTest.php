@@ -45,6 +45,24 @@ class RoleTemplateTest extends TestCase
         );
     }
 
+    public function test_centrix_as_mobile_operator_template_grants_app_access(): void
+    {
+        app(RoleTemplateService::class)->ensureAllRoles();
+
+        $role = Role::query()
+            ->where('role_name', 'Centrix AS Mobile Operator')
+            ->firstOrFail();
+        $permissionIds = Permission::query()
+            ->where('permission_code', 'centrix_as_mobile.app.access')
+            ->pluck('id');
+
+        $this->assertNotEmpty($permissionIds);
+        $this->assertDatabaseHas('role_permissions', [
+            'role_id' => $role->id,
+            'permission_id' => $permissionIds->first(),
+        ]);
+    }
+
     public function test_supermarket_profile_recommends_cashier_not_mobile_rep(): void
     {
         $modules = ModuleRegistry::cascade(config('erp.profiles.supermarket.modules'));

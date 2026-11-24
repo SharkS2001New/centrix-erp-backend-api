@@ -204,6 +204,13 @@ class OrganizationPlatformConfigService
             $nextSales['enable_backoffice_order_edit'] = (bool) $salesPlatform['enable_backoffice_order_edit'];
         }
 
+        if (array_key_exists('enable_shop_debtors', $salesPlatform)) {
+            $nextSales['enable_shop_debtors'] = (bool) $salesPlatform['enable_shop_debtors'];
+        }
+        if (($nextSales['enable_shop_debtors'] ?? true) === false) {
+            $nextSales['enable_credit_payment'] = false;
+        }
+
         if (array_key_exists('backoffice_sections', $salesPlatform) && is_array($salesPlatform['backoffice_sections'])) {
             $sections = \App\Services\Erp\BackofficeSections::normalize($salesPlatform['backoffice_sections']);
             $tillSales = array_merge($nextSales, $salesPlatform);
@@ -229,6 +236,12 @@ class OrganizationPlatformConfigService
 
         if (array_key_exists('sidebar_features', $salesPlatform) && is_array($salesPlatform['sidebar_features'])) {
             $nextSales['sidebar_features'] = $this->normalizeSidebarFeatureMap($salesPlatform['sidebar_features']);
+        }
+
+        if (array_key_exists('as_mobile_home_cards', $salesPlatform)) {
+            $nextSales['as_mobile_home_cards'] = $this->normalizeAsMobileHomeCards(
+                $salesPlatform['as_mobile_home_cards'],
+            );
         }
 
         if (array_key_exists('sidebar_feature_overrides', $salesPlatform) && is_array($salesPlatform['sidebar_feature_overrides'])) {
@@ -686,6 +699,8 @@ class OrganizationPlatformConfigService
             'enable_mobile_orders' => ! in_array($deploymentProfile, ['small_shop', 'supermarket'], true),
             // Centrix AS Mobile outlet app — on by default when the org has shop sales shells.
             'enable_centrix_as_mobile' => true,
+            'as_mobile_home_cards' => config('erp.module_settings_defaults.sales.as_mobile_home_cards', []),
+            'as_mobile_auto_generate_product_code' => true,
             // Product photos only. Hotel & Bar on by default; retail/wholesale off until Platform enables.
             'as_mobile_show_images' => $deploymentProfile === 'hotel_bar',
             'require_product_images' => false,
@@ -820,6 +835,8 @@ class OrganizationPlatformConfigService
             'enable_mobile_orders_payments_card' => (bool) ($sales['enable_mobile_orders_payments_card'] ?? false),
             'enable_mobile_orders_expenses_card' => (bool) ($sales['enable_mobile_orders_expenses_card'] ?? false),
             'enable_centrix_as_mobile' => (bool) ($sales['enable_centrix_as_mobile'] ?? true),
+            'as_mobile_home_cards' => $this->normalizeAsMobileHomeCards($sales['as_mobile_home_cards'] ?? null),
+            'as_mobile_auto_generate_product_code' => (bool) ($sales['as_mobile_auto_generate_product_code'] ?? true),
             'as_mobile_show_images' => array_key_exists('as_mobile_show_images', $customSales)
                 ? (bool) $customSales['as_mobile_show_images']
                 : $gate->asMobileShowImages(),
@@ -1209,6 +1226,21 @@ class OrganizationPlatformConfigService
         }
 
         return $features;
+    }
+
+    /**
+     * @return array<string, bool>
+     */
+    protected function normalizeAsMobileHomeCards(mixed $raw): array
+    {
+        $defaults = config('erp.module_settings_defaults.sales.as_mobile_home_cards', []);
+        $cards = [];
+        foreach ($defaults as $key => $default) {
+            $value = is_array($raw) && array_key_exists($key, $raw) ? $raw[$key] : $default;
+            $cards[$key] = filter_var($value, FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return $cards;
     }
 
     /**

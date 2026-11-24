@@ -889,6 +889,21 @@ class CheckoutController extends Controller
                 $isCredit = false;
             }
 
+            if (
+                $isCredit
+                && empty($input['save_only'])
+                && in_array((string) $cart->channel, ['pos', 'backend'], true)
+                && ! $isPreviousOrderEditSettlement
+                && (
+                    ($salesSettings['enable_shop_debtors'] ?? true) === false
+                    || ($salesSettings['enable_credit_payment'] ?? true) === false
+                )
+            ) {
+                throw new InvalidArgumentException(
+                    'Credit sales are disabled for this organization.',
+                );
+            }
+
             $workflow = OrderWorkflowService::forGate($gate);
             $channelWorkflow = $workflow->forChannel($cart->channel);
             $allowPartialPayment = false;
