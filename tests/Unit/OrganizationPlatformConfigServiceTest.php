@@ -21,6 +21,7 @@ class OrganizationPlatformConfigServiceTest extends TestCase
                         'mobile' => 'order_completed',
                         'backend' => 'order_completed',
                     ],
+                    'require_as_mobile_till_float' => true,
                     'orders_list_default_days' => 7,
                     'orders_list_sort' => '-order_num',
                 ],
@@ -37,11 +38,27 @@ class OrganizationPlatformConfigServiceTest extends TestCase
         $this->assertSame('order_created', $config['stock_deduct_on']['pos']);
         $this->assertSame('order_completed', $config['stock_deduct_on']['mobile']);
         $this->assertSame('order_completed', $config['stock_deduct_on']['backend']);
+        $this->assertTrue($config['require_as_mobile_till_float']);
         $this->assertSame(7, $config['orders_list_default_days']);
+        $this->assertTrue($config['enable_shop_debtors']);
         $this->assertSame(30, $config['shop_debtors_default_days']);
         $this->assertSame(30, $config['orders_list_search_days']);
         $this->assertSame('-order_num', $config['orders_list_sort']);
         $this->assertTrue($config['order_cancellation_enabled']);
+    }
+
+    public function test_sales_platform_config_respects_explicit_shop_debtors_disable(): void
+    {
+        $org = new Organization([
+            'enabled_modules' => ['sales.pos' => true],
+            'module_settings' => [
+                'sales' => ['enable_shop_debtors' => false],
+            ],
+        ]);
+
+        $config = app(OrganizationPlatformConfigService::class)->salesPlatformConfigForOrganization($org);
+
+        $this->assertFalse($config['enable_shop_debtors']);
     }
 
     public function test_default_sales_platform_config_varies_by_deployment_profile(): void

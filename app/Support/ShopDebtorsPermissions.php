@@ -2,12 +2,19 @@
 
 namespace App\Support;
 
+use App\Services\Erp\CapabilityGate;
+
 /**
  * Shop Debtors pages — standalone permission module (not under Customers).
  */
 class ShopDebtorsPermissions
 {
     public const MODULE = 'shop_debtors';
+
+    public static function featureEnabled(CapabilityGate $gate): bool
+    {
+        return ($gate->moduleSettings('sales')['enable_shop_debtors'] ?? true) !== false;
+    }
 
     public const UNPAID = 'unpaid';
 

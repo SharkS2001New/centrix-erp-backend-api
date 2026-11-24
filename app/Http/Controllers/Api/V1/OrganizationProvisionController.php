@@ -824,6 +824,7 @@ class OrganizationProvisionController extends Controller
             'sales_platform.mobile_enable_driver_app' => 'sometimes|boolean',
             'sales_platform.mobile_enable_driver_attendance' => 'sometimes|boolean',
             'sales_platform.require_pos_till_float' => 'sometimes|boolean',
+            'sales_platform.require_as_mobile_till_float' => 'sometimes|boolean',
             'sales_platform.enable_pos_cash_rounding' => 'sometimes|boolean',
             'sales_platform.pos_touch_search_keypad' => 'sometimes|boolean',
             'sales_platform.enable_mpesa_code' => 'sometimes|boolean',

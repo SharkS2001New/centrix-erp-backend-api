@@ -1327,12 +1327,20 @@ class CartOperationsController extends Controller
             return $channel;
         }
 
-        if ($channel !== 'pos' || ! $gate->enabled('sales.backend')) {
+        if ($channel !== 'pos') {
             throw new InvalidArgumentException("Channel [{$channel}] is not enabled for this organization.");
         }
 
         $orderSource = strtolower((string) ($input['order_source'] ?? ''));
         $loginChannel = strtolower((string) ($token?->login_channel ?? ''));
+
+        if ($loginChannel === UserLoginChannelService::CENTRIX_AS_MOBILE && $gate->centrixAsMobileEnabled()) {
+            return 'pos';
+        }
+
+        if (! $gate->enabled('sales.backend')) {
+            throw new InvalidArgumentException("Channel [{$channel}] is not enabled for this organization.");
+        }
 
         if (
             in_array($orderSource, ['backoffice', 'backend'], true)

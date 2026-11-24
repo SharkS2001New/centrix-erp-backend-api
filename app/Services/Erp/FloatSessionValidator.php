@@ -21,6 +21,12 @@ class FloatSessionValidator
         return (bool) ($this->gate->moduleSettings('sales')['require_pos_till_float'] ?? false);
     }
 
+    public function requireAsMobileTillFloat(): bool
+    {
+        return $this->gate->centrixAsMobileEnabled()
+            && (bool) ($this->gate->moduleSettings('sales')['require_as_mobile_till_float'] ?? false);
+    }
+
     public function requireBackofficeTillFloat(): bool
     {
         return (bool) ($this->gate->moduleSettings('sales')['require_backoffice_till_float'] ?? false);
@@ -29,13 +35,15 @@ class FloatSessionValidator
     /** Whether any till-float workflow is enabled for this organization. */
     public function tillFloatEnabled(): bool
     {
-        return $this->requirePosTillFloat() || $this->requireBackofficeTillFloat();
+        return $this->requirePosTillFloat()
+            || $this->requireAsMobileTillFloat()
+            || $this->requireBackofficeTillFloat();
     }
 
     /**
      * @param  array<string, mixed>  $input
      */
-    public function requiresFloatForCheckout(TemporaryCart $cart, array $input): bool
+    public function requiresFloatForCheckout(TemporaryCart $cart, User $user, array $input): bool
     {
         $channel = strtolower((string) $cart->channel);
         if ($channel === 'mobile') {
@@ -44,11 +52,29 @@ class FloatSessionValidator
 
         $workspace = strtolower((string) ($input['sales_workspace'] ?? 'pos'));
 
+        if ($workspace === 'centrix_as_mobile') {
+            if ($this->isAsMobileLogin($user)) {
+                return $this->requireAsMobileTillFloat() && $channel === 'pos';
+            }
+
+            return $channel === 'backend'
+                ? $this->requireBackofficeTillFloat()
+                : $this->requirePosTillFloat() && $channel === 'pos';
+        }
+
         if ($workspace === 'backoffice') {
             return $this->requireBackofficeTillFloat();
         }
 
         return $this->requirePosTillFloat() && $channel === 'pos';
+    }
+
+    protected function isAsMobileLogin(User $user): bool
+    {
+        $token = $user->currentAccessToken();
+
+        return strtolower((string) ($token?->login_channel ?? '')) === 'centrix_as_mobile'
+            && $this->gate->centrixAsMobileEnabled();
     }
 
     /**
@@ -66,7 +92,7 @@ class FloatSessionValidator
         if ($sessionId !== null && $sessionId <= 0) {
             $sessionId = null;
         }
-        $requiresFloat = $this->requiresFloatForCheckout($cart, $input);
+        $requiresFloat = $this->requiresFloatForCheckout($cart, $user, $input);
 
         if (! $requiresFloat) {
             // Soft-attach: use provided id, else the cashier's open session for this branch.

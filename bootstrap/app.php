@@ -44,6 +44,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'erp.module' => \App\Http\Middleware\EnsureErpModule::class,
             'erp.module_any' => \App\Http\Middleware\EnsureAnyErpModule::class,
+            'erp.till_float' => \App\Http\Middleware\EnsureTillFloatWorkflowEnabled::class,
             'erp.report_module' => \App\Http\Middleware\EnsureReportModule::class,
             'erp.permission' => \App\Http\Middleware\EnsurePermission::class,
             'erp.mobile_sales' => \App\Http\Middleware\EnsureMobileSalesAppEnabled::class,

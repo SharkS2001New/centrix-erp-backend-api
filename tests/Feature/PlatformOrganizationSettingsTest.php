@@ -198,6 +198,51 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->assertSame(7, $org->module_settings['inventory']['cart_reservation_ttl_minutes']);
     }
 
+    public function test_super_admin_can_update_backoffice_edit_and_menu_group_toggles(): void
+    {
+        config(['erp.allow_org_provisioning' => true]);
+        Sanctum::actingAs(User::where('username', 'superadmin')->firstOrFail());
+
+        $create = $this->postJson('/api/v1/admin/organizations/provision', [
+            'company_code' => 'BACKOFFCFG',
+            'org_name' => 'Backoffice Config Org',
+            'org_email' => 'backoffice-config@org.com',
+            'primary_tel' => '0711000008',
+            'org_address' => 'Nairobi',
+            'deployment_profile' => 'wholesale_retail',
+            'enabled_modules' => ['sales' => true, 'sales.backend' => true],
+            'admin_username' => 'backoffice_config_admin',
+            'admin_email' => 'backoffice-config@org.com',
+            'admin_password' => 'password123',
+            'admin_full_name' => 'Backoffice Config Admin',
+        ])->assertCreated();
+
+        $orgId = $create->json('organization.id');
+        $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
+            'sales_platform' => [
+                'enable_backoffice_order_edit' => false,
+                'backoffice_sections' => [
+                    'shop_debtors' => false,
+                    'customers' => false,
+                ],
+            ],
+        ])->assertOk()
+            ->assertJsonPath('sales_platform.enable_backoffice_order_edit', false)
+            ->assertJsonPath('sales_platform.backoffice_sections.shop_debtors', false)
+            ->assertJsonPath('sales_platform.backoffice_sections.customers', false);
+
+        $org = Organization::query()->findOrFail($orgId);
+        $this->assertFalse($org->module_settings['sales']['enable_backoffice_order_edit']);
+        $this->assertFalse($org->module_settings['sales']['backoffice_sections']['shop_debtors']);
+        $this->assertFalse($org->module_settings['sales']['backoffice_sections']['customers']);
+
+        $this->getJson("/api/v1/admin/organizations/{$orgId}")
+            ->assertOk()
+            ->assertJsonPath('sales_platform.enable_backoffice_order_edit', false)
+            ->assertJsonPath('sales_platform.backoffice_sections.shop_debtors', false)
+            ->assertJsonPath('sales_platform.backoffice_sections.customers', false);
+    }
+
     public function test_super_admin_can_persist_as_mobile_sales_platform_toggles(): void
     {
         config(['erp.allow_org_provisioning' => true]);

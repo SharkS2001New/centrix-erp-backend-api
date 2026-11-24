@@ -12,6 +12,7 @@ use App\Services\Catalog\CatalogPricingBroadcastService;
 use App\Services\Inventory\BranchStockService;
 use App\Services\Inventory\OpeningStockService;
 use App\Services\Inventory\SaleStockLocationResolver;
+use App\Services\Inventory\StockLocationResolver;
 use App\Services\Erp\ErpContext;
 use App\Services\Sales\MobileProductListSettings;
 use App\Support\OrganizationPublicStorage;
@@ -292,6 +293,11 @@ class ProductController extends BaseResourceController
         if ($stockStatus = (string) $request->input('stock_status', '')) {
             $stockLocation = strtolower(trim((string) $request->input('stock_location', '')));
             $location = in_array($stockLocation, ['shop', 'store'], true) ? $stockLocation : null;
+            if ($location === null && $user) {
+                $location = StockLocationResolver::singleLocation(
+                    $this->erp->gateForUser($user)->moduleSettings('sales'),
+                );
+            }
             $this->branchStock->applyStockStatusFilter($query, $stockStatus, $branchIdForFilter, $location);
         } elseif ($this->shouldFilterMobileInStock($request) && $user) {
             $gate = $this->erp->gateForUser($user);
@@ -565,15 +571,22 @@ class ProductController extends BaseResourceController
         }
 
         $branchId = $this->branchStock->resolveBranchIdOptional($user, $request);
+        $stockLocation = strtolower(trim((string) $request->input('stock_location', '')));
+        $location = in_array($stockLocation, ['shop', 'store'], true) ? $stockLocation : null;
+        if ($location === null && $user) {
+            $location = StockLocationResolver::singleLocation(
+                $this->erp->gateForUser($user)->moduleSettings('sales'),
+            );
+        }
 
         $total = (clone $query)->count();
 
         $outQuery = clone $query;
-        $this->branchStock->applyStockStatusFilter($outQuery, 'out_of_stock', $branchId);
+        $this->branchStock->applyStockStatusFilter($outQuery, 'out_of_stock', $branchId, $location);
         $outOfStock = $outQuery->count();
 
         $lowQuery = clone $query;
-        $this->branchStock->applyStockStatusFilter($lowQuery, 'low_stock', $branchId);
+        $this->branchStock->applyStockStatusFilter($lowQuery, 'low_stock', $branchId, $location);
         $lowStock = $lowQuery->count();
 
         return response()->json([

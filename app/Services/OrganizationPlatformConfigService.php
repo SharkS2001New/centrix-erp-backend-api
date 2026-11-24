@@ -711,6 +711,7 @@ class OrganizationPlatformConfigService
                 'backend' => 'order_completed',
             ],
             'require_pos_till_float' => false,
+            'require_as_mobile_till_float' => false,
             'enable_pos_cash_rounding' => false,
             'pos_touch_search_keypad' => true,
             'receipt_show_all_payment_methods' => true,
@@ -745,6 +746,7 @@ class OrganizationPlatformConfigService
             'orders_list_default_days' => $isDistribution ? 30 : 14,
             // Shop Debtors often need a wider window than day-to-day orders (1 month default).
             'shop_debtors_default_days' => 30,
+            'enable_shop_debtors' => true,
             'reports_default_date_range_days' => 30,
             'orders_list_search_days' => $isDistribution ? 60 : 30,
             'orders_list_sort' => '-created_at',
@@ -851,6 +853,7 @@ class OrganizationPlatformConfigService
                 (bool) ($org->enabled_modules['sales.pos'] ?? false),
             ),
             'require_pos_till_float' => (bool) ($sales['require_pos_till_float'] ?? false),
+            'require_as_mobile_till_float' => (bool) ($sales['require_as_mobile_till_float'] ?? false),
             'enable_pos_cash_rounding' => PosCashRoundingSettings::enabled($sales, $customSales),
             'pos_touch_search_keypad' => ($sales['pos_touch_search_keypad'] ?? true) !== false,
             'receipt_show_all_payment_methods' => (bool) ($sales['receipt_show_all_payment_methods'] ?? true),
@@ -941,6 +944,7 @@ class OrganizationPlatformConfigService
             'order_expiry_before_status' => (string) ($sales['order_expiry_before_status'] ?? 'processed'),
             'order_cancellation_enabled' => ($sales['order_cancellation_enabled'] ?? true) !== false,
             'orders_list_default_days' => $this->normalizeOrdersListDefaultDays($sales['orders_list_default_days'] ?? null),
+            'enable_shop_debtors' => ($sales['enable_shop_debtors'] ?? true) !== false,
             'shop_debtors_default_days' => $this->normalizeShopDebtorsDefaultDays(
                 $sales['shop_debtors_default_days'] ?? null,
             ),

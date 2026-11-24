@@ -133,6 +133,32 @@ class TenantOrganizationSettingsTest extends TestCase
         $this->getJson('/api/v1/erp/settings/hr')->assertOk();
     }
 
+    public function test_shop_only_stock_settings_align_receiving_and_sales_defaults_to_shop(): void
+    {
+        $orgAdmin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($orgAdmin);
+
+        $this->patchJson('/api/v1/erp/settings/inventory', [
+            'allow_sell_from_shop' => true,
+            'allow_sell_from_store' => false,
+            'default_receive_location' => 'store',
+            'default_pos_sale_location' => 'store',
+            'default_distribution_sale_location' => 'store',
+        ])->assertOk()
+            ->assertJsonPath('inventory.default_receive_location', 'shop')
+            ->assertJsonPath('inventory.default_pos_sale_location', 'shop')
+            ->assertJsonPath('inventory.default_distribution_sale_location', 'shop');
+
+        $org = \App\Models\Organization::findOrFail($orgAdmin->organization_id);
+        $this->assertSame('shop', $org->module_settings['inventory']['default_receive_location']);
+        $this->assertSame('shop', $org->module_settings['inventory']['default_pos_sale_location']);
+        $this->assertSame('shop', $org->module_settings['inventory']['default_distribution_sale_location']);
+
+        $this->getJson('/api/v1/erp/settings/procurement')
+            ->assertOk()
+            ->assertJsonPath('procurement.default_receive_location', 'shop');
+    }
+
     public function test_org_admin_cannot_change_platform_controlled_sales_keys(): void
     {
         $orgAdmin = User::where('username', 'admin')->firstOrFail();

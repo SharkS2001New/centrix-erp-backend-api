@@ -168,7 +168,7 @@ class UserPermissionService
         }
 
         if ($this->hasDirectPermission($user, $permissionCode)) {
-            return $this->permissionAllowedByGate($permissionCode, $gate);
+            return $this->permissionAllowedByGate($user, $permissionCode, $gate);
         }
 
         foreach (config('permission_aliases', []) as $capability => $capabilityAliases) {
@@ -176,7 +176,7 @@ class UserPermissionService
                 in_array($permissionCode, $capabilityAliases, true)
                 && $this->hasDirectPermission($user, (string) $capability)
             ) {
-                return $this->permissionAllowedByGate($permissionCode, $gate);
+                return $this->permissionAllowedByGate($user, $permissionCode, $gate);
             }
         }
 
@@ -184,21 +184,21 @@ class UserPermissionService
             preg_match('/^shop_debtors\.(unpaid|partial|paid)\.view$/', $permissionCode, $matches) === 1
             && $this->hasLegacyShopDebtorsGrant($user, (string) $matches[1])
         ) {
-            return $this->permissionAllowedByGate($permissionCode, $gate);
+            return $this->permissionAllowedByGate($user, $permissionCode, $gate);
         }
 
         if (
             preg_match('/^sales\.order_queue_.+\.view$/', $permissionCode) === 1
             && $this->hasDirectPermission($user, 'sales.orders.view')
         ) {
-            return $this->permissionAllowedByGate('sales.orders.view', $gate);
+            return $this->permissionAllowedByGate($user, 'sales.orders.view', $gate);
         }
 
         $aliases = config('permission_aliases', []);
 
         foreach ($aliases[$permissionCode] ?? [] as $aliasCode) {
             if ($this->hasDirectPermission($user, $aliasCode)) {
-                return $this->permissionAllowedByGate($aliasCode, $gate);
+                return $this->permissionAllowedByGate($user, $aliasCode, $gate);
             }
         }
 
@@ -283,9 +283,24 @@ class UserPermissionService
      * Role/direct grants still require the permission's ERP module to be org-enabled
      * when a capability gate is supplied (matches admin filtering + API middleware).
      */
-    protected function permissionAllowedByGate(string $permissionCode, ?CapabilityGate $gate): bool
+    protected function permissionAllowedByGate(User $user, string $permissionCode, ?CapabilityGate $gate): bool
     {
         if ($gate === null) {
+            return true;
+        }
+
+        $tokenChannel = strtolower((string) ($user->currentAccessToken()?->login_channel ?? ''));
+        $asMobileTillPermissions = [
+            'pos.till',
+            'pos.checkout.create',
+            'pos.terminal.view',
+        ];
+        if (
+            in_array($permissionCode, $asMobileTillPermissions, true)
+            && $tokenChannel === 'centrix_as_mobile'
+            && $gate->centrixAsMobileEnabled()
+            && \App\Services\Erp\FloatSessionValidator::forUser($user)->requireAsMobileTillFloat()
+        ) {
             return true;
         }
 

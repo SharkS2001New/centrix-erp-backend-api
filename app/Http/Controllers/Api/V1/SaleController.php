@@ -55,6 +55,11 @@ class SaleController extends BaseResourceController
         if ($request->boolean('shop_debtors')) {
             $user = $request->user();
             $gate = $this->erp->gateForUser($user);
+            abort_unless(
+                ShopDebtorsPermissions::featureEnabled($gate),
+                403,
+                'Shop debtors are disabled for this organization.',
+            );
             $bucket = data_get($request->input('filter', []), 'payment_status');
             $permission = ShopDebtorsPermissions::permissionCodeForBucket(
                 is_string($bucket) && trim($bucket) !== '' ? $bucket : ShopDebtorsPermissions::UNPAID,
@@ -141,6 +146,19 @@ class SaleController extends BaseResourceController
         $paymentStatusFilterEarly = data_get($request->input('filter', []), 'payment_status');
         $hasPaymentStatusFilterEarly = is_string($paymentStatusFilterEarly)
             && trim($paymentStatusFilterEarly) !== '';
+        $requestedPaymentStatus = is_string($paymentStatusFilterEarly)
+            ? strtolower(trim($paymentStatusFilterEarly))
+            : '';
+        if (
+            ! $isExactOrderLookup
+            && ! ShopDebtorsPermissions::featureEnabled($gate)
+            && (
+                in_array($requestedPaymentStatus, ['unpaid', 'partial', 'pending_payment', 'partially_paid'], true)
+                || in_array($statusFilter, ['unpaid', 'pending_payment'], true)
+            )
+        ) {
+            abort(403, 'Unpaid order queues are disabled for this organization.');
+        }
         $isStageQueueBrowseRequest = is_string($statusFilter)
             && $statusFilter !== 'all'
             && ! $hasPaymentStatusFilterEarly;

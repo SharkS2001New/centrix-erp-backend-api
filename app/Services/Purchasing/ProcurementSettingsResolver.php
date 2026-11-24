@@ -4,6 +4,7 @@ namespace App\Services\Purchasing;
 
 use App\Models\Organization;
 use App\Services\Erp\CapabilityGate;
+use App\Services\Inventory\StockLocationResolver;
 
 class ProcurementSettingsResolver
 {
@@ -64,26 +65,14 @@ class ProcurementSettingsResolver
      */
     public static function alignReceiveLocationWithSales(Organization $organization, array $settings): array
     {
-        if (($organization->deployment_profile ?? '') === 'small_shop') {
-            $settings['default_receive_location'] = 'shop';
-
-            return $settings;
-        }
-
-        $sales = is_array($organization->module_settings['sales'] ?? null)
+        $storedSales = is_array($organization->module_settings['sales'] ?? null)
             ? $organization->module_settings['sales']
             : [];
+        $sales = array_merge(config('erp.module_settings_defaults.sales', []), $storedSales);
+        $singleLocation = StockLocationResolver::singleLocation($sales);
 
-        // Match config/erp.php sales defaults when keys are unset.
-        $allowShop = array_key_exists('allow_sell_from_shop', $sales)
-            ? (bool) $sales['allow_sell_from_shop']
-            : (bool) (config('erp.module_settings_defaults.sales.allow_sell_from_shop') ?? true);
-        $allowStore = array_key_exists('allow_sell_from_store', $sales)
-            ? (bool) $sales['allow_sell_from_store']
-            : (bool) (config('erp.module_settings_defaults.sales.allow_sell_from_store') ?? false);
-
-        if ($allowShop && ! $allowStore) {
-            $settings['default_receive_location'] = 'shop';
+        if ($singleLocation !== null) {
+            $settings['default_receive_location'] = $singleLocation;
         }
 
         return $settings;
@@ -104,15 +93,9 @@ class ProcurementSettingsResolver
         $sales = is_array($organization->module_settings['sales'] ?? null)
             ? $organization->module_settings['sales']
             : [];
+        $sales = array_merge(config('erp.module_settings_defaults.sales', []), $sales);
 
-        $allowShop = array_key_exists('allow_sell_from_shop', $sales)
-            ? (bool) $sales['allow_sell_from_shop']
-            : (bool) (config('erp.module_settings_defaults.sales.allow_sell_from_shop') ?? true);
-        $allowStore = array_key_exists('allow_sell_from_store', $sales)
-            ? (bool) $sales['allow_sell_from_store']
-            : (bool) (config('erp.module_settings_defaults.sales.allow_sell_from_store') ?? false);
-
-        return $allowShop && ! $allowStore;
+        return StockLocationResolver::singleLocation($sales) === 'shop';
     }
 
     /** @param  array<string, mixed>  $settings */

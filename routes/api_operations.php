@@ -221,7 +221,10 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     // ---- POS till ----
-    Route::middleware(['erp.module:sales.pos', 'erp.permission:pos.till'])->prefix('pos')->group(function () {
+    Route::middleware([
+        'erp.till_float',
+        'erp.permission:pos.till|pos.checkout.create|pos.terminal.view',
+    ])->prefix('pos')->group(function () {
         Route::post('sessions/open', [TillOperationsController::class, 'openSession']);
         Route::post('sessions/{sessionId}/add-float', [TillOperationsController::class, 'addFloat']);
         Route::post('sessions/{sessionId}/cash-movement', [TillOperationsController::class, 'recordCashMovement']);

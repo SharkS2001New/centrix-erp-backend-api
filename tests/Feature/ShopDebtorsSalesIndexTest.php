@@ -158,6 +158,45 @@ class ShopDebtorsSalesIndexTest extends TestCase
         $this->assertNotContains($mobileUnpaid->id, $paidIds);
     }
 
+    public function test_disabling_shop_debtors_blocks_queue_and_hides_related_reports(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+
+        $this->patchJson('/api/v1/erp/settings/sales', [
+            'enable_shop_debtors' => false,
+        ])->assertOk();
+
+        $this->getJson('/api/v1/sales?shop_debtors=1')
+            ->assertForbidden();
+        $this->getJson('/api/v1/sales?filter[payment_status]=unpaid')
+            ->assertForbidden();
+        $this->getJson('/api/v1/sales?filter[payment_status]=partial')
+            ->assertForbidden();
+
+        $catalog = $this->getJson('/api/v1/reports/')->assertOk()->json();
+        $reportKeys = collect($catalog)
+            ->flatten(1)
+            ->filter(fn ($item) => is_array($item) && isset($item['key']))
+            ->pluck('key')
+            ->all();
+
+        $this->assertContains('daily-sales', $reportKeys);
+        foreach ([
+            'accounts-receivable',
+            'ar-aging',
+            'credit-outstanding',
+            'customer-statement',
+            'invoice-payments',
+            'top-debtors',
+        ] as $key) {
+            $this->assertNotContains($key, $reportKeys);
+        }
+
+        $this->getJson('/api/v1/reports/top-debtors')
+            ->assertForbidden();
+    }
+
     public function test_shop_debtors_includes_pos_credit_to_regular_customer_and_completed_unpaid(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();

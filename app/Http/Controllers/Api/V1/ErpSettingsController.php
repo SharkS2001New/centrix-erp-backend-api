@@ -11,6 +11,7 @@ use App\Services\Erp\ErpContext;
 use App\Services\Erp\GeneralSettingsResolver;
 use App\Services\Erp\OrderWorkflowService;
 use App\Services\Hr\HrPayrollSettingsResolver;
+use App\Services\Inventory\StockLocationResolver;
 use App\Services\Mpesa\MpesaSettingsResolver;
 use App\Services\Notifications\NotificationSettingsResolver;
 use App\Services\OrganizationPlatformConfigService;
@@ -129,6 +130,7 @@ class ErpSettingsController extends Controller
             'enable_cheque_number',
             'enable_payment_date',
             'enable_credit_payment',
+            'enable_shop_debtors',
             'allow_credit_pay_now',
             'show_checkout_on_create_order',
             'enable_checkout_customer_name',
@@ -147,6 +149,7 @@ class ErpSettingsController extends Controller
             'mobile_show_customer_phone',
             'mobile_sheets_default_days',
             'require_pos_till_float',
+            'require_as_mobile_till_float',
             'require_backoffice_till_float',
             'blind_till_close',
             'default_submit_kra',
@@ -689,6 +692,12 @@ class ErpSettingsController extends Controller
             fn ($key) => in_array($key, $inventoryKeys, true),
             ARRAY_FILTER_USE_KEY
         ));
+        $singleLocation = StockLocationResolver::singleLocation($nextSales);
+        if ($singleLocation !== null) {
+            $nextInventory['default_receive_location'] = $singleLocation;
+            $nextInventory['default_pos_sale_location'] = $singleLocation;
+            $nextInventory['default_distribution_sale_location'] = $singleLocation;
+        }
 
         $org->putModuleSettingsSections([
             'sales' => $nextSales,
@@ -735,6 +744,13 @@ class ErpSettingsController extends Controller
     /** @return array<string, mixed> */
     protected function inventorySettingsResponse(array $inventory, array $sales, ?SystemSetting $system): array
     {
+        $singleLocation = StockLocationResolver::singleLocation($sales);
+        if ($singleLocation !== null) {
+            $inventory['default_receive_location'] = $singleLocation;
+            $inventory['default_pos_sale_location'] = $singleLocation;
+            $inventory['default_distribution_sale_location'] = $singleLocation;
+        }
+
         return array_merge($inventory, [
             'allow_sell_from_shop' => (bool) ($sales['allow_sell_from_shop'] ?? false),
             'allow_sell_from_store' => (bool) ($sales['allow_sell_from_store'] ?? false),

@@ -40,6 +40,7 @@ use App\Support\ReportDateRangeGuard;
 use App\Support\SalePaymentStatus;
 use App\Support\SalesChannelLabels;
 use App\Support\SalesReportUserScope;
+use App\Support\ShopDebtorsPermissions;
 use Carbon\Carbon;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
@@ -142,7 +143,7 @@ class ReportController extends Controller
             ['key' => 'price-list', 'path' => '/reports/price-list', 'label' => 'Price list & profit margins'],
         ]);
 
-        return response()->json([
+        $catalog = [
             'sales' => [
                 ['key' => 'sales-by-product', 'path' => '/reports/sales-by-product', 'label' => 'Sales by product'],
                 ['key' => 'sales-by-supplier', 'path' => '/reports/sales-by-supplier', 'label' => 'Sales by supplier'],
@@ -243,7 +244,29 @@ class ReportController extends Controller
                 'department_id', 'employment_status', 'employment_type', 'is_active',
                 'payroll_run_id', 'period_code', 'days_until_expiry', 'lateness_waived',
             ],
-        ]);
+        ];
+
+        if (! ShopDebtorsPermissions::featureEnabled($this->erp->gateForUser($request->user()))) {
+            $debtorReportKeys = [
+                'accounts-receivable',
+                'ar-aging',
+                'credit-outstanding',
+                'customer-statement',
+                'invoice-payments',
+                'top-debtors',
+            ];
+            foreach ($catalog as $group => $items) {
+                if (! is_array($items) || $group === 'filters') {
+                    continue;
+                }
+                $catalog[$group] = array_values(array_filter(
+                    $items,
+                    fn ($item) => ! in_array($item['key'] ?? null, $debtorReportKeys, true),
+                ));
+            }
+        }
+
+        return response()->json($catalog);
     }
 
     /** KPIs and chart payloads for the reports hub dashboard. */
@@ -319,6 +342,9 @@ class ReportController extends Controller
         $payload['branch_name'] = $branchId === null
             ? 'All Branches'
             : DB::table('branches')->where('id', $branchId)->value('branch_name');
+        if (! ShopDebtorsPermissions::featureEnabled($this->erp->gateForUser($request->user()))) {
+            unset($payload['kpis']['receivables']);
+        }
 
         return response()->json($payload);
     }
@@ -1125,6 +1151,8 @@ class ReportController extends Controller
 
     public function creditOutstanding(Request $request)
     {
+        $this->assertShopDebtorsEnabled($request);
+
         return response()->json($this->reportFromView('v_credit_outstanding', $this->filters($request), [
             'branch_id', 'channel', 'customer_num', 'status', 'payment_status',
         ]));
@@ -2341,6 +2369,8 @@ class ReportController extends Controller
 
     public function arAging(Request $request)
     {
+        $this->assertShopDebtorsEnabled($request);
+
         return response()->json($this->reportFromView('v_ar_aging', $this->filters($request), [
             'customer_num', 'aging_bucket',
         ]));
@@ -2348,6 +2378,8 @@ class ReportController extends Controller
 
     public function topDebtors(Request $request)
     {
+        $this->assertShopDebtorsEnabled($request);
+
         $filters = $this->filters($request);
         $orgId = app(UserAccessService::class)->organizationId($request->user(), $request);
         $hasDateFilter = ! empty($filters['from_date']) || ! empty($filters['to_date']);
@@ -2444,6 +2476,8 @@ class ReportController extends Controller
 
     public function invoicePayments(Request $request)
     {
+        $this->assertShopDebtorsEnabled($request);
+
         $filters = $this->filters($request);
 
         $orgId = app(UserAccessService::class)->organizationId($request->user(), $request);
@@ -3084,7 +3118,18 @@ class ReportController extends Controller
 
     public function customerStatement(Request $request, int $customerNum)
     {
+        $this->assertShopDebtorsEnabled($request);
+
         return response()->json($this->buildCustomerStatement($request, $customerNum));
+    }
+
+    private function assertShopDebtorsEnabled(Request $request): void
+    {
+        abort_unless(
+            ShopDebtorsPermissions::featureEnabled($this->erp->gateForUser($request->user())),
+            403,
+            'Shop debtors are disabled for this organization.',
+        );
     }
 
     public function returns(Request $request)

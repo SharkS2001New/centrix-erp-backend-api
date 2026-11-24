@@ -7,8 +7,10 @@ use App\Services\Accounting\AccountingReportService;
 use App\Services\Accounting\CustomerInvoiceService;
 use App\Services\Accounting\SubledgerReconciliationService;
 use App\Services\Auth\UserAccessService;
+use App\Services\Erp\ErpContext;
 use App\Services\Erp\OrderWorkflowService;
 use App\Support\EffectiveSaleDate;
+use App\Support\ShopDebtorsPermissions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -82,6 +84,14 @@ class AccountingReportController extends Controller
 
     public function accountsReceivable(Request $request)
     {
+        abort_unless(
+            ShopDebtorsPermissions::featureEnabled(
+                app(ErpContext::class)->gateForUser($request->user()),
+            ),
+            403,
+            'Shop debtors are disabled for this organization.',
+        );
+
         $orgId = (int) $request->user()->organization_id;
         $branchId = $this->resolveBranchId($request);
         $customerBranchScope = fn ($query) => $query->whereIn('customer_num', function ($sub) use ($orgId, $branchId) {

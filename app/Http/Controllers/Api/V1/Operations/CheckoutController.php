@@ -406,6 +406,9 @@ class CheckoutController extends Controller
         }
 
         if ($this->isPosCheckoutChannel($cart)) {
+            $token = $user->currentAccessToken();
+            $isAsMobile = strtolower((string) ($token?->login_channel ?? '')) === 'centrix_as_mobile'
+                && $gate->centrixAsMobileEnabled();
             $org = $user->organization;
             if (! $org && method_exists($user, 'loadMissing')) {
                 $user->loadMissing('organization');
@@ -413,7 +416,7 @@ class CheckoutController extends Controller
             }
             $licenses = app(\App\Services\Platform\OrganizationLicenseService::class);
             $license = $licenses->resolveForOrganization($org);
-            if (! $licenses->externalPosAllowed($license)) {
+            if (! $isAsMobile && ! $licenses->externalPosAllowed($license)) {
                 throw new HttpResponseException(response()->json([
                     'message' => 'External POS needs a monthly or yearly subscription. Token billing cannot run this till, because sales are taken offline and uploaded later.',
                     'code' => 'external_pos_subscription_required',

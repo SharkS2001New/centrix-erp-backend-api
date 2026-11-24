@@ -1468,9 +1468,12 @@ Route::prefix('v1')->group(function () {
         Route::post('users/{user}/memberships', [UserController::class, 'addMembership'])
             ->middleware(['erp.module:admin', 'erp.permission:admin.manage']);
 
-        Route::middleware('erp.module:sales.pos')->group(function () {
+        Route::middleware('erp.till_float')->group(function () {
             Route::get('pos/catalog-pricing-revision', PosCatalogPricingController::class)
-                ->middleware('erp.permission:pos.till|pos.checkout.create|pos.terminal.view|mobile_sales.orders.create|sales.orders.create');
+                ->middleware([
+                    'erp.module:sales.pos',
+                    'erp.permission:pos.till|pos.checkout.create|pos.terminal.view|mobile_sales.orders.create|sales.orders.create',
+                ]);
             Route::post('tills/{till}/close', [TillController::class, 'close'])
                 ->middleware('erp.permission:pos.till|pos.checkout.create|pos.terminal.view');
             Route::post('tills/{till}/reopen', [TillController::class, 'reopen'])

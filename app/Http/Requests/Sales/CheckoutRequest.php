@@ -32,7 +32,7 @@ class CheckoutRequest extends FormRequest
             'customer_name_override' => 'nullable|string|max:500',
             'customer_kra_pin' => 'nullable|string|max:45',
             'float_session_id' => 'nullable|integer',
-            'sales_workspace' => 'nullable|in:pos,backoffice',
+            'sales_workspace' => 'nullable|in:pos,backoffice,centrix_as_mobile',
             'payment_method_code' => 'nullable|string|max:45',
             'is_credit_sale' => 'nullable|boolean',
             // Empty / omitted is valid for unpaid credit / save-only checkouts.
