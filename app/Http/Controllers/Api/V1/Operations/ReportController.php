@@ -1621,7 +1621,19 @@ class ReportController extends Controller
             'float_session_id' => 'nullable|integer',
         ]);
 
-        $branchId = $data['branch_id'] ?? null;
+        $access = app(UserAccessService::class);
+        $orgId = $access->organizationId($request->user(), $request);
+
+        // Branch-limited users may only request their own branch (403 otherwise);
+        // for org-wide users an explicit branch must belong to their organization.
+        // Branch ids are globally unique across orgs, so skipping this let a user
+        // read another tenant's EOD by passing that branch's id.
+        $requestedBranchId = isset($data['branch_id']) ? (int) $data['branch_id'] : null;
+        $branchId = $this->resolveReportBranchId($request, $requestedBranchId);
+        if ($branchId !== null && $request->user()) {
+            $access->assertBranchInOrganization($request->user(), $branchId, $request);
+        }
+
         $cashierId = isset($data['cashier_id']) ? (int) $data['cashier_id'] : null;
         if ($cashierId <= 0) {
             $cashierId = null;
@@ -1630,13 +1642,6 @@ class ReportController extends Controller
         if ($floatSessionId <= 0) {
             $floatSessionId = null;
         }
-
-        $access = app(UserAccessService::class);
-        $orgId = $access->organizationId($request->user(), $request);
-        if (! $branchId && $request->user() && ! $access->isOrgWide($request->user())) {
-            $branchId = $access->branchId($request->user());
-        }
-        $branchId = $branchId ? (int) $branchId : null;
 
         $isMonthly = ! empty($data['sale_month']);
         if ($isMonthly) {
@@ -4340,6 +4345,13 @@ class ReportController extends Controller
     {
         if ($branchId) {
             $query->where($branchColumn, $branchId);
+            // Defence in depth: constrain the branch to this org even when an
+            // explicit branch is given. Branch ids are globally unique, so a
+            // branch-only filter on a table without an organization_id column
+            // (e.g. till_float_sessions) would otherwise cross tenants.
+            if ($orgId) {
+                $this->scopeOrganizationBranches($query, $orgId, $branchColumn);
+            }
 
             return;
         }
