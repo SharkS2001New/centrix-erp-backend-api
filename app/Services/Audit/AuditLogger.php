@@ -7,6 +7,7 @@ use App\Models\User;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class AuditLogger
 {
@@ -146,28 +147,76 @@ class AuditLogger
             'user_agent' => $request?->userAgent(),
         ];
 
+        // Defer the INSERT until the surrounding business transaction commits so
+        // audit writes never extend its lock hold (the checkout lock-convoy
+        // amplifier). Dedup (explicit/automatic fingerprints) already ran
+        // synchronously above, so only persistence is deferred. afterCommit
+        // callbacks are discarded on rollback, preserving the existing
+        // "audit only on success" semantics (a mid-transaction audit row was
+        // rolled back with the business data anyway). Outside a transaction
+        // this persists immediately.
+        if (DB::transactionLevel() > 0) {
+            DB::afterCommit(function () use ($attributes, $user, $action, $tableName, $recordId): void {
+                // deferred=true: the business transaction has already committed,
+                // so a late audit failure must never surface as operation failure
+                // (that would make a succeeded operation look failed and invite a
+                // duplicate retry). Swallow and log all persistence errors here.
+                $this->persistAuditLogSafely($attributes, $user, $action, $tableName, $recordId, deferred: true);
+            });
+
+            return;
+        }
+
+        $this->persistAuditLogSafely($attributes, $user, $action, $tableName, $recordId);
+    }
+
+    /**
+     * Persist an audit row.
+     *
+     * Transient lock conflicts are always swallowed (best-effort). When $deferred
+     * is true the write runs in a post-commit callback, where the business data is
+     * already durable; any persistence error (not just transient ones) is logged
+     * and swallowed so it cannot be reported back to the caller as a failure. When
+     * $deferred is false (no surrounding transaction) a non-transient error keeps
+     * propagating, exactly as before this change.
+     *
+     * @param array<string, mixed> $attributes
+     */
+    protected function persistAuditLogSafely(
+        array $attributes,
+        User $user,
+        string $action,
+        string $tableName,
+        string|int $recordId,
+        bool $deferred = false,
+    ): void {
         try {
             $this->persistAuditLog($attributes);
-        } catch (QueryException $e) {
-            if (! $this->isTransientLockConflict($e)) {
+        } catch (\Throwable $e) {
+            $isTransientLock = $e instanceof QueryException && $this->isTransientLockConflict($e);
+
+            // Outside a transaction, a genuine (non-transient) failure still
+            // propagates so the caller's own error handling runs. Post-commit we
+            // never rethrow — the operation already succeeded.
+            if (! $deferred && ! $isTransientLock) {
                 throw $e;
             }
 
             $diagnostic = [
-                'event' => 'audit_log_lock_conflict',
-                'connection' => $e->connectionName,
+                'event' => $isTransientLock ? 'audit_log_lock_conflict' : 'audit_log_deferred_write_failed',
+                'connection' => $e instanceof QueryException ? $e->connectionName : null,
                 'organization_id' => $user->organization_id,
                 'action' => $action,
                 'table_name' => $tableName,
                 'record_id' => (string) $recordId,
-                'sql_state' => $e->errorInfo[0] ?? $e->getCode(),
-                'driver_error_code' => $e->errorInfo[1] ?? null,
+                'sql_state' => $e instanceof QueryException ? ($e->errorInfo[0] ?? $e->getCode()) : $e->getCode(),
+                'driver_error_code' => $e instanceof QueryException ? ($e->errorInfo[1] ?? null) : null,
             ];
 
             try {
                 error_log(json_encode($diagnostic, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE));
             } catch (\Throwable) {
-                // Audit logging is best-effort; do not route lock conflicts through alerting/log mail.
+                // Audit logging is best-effort; do not route failures through alerting/log mail.
             }
         }
     }
