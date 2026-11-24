@@ -25,6 +25,7 @@ use App\Models\User;
 use App\Models\Vat;
 use App\Models\Vehicle;
 use App\Services\Organization\OrganizationReferenceDataService;
+use App\Services\Sales\OrderNumberAllocator;
 use App\Support\SeededProductImage;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -574,15 +575,30 @@ class CommerceDemoDataSeeder
             'notes' => 'Platform demo float session',
         ]);
 
-        $nextOrder = (int) Sale::query()
-            ->where('organization_id', $org->id)
-            ->max('order_num') + 1;
-
         $p0 = $products[0];
         $p1 = $products[1] ?? $products[0];
         $p2 = $products[2] ?? $products[0];
         $retailCustomer = $customers[1] ?? $customers[0] ?? null;
         $routeCustomer = $customers[2] ?? $retailCustomer;
+
+        // Count exactly how many sales the conditional branches below will create,
+        // then reserve that many contiguous order numbers through the allocator
+        // BEFORE inserting any sale. Allocating up front (instead of MAX()+1 then
+        // raising the watermark afterward) closes the window where a concurrent
+        // offline-POS reservation could be handed the same numbers.
+        $plannedSales = 1; // (1) POS walk-in sale always runs.
+        if ($retailCustomer) {
+            $plannedSales += 2; // (2) M-Pesa + (3) credit sale.
+        }
+        if ($distribution['enabled'] && $routeCustomer && $distribution['route']) {
+            $plannedSales += 2; // (4) delivery + pending order.
+        }
+
+        $block = app(OrderNumberAllocator::class)->reserveBlockForOrganization(
+            (int) $org->id,
+            $plannedSales,
+        );
+        $nextOrder = $block['start'];
 
         $sales = 0;
 

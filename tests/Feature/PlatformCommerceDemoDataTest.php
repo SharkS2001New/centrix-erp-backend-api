@@ -14,6 +14,7 @@ use App\Models\Supplier;
 use App\Models\User;
 use App\Models\Vehicle;
 use App\Services\Platform\PlatformDemoDataService;
+use App\Services\Sales\OrderNumberAllocator;
 use Illuminate\Support\Facades\Storage;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -31,11 +32,42 @@ class PlatformCommerceDemoDataTest extends TestCase
         User::query()->where('organization_id', $org->id)->where('is_admin', true)->firstOrFail();
         $service = app(PlatformDemoDataService::class);
 
+        $allocator = app(OrderNumberAllocator::class);
+
         foreach (['small_shop', 'wholesale_retail', 'supermarket', 'distribution', 'custom'] as $profile) {
             $org->deployment_profile = $profile;
             $org->save();
 
+            // Watermark before seeding: the demo sales must consume a contiguous
+            // block reserved through the allocator starting right after it — not
+            // numbers derived from MAX(order_num). Each reseed removes the prior
+            // demo sales (removeForOrganization) but the watermark only ever rises,
+            // so each profile's new block starts above every earlier number.
+            $watermarkBefore = $allocator->peekNextForOrganization((int) $org->id) - 1;
+
             $result = $service->seedOrganization($org->fresh());
+
+            $expectedSales = in_array($profile, ['distribution', 'wholesale_retail'], true) ? 5 : 3;
+            $this->assertSame($expectedSales, $result['sales']);
+
+            $demoOrderNums = Sale::query()
+                ->where('organization_id', $org->id)
+                ->where('fulfillment_meta->platform_demo', true)
+                ->orderBy('order_num')
+                ->pluck('order_num')
+                ->map(fn ($n) => (int) $n)
+                ->all();
+
+            $this->assertSame(
+                range($watermarkBefore + 1, $watermarkBefore + $expectedSales),
+                $demoOrderNums,
+                "Commerce demo sales for {$profile} must use the reserved allocator block.",
+            );
+            // The next allocation starts after the whole reserved block.
+            $this->assertSame(
+                $watermarkBefore + $expectedSales + 1,
+                $allocator->peekNextForOrganization((int) $org->id),
+            );
 
             $this->assertSame($profile, $result['profile']);
             $this->assertSame(8, $result['products']);

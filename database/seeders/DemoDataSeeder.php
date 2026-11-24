@@ -23,6 +23,7 @@ use App\Models\Product;
 use App\Models\RetailPackageSetting;
 use App\Models\Role;
 use App\Services\Erp\PermissionMatrixService;
+use App\Services\Sales\OrderNumberAllocator;
 use App\Services\Organization\OrganizationReferenceDataService;
 use App\Models\RouteModel;
 use App\Models\Sale;
@@ -524,6 +525,15 @@ class DemoDataSeeder extends Seeder
             'amount' => 1250,
             'on_wholesale_retail' => 1,
         ]);
+
+        // These sales were inserted with explicit order numbers (1-3), bypassing
+        // the allocator. Raise the watermark so the next allocation starts after
+        // them — the allocator trusts the watermark alone, so skipping this would
+        // let it re-hand-out a live order number.
+        app(OrderNumberAllocator::class)->reserveSpecificForOrganization(
+            (int) $org->id,
+            (int) $pendingDelivery->order_num,
+        );
 
         SystemSetting::firstOrCreate(
             ['id' => 1],

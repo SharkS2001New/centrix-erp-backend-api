@@ -77,6 +77,14 @@ return [
 
         'mysql' => $mysql,
 
+        // Dedicated connection for OrderNumberAllocator's atomic watermark
+        // increment. Same credentials/database as 'mysql' but a distinct PDO, so
+        // the single-row watermark X-lock is held only for a short autonomous
+        // transaction and releases immediately — instead of being pinned for the
+        // whole checkout transaction on the default connection. See
+        // App\Services\Sales\OrderNumberAllocator.
+        'mysql_allocator' => array_merge($mysql, ['name' => 'mysql_allocator']),
+
         'mariadb' => array_merge($mysql, ['driver' => 'mariadb']),
 
         'pgsql' => [
