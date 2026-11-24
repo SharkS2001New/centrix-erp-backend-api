@@ -266,7 +266,11 @@ class ReportController extends Controller
         $prevFrom = $period['prev_from'];
         $prevTo = $period['prev_to'];
         $branchId = $this->resolveReportBranchId($request, $data['branch_id'] ?? null);
-        $orgId = app(UserAccessService::class)->organizationId($request->user(), $request);
+        $access = app(UserAccessService::class);
+        $orgId = $access->organizationId($request->user(), $request);
+        if ($branchId !== null) {
+            $access->assertBranchInOrganization($request->user(), $branchId, $request);
+        }
         $metricStatuses = app(OrderWorkflowService::class)->metricSaleStatuses();
         $dayExpr = EffectiveSaleDate::daySqlExpression();
 
@@ -310,6 +314,11 @@ class ReportController extends Controller
         } else {
             $payload = $build();
         }
+
+        $payload['branch_id'] = $branchId;
+        $payload['branch_name'] = $branchId === null
+            ? 'All Branches'
+            : DB::table('branches')->where('id', $branchId)->value('branch_name');
 
         return response()->json($payload);
     }

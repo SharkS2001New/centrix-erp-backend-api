@@ -182,7 +182,7 @@ class SupplierPaymentTest extends TestCase
         $this->assertDatabaseMissing('supplier_payments', ['id' => $payment['id']]);
     }
 
-    public function test_payment_against_invoice_is_capped_to_invoice_remaining(): void
+    public function test_invoice_overpayment_is_recorded_without_negative_invoice_balance(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
         Sanctum::actingAs($admin);
@@ -230,16 +230,6 @@ class SupplierPaymentTest extends TestCase
             'manual_amount' => false,
             'amount_due_snapshot' => 400,
             'date_paid' => '2026-06-10',
-        ])->assertStatus(422);
-
-        $this->postJson("/api/v1/suppliers/{$supplier->id}/payments", [
-            'lpo_no' => $lpo->lpo_no,
-            'lpo_supplier_invoice_id' => $invoiceA->id,
-            'payment_method_id' => $method->id,
-            'amount_paid' => 400,
-            'manual_amount' => false,
-            'amount_due_snapshot' => 400,
-            'date_paid' => '2026-06-10',
         ])->assertCreated()
             ->assertJsonPath('lpo_supplier_invoice_id', $invoiceA->id);
 
@@ -247,6 +237,33 @@ class SupplierPaymentTest extends TestCase
         $invAfter = collect($summaryAfter['invoices'])->firstWhere('id', $invoiceA->id);
         $this->assertEquals(0.0, (float) ($invAfter['balance_due'] ?? -1));
         $purchase = collect($summaryAfter['purchases'])->firstWhere('lpo_no', $lpo->lpo_no);
-        $this->assertEquals(600.0, (float) ($purchase['balance_due'] ?? 0));
+        $this->assertEquals(500.0, (float) ($purchase['balance_due'] ?? 0));
+    }
+
+    public function test_supplier_overpayment_is_reported_as_a_negative_credit_balance(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+
+        $supplier = Supplier::where('supplier_code', 'SUP-001')->firstOrFail();
+        $lpo = $this->createReceivedLpo($admin, $supplier, 'PO-OVERPAY-CREDIT');
+        $method = PaymentMethod::query()->firstOrFail();
+
+        $this->postJson("/api/v1/suppliers/{$supplier->id}/payments", [
+            'lpo_no' => $lpo->lpo_no,
+            'payment_method_id' => $method->id,
+            'amount_paid' => 1200,
+            'manual_amount' => false,
+            'amount_due_snapshot' => 1000,
+            'date_paid' => '2026-06-10',
+        ])->assertCreated();
+
+        $summary = $this->getJson("/api/v1/suppliers/{$supplier->id}/summary")
+            ->assertOk()
+            ->json();
+
+        $this->assertEquals(-200.0, (float) $summary['supplier']['current_balance']);
+        $purchase = collect($summary['purchases'])->firstWhere('lpo_no', $lpo->lpo_no);
+        $this->assertEquals(0.0, (float) ($purchase['balance_due'] ?? -1));
     }
 }

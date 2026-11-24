@@ -6,6 +6,7 @@ use App\Models\Sale;
 use App\Services\Customers\CustomerNumberAllocator;
 use App\Services\Customers\CustomerRoutePolicy;
 use App\Services\Customers\CustomerUniquenessValidator;
+use App\Services\Accounting\CustomerReceivablePaymentService;
 use App\Services\Auth\UserAccessService;
 use App\Services\Erp\ErpContext;
 use App\Services\Cache\OrganizationCache;
@@ -151,6 +152,32 @@ class CustomerController extends BaseResourceController
         $perPage = min((int) $request->input('per_page', 20), 100);
 
         return response()->json($query->paginate($perPage));
+    }
+
+    public function storePayment(Request $request, string $customer)
+    {
+        $model = $this->findScopedModel($request, $customer);
+        $data = $request->validate([
+            'amount_paid' => 'required|numeric|min:0.01',
+            'payment_method_id' => 'required|integer|exists:payment_methods,id',
+            'customer_invoice_id' => 'nullable|integer',
+            'reference_number' => 'nullable|string|max:100',
+            'cheque_number' => 'nullable|string|max:45',
+            'date_paid' => 'nullable|date|before_or_equal:today',
+            'notes' => 'nullable|string|max:1000',
+        ]);
+
+        $result = app(CustomerReceivablePaymentService::class)->receive(
+            $model,
+            $request->user(),
+            $data,
+        );
+
+        return response()->json([
+            'payments' => $result['payments'],
+            'amount_applied' => $result['amount_applied'],
+            'customer' => $result['customer'],
+        ], 201);
     }
 
     public function store(Request $request)

@@ -46,11 +46,9 @@ class CapabilityGate
             return false;
         }
 
-        // Package may force a module on (plan includes it). It must not force a
-        // module off when the org map explicitly enables it — setup type is a
-        // baseline and platform admins customize applications per organisation.
+        // Package inclusion is a default only; explicit platform application choices win.
         $decision = $this->packageDecision($moduleKey);
-        if ($decision === true) {
+        if ($decision === true && ! $this->hasExplicitModuleMap()) {
             return true;
         }
 
@@ -202,10 +200,7 @@ class CapabilityGate
         // Applications / provisioning), that map is the full source of truth.
         // Merging the deployment profile afterwards re-enabled unchecked apps
         // because false flags are not stored in the sparse map.
-        $hasExplicitModules = is_array($this->organization->enabled_modules)
-            && $this->organization->enabled_modules !== [];
-
-        $merged = $hasExplicitModules
+        $merged = $this->hasExplicitModuleMap()
             ? $overrides
             : $profileModules;
 
@@ -230,6 +225,12 @@ class CapabilityGate
         }
 
         return $this->resolvedModuleMapCache = $cascaded;
+    }
+
+    protected function hasExplicitModuleMap(): bool
+    {
+        return is_array($this->organization?->enabled_modules)
+            && $this->organization->enabled_modules !== [];
     }
 
     /** @return array<string, bool> */

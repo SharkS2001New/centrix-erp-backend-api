@@ -155,6 +155,90 @@ class StockTakeBalanceTest extends TestCase
         $this->assertSame(12.0, (float) $line->counted_quantity);
     }
 
+    public function test_receipt_stock_take_and_adjustment_keep_location_balances_in_sync(): void
+    {
+        CurrentStock::query()->updateOrCreate(
+            ['product_code' => $this->product->product_code, 'branch_id' => $this->user->branch_id],
+            ['shop_quantity' => 7, 'store_quantity' => 10],
+        );
+
+        $this->postJson('/api/v1/inventory/receive', [
+            'product_code' => $this->product->product_code,
+            'branch_id' => $this->user->branch_id,
+            'units_received' => 5,
+            'cost_price' => 40,
+            'stock_location' => 'shop',
+            'invoice_number' => 'GRN-STOCK-FLOW-'.uniqid(),
+        ])->assertCreated();
+
+        $stock = CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->firstOrFail();
+        $this->assertSame(10.0, (float) $stock->store_quantity);
+        $this->assertSame(12.0, (float) $stock->shop_quantity);
+
+        $session = StockTakeSession::create([
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'session_code' => 'ST-FLOW-'.uniqid(),
+            'status' => 'in_progress',
+            'stock_location' => 'shop',
+            'started_by' => $this->user->id,
+        ]);
+        $line = StockTakeLine::create([
+            'session_id' => $session->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'system_quantity' => 10,
+            'counted_quantity' => 10,
+            'is_counted' => false,
+        ]);
+
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/save-counts", [
+            'lines' => [
+                ['id' => $line->id, 'counted_quantity' => 18],
+            ],
+        ])->assertOk();
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/complete")->assertOk();
+
+        $stock->refresh();
+        $this->assertSame(10.0, (float) $stock->store_quantity);
+        $this->assertSame(18.0, (float) $stock->shop_quantity);
+
+        $this->postJson('/api/v1/inventory/adjust', [
+            'branch_id' => $this->user->branch_id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'quantity_change' => -2,
+            'notes' => 'Stock flow reconciliation',
+        ])->assertCreated();
+
+        $stock->refresh();
+        $this->assertSame(10.0, (float) $stock->store_quantity);
+        $this->assertSame(16.0, (float) $stock->shop_quantity);
+
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $this->product->product_code,
+            'branch_id' => $this->user->branch_id,
+            'transaction_type' => 'PURCHASE',
+            'quantity_change' => 5,
+        ]);
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $this->product->product_code,
+            'branch_id' => $this->user->branch_id,
+            'reference_type' => 'stock_take_session',
+            'reference_id' => $session->id,
+            'quantity_change' => 6,
+        ]);
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $this->product->product_code,
+            'branch_id' => $this->user->branch_id,
+            'transaction_type' => 'ADJUSTMENT',
+            'quantity_change' => -2,
+        ]);
+    }
+
     public function test_complete_stock_take_session_helper_skips_uncounted_lines(): void
     {
         CurrentStock::query()->updateOrCreate(

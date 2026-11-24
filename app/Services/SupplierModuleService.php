@@ -71,7 +71,7 @@ class SupplierModuleService
             $received = (float) ($receivedBySupplier[$supplierId] ?? 0);
             $paid = (float) ($paidBySupplier[$supplierId] ?? 0);
 
-            return [$supplierId => round(max(0, $received - $paid), 2)];
+            return [$supplierId => round($received - $paid, 2)];
         });
     }
 
@@ -485,43 +485,7 @@ class SupplierModuleService
                     ]);
                 }
 
-                if ($invoice && $invoice->invoice_amount !== null) {
-                    $invoicePaid = (float) DB::table('supplier_payments')
-                        ->where('lpo_supplier_invoice_id', $invoice->id)
-                        ->sum('amount_paid');
-                    $invoiceRemaining = max(0, (float) $invoice->invoice_amount - $invoicePaid);
-                    $cap = min($balanceDue, $invoiceRemaining);
-                    if ($invoiceRemaining <= 0.009) {
-                        throw ValidationException::withMessages([
-                            'amount_paid' => ['This supplier invoice is already fully paid.'],
-                        ]);
-                    }
-                    if ($amount > $cap + 0.01) {
-                        throw ValidationException::withMessages([
-                            'amount_paid' => ["Amount exceeds balance due on this invoice ({$cap})."],
-                        ]);
-                    }
-                } elseif ($amount > $balanceDue + 0.01) {
-                    throw ValidationException::withMessages([
-                        'amount_paid' => ["Amount exceeds balance due ({$balanceDue})."],
-                    ]);
-                }
             }
-        } elseif (! $manual) {
-            $balance = $this->balancesForSuppliers(collect([$supplier->id]), (int) $supplier->organization_id)
-                ->get($supplier->id, 0.0);
-            if ($amount > $balance + 0.01) {
-                throw ValidationException::withMessages([
-                    'amount_paid' => ["Amount exceeds supplier balance due ({$balance})."],
-                ]);
-            }
-        }
-
-        $payableBase = (float) ($data['amount_due_snapshot'] ?? 0);
-        if ($manual && $payableBase > 0 && $amount > $payableBase + 0.01) {
-            throw ValidationException::withMessages([
-                'amount_paid' => ["Payment exceeds payable amount ({$payableBase})."],
-            ]);
         }
 
         $branchId = isset($data['branch_id']) ? (int) $data['branch_id'] : null;

@@ -290,6 +290,11 @@ class MobileSalesService
             return false;
         }
 
+        if (filled($filters['branch_id'] ?? null) ||
+            strtolower(trim((string) ($filters['status'] ?? ''))) === 'all') {
+            return false;
+        }
+
         if (filled($filters['q'] ?? null)) {
             return false;
         }
@@ -336,8 +341,10 @@ class MobileSalesService
         $query = $this->mobileSalesQuery($user, $allChannels)
             ->select($this->orderListColumns())
             ->with(['customer:customer_num,customer_name,organization_id']);
+        $this->access->applyBranchListFilter($query, $user, request(), 'sales.branch_id');
 
         $statusFilter = strtolower(trim((string) ($filters['status'] ?? '')));
+        $allStatuses = $statusFilter === 'all';
         $knownStatuses = [
             'draft', 'held', 'booked', 'pending', 'unpaid', 'pending_payment', 'paid',
             'processed', 'delivered', 'completed', 'cancelled', 'expired',
@@ -351,7 +358,8 @@ class MobileSalesService
 
         // Date window: always when dates are sent (Sales by date / Today).
         // Default browse without status → today. Approval queues without dates stay unscoped.
-        if (! $isExactOrderLookup && ($hasExplicitDates || $workflowStatus === null)) {
+        if (! $isExactOrderLookup &&
+            ($hasExplicitDates || ($workflowStatus === null && ! $allStatuses))) {
             $this->applyCreatedAtDayRange($query, $from, $to);
         }
 
@@ -368,7 +376,8 @@ class MobileSalesService
         }
 
         $perPage = min(max((int) ($filters['per_page'] ?? 25), 1), 200);
-        $dateScoped = ! $isExactOrderLookup && ($hasExplicitDates || $workflowStatus === null);
+        $dateScoped = ! $isExactOrderLookup &&
+            ($hasExplicitDates || ($workflowStatus === null && ! $allStatuses));
         $summaryQuery = clone $query;
         $requestedPage = max(1, (int) ($filters['page'] ?? 1));
         $isLaterPage = $requestedPage > 1;

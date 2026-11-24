@@ -159,6 +159,54 @@ class MobileSalesApiTest extends TestCase
         $this->assertSame(0, $salesCountQueries);
     }
 
+    public function test_all_status_order_list_uses_selected_branch_without_today_limit(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $user = $this->makeMobileUser([
+            'username' => 'mobile_branch_list_'.uniqid(),
+            'access_scope' => 'org',
+            'assigned_route_id' => null,
+            'branch_id' => $admin->branch_id,
+        ]);
+        $otherBranch = \App\Models\Branch::create([
+            'organization_id' => $admin->organization_id,
+            'branch_name' => 'Order List Branch '.uniqid(),
+            'branch_code' => 'OL'.substr(uniqid(), -4),
+            'is_active' => true,
+        ]);
+        $template = Sale::query()->where('channel', 'mobile')->firstOrFail();
+        $oldDate = now()->subDays(10);
+        $targetOrderNo = random_int(800000, 899999);
+
+        foreach ([
+            [$admin->branch_id, $targetOrderNo],
+            [$otherBranch->id, $targetOrderNo + 1],
+        ] as [$branchId, $orderNo]) {
+            Sale::create([
+                'order_num' => $orderNo,
+                'branch_id' => $branchId,
+                'organization_id' => $admin->organization_id,
+                'channel' => 'mobile',
+                'cashier_id' => $user->id,
+                'customer_num' => $template->customer_num,
+                'status' => 'paid',
+                'total_vat' => 10,
+                'order_total' => 100,
+                'payment_status' => 'paid',
+                'amount_paid' => 100,
+                'created_at' => $oldDate,
+                'updated_at' => $oldDate,
+            ]);
+        }
+
+        $token = $this->loginMobile($user);
+        $this->withToken($token)
+            ->getJson("/api/v1/mobile/orders?status=all&all_channels=1&branch_id={$admin->branch_id}")
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.order_no', $targetOrderNo);
+    }
+
     public function test_mobile_dashboard_scopes_orders_to_signed_in_rep(): void
     {
         $rep = $this->makeMobileUser(['username' => 'mobile_rep_'.uniqid()]);

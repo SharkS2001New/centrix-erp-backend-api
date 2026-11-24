@@ -116,6 +116,7 @@ class MobileSalesController extends Controller
             'q' => 'nullable|string|max:200',
             'per_page' => 'nullable|integer|min:1|max:200',
             'page' => 'nullable|integer|min:1',
+            'branch_id' => 'nullable|integer|min:1',
             'all_channels' => 'nullable|boolean',
         ]);
 

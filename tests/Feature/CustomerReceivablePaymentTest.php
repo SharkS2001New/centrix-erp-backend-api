@@ -20,10 +20,16 @@ class CustomerReceivablePaymentTest extends TestCase
         $admin = User::where('username', 'admin')->firstOrFail();
         Sanctum::actingAs($admin);
 
-        $customer = Customer::query()
-            ->where('organization_id', $admin->organization_id)
-            ->whereNull('deleted_at')
-            ->firstOrFail();
+        $customer = Customer::create([
+            'customer_num' => (int) Customer::query()->max('customer_num') + 1,
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $admin->branch_id,
+            'customer_name' => 'Receivable FIFO '.uniqid(),
+            'customer_type' => 'debtor',
+            'phone_number' => '07'.random_int(10000000, 99999999),
+            'customer_status' => 0,
+            'created_by' => $admin->id,
+        ]);
 
         $method = PaymentMethod::query()->firstOrFail();
 

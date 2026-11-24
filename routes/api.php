@@ -1762,9 +1762,12 @@ Route::prefix('v1')->group(function () {
             Route::apiResource('customer-invoice-payments', CustomerInvoicePaymentController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:payments.view|accounting.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:payments.manage|accounting.manage']);
-            Route::post('customers/{customer}/payments', [CustomerController::class, 'storePayment'])
-                ->middleware('erp.permission:payments.manage|accounting.manage');
         });
+        Route::post('customers/{customer}/payments', [CustomerController::class, 'storePayment'])
+            ->middleware([
+                'erp.module:payments,accounting,sales',
+                'erp.permission:payments.manage|accounting.manage|sales.collect_payment.create',
+            ]);
 
         // Expenses are used by Accounting and by Hotel/Bar / AS shop (till + outlet costs)
         // even when the full Accounting application is off.

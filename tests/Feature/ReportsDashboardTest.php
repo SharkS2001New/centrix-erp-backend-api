@@ -59,6 +59,43 @@ class ReportsDashboardTest extends TestCase
         $this->assertGreaterThan(0, count($response->json('sales_trend')));
     }
 
+    public function test_reports_dashboard_returns_effective_branch_for_selected_and_branch_locked_users(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $branchName = \App\Models\Branch::query()
+            ->whereKey($admin->branch_id)
+            ->value('branch_name');
+
+        $this->getJson('/api/v1/reports/dashboard')
+            ->assertOk()
+            ->assertJsonPath('branch_id', null)
+            ->assertJsonPath('branch_name', 'All Branches');
+
+        $this->getJson('/api/v1/reports/dashboard?branch_id='.$admin->branch_id)
+            ->assertOk()
+            ->assertJsonPath('branch_id', (int) $admin->branch_id)
+            ->assertJsonPath('branch_name', $branchName);
+
+        $branchUser = User::create([
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $admin->role_id,
+            'username' => 'reports_branch_'.uniqid(),
+            'password' => bcrypt('password'),
+            'full_name' => 'Reports Branch User',
+            'access_scope' => 'branch',
+            'is_active' => true,
+            'is_admin' => false,
+            'login_channels' => ['backoffice'],
+        ]);
+        Sanctum::actingAs($branchUser);
+
+        $this->getJson('/api/v1/reports/dashboard')
+            ->assertOk()
+            ->assertJsonPath('branch_id', (int) $admin->branch_id)
+            ->assertJsonPath('branch_name', $branchName);
+    }
+
     public function test_reports_dashboard_sales_by_channel_includes_mobile_and_backoffice_labels(): void
     {
         $template = Sale::query()->firstOrFail();

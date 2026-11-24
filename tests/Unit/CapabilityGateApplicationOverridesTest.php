@@ -6,6 +6,8 @@ use App\Models\Organization;
 use App\Services\Erp\ApplicationProvisioner;
 use App\Services\Erp\CapabilityGate;
 use App\Services\OrganizationProvisioningService;
+use App\Services\Platform\OrganizationLicenseService;
+use App\Services\Platform\PackageFeatureCatalog;
 use Tests\TestCase;
 
 class CapabilityGateApplicationOverridesTest extends TestCase
@@ -139,5 +141,55 @@ class CapabilityGateApplicationOverridesTest extends TestCase
         $this->assertTrue($gate->enabled('accounting'));
         $this->assertTrue($gate->enabled('sales.backend'));
         $this->assertFalse($gate->enabled('hr_payroll'));
+    }
+
+    public function test_explicitly_disabled_application_overrides_package_inclusion(): void
+    {
+        $this->mockPackageIncludingPos();
+
+        $org = $this->organization([
+            'id' => 987654,
+            'company_code' => 'TENANT_POS',
+            'deployment_profile' => 'wholesale_retail',
+            'enabled_modules' => [
+                'sales' => true,
+                'sales.backend' => true,
+            ],
+        ]);
+
+        $gate = app(CapabilityGate::class)->forOrganization($org);
+
+        $this->assertFalse($gate->enabled('sales.pos'));
+    }
+
+    public function test_package_inclusion_enables_application_when_org_has_no_explicit_map(): void
+    {
+        $this->mockPackageIncludingPos();
+
+        $org = $this->organization([
+            'id' => 987655,
+            'company_code' => 'TENANT_POS_DEFAULT',
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => null,
+        ]);
+
+        $gate = app(CapabilityGate::class)->forOrganization($org);
+
+        $this->assertTrue($gate->enabled('sales.pos'));
+    }
+
+    protected function mockPackageIncludingPos(): void
+    {
+        $this->mock(OrganizationLicenseService::class, function ($mock): void {
+            $mock->shouldReceive('resolveForOrganization')->once()->andReturn(['status' => 'active']);
+            $mock->shouldReceive('accessMode')->once()->andReturn('full');
+            $mock->shouldReceive('usesPackageOne')->once()->andReturn(false);
+        });
+        $this->mock(PackageFeatureCatalog::class, function ($mock): void {
+            $mock->shouldReceive('packageFor')->once()->andReturn([
+                'modules' => ['pos'],
+                'features' => [],
+            ]);
+        });
     }
 }

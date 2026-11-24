@@ -140,6 +140,11 @@ class CompletedSalesCacheService
             return false;
         }
 
+        if (filled($filters['branch_id'] ?? null) ||
+            strtolower(trim((string) ($filters['status'] ?? ''))) === 'all') {
+            return false;
+        }
+
         if (filled($filters['q'] ?? null)) {
             return false;
         }
