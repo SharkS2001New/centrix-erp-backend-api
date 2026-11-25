@@ -50,22 +50,32 @@ class ErpCapabilitiesController extends Controller
     {
         $user = $request->user();
         $orgId = (int) ($user?->organization_id ?? 0);
+        $isCentrixAsMobile = $this->requestLoginChannel($request) === 'centrix_as_mobile';
 
         if ($orgId <= 0) {
             return $this->slimCapabilitiesForChannel(
                 $request,
-                $this->applyRuntimeCapabilityFlags($request, $this->buildCapabilitiesPayload($request)),
+                $this->applyRuntimeCapabilityFlags(
+                    $request,
+                    $this->buildCapabilitiesPayload($request, $isCentrixAsMobile),
+                ),
             );
         }
 
         // Warm hits skip PermissionMatrixService entirely. Registry mtime is part of
         // capabilitiesUserKey, so deploys miss once and buildCapabilitiesPayload →
         // ensureCached() heals Administrator / HR grants without a per-request sweep.
+        // CentrixAsMobile omits web-only permission/navigation data, so keep its cache
+        // entry separate from the full backoffice capability payload.
+        $cacheKey = OrganizationCache::capabilitiesUserKey($orgId, (int) $user->id);
+        if ($isCentrixAsMobile) {
+            $cacheKey .= ':centrix_as_mobile';
+        }
         $payload = OrganizationCache::remember(
             $orgId,
-            OrganizationCache::capabilitiesUserKey($orgId, (int) $user->id),
+            $cacheKey,
             (int) config('cache.organization_ttl', 3600),
-            fn () => $this->buildCapabilitiesPayload($request),
+            fn () => $this->buildCapabilitiesPayload($request, $isCentrixAsMobile),
         );
 
         return $this->slimCapabilitiesForChannel(
@@ -98,7 +108,7 @@ class ErpCapabilitiesController extends Controller
     }
 
     /** @return array<string, mixed> */
-    protected function buildCapabilitiesPayload(Request $request): array
+    protected function buildCapabilitiesPayload(Request $request, bool $isCentrixAsMobile = false): array
     {
         // Full matrix ensure once per registry version (not on every cold user rebuild).
         \App\Services\Erp\PermissionMatrixService::ensureCached();
@@ -113,7 +123,7 @@ class ErpCapabilitiesController extends Controller
             ? \App\Services\Platform\PlatformAdminPermissions::describeForUser($user)
             : null;
 
-        return array_merge($gate->toArray($user), [
+        $payload = array_merge($gate->toArray($user), [
             'is_super_admin' => (bool) $user?->is_super_admin,
             'is_admin' => (bool) $user?->is_admin,
             'access_scope' => $user?->access_scope ?? 'org',
@@ -125,16 +135,26 @@ class ErpCapabilitiesController extends Controller
                 && (bool) config('erp.platform_require_two_factor', true)
                 && ! (bool) ($platformAdmin['two_factor_enabled'] ?? false),
             'permissions' => $permissionMap,
-            'assigned_permissions' => $user
-                ? app(UserPermissionService::class)->navigationPermissionMapForUser($user, $gate)
-                : [],
-            'approval_permissions' => $user
-                ? app(UserPermissionService::class)->approvalCapabilitiesForUser($user)
-                : [],
-            'allow_org_provisioning' => (bool) $user?->is_super_admin
+            'allow_org_provisioning' => ! $isCentrixAsMobile
+                && (bool) $user?->is_super_admin
                 && config('erp.allow_org_provisioning'),
-            'workspaces' => app(WorkspaceResolver::class)->availableForUser($user, $gate, $permissionMap),
         ]);
+
+        if (! $isCentrixAsMobile) {
+            $payload['assigned_permissions'] = $user
+                ? app(UserPermissionService::class)->navigationPermissionMapForUser($user, $gate)
+                : [];
+            $payload['approval_permissions'] = $user
+                ? app(UserPermissionService::class)->approvalCapabilitiesForUser($user)
+                : [];
+            $payload['workspaces'] = app(WorkspaceResolver::class)->availableForUser(
+                $user,
+                $gate,
+                $permissionMap,
+            );
+        }
+
+        return $payload;
     }
 
     /** @param  array<string, mixed>  $payload */
@@ -189,7 +209,11 @@ class ErpCapabilitiesController extends Controller
         }
 
         $loginChannel = $this->requestLoginChannel($request);
-        $isMobileChannel = in_array($loginChannel, ['mobile', 'manager'], true);
+        $isMobileChannel = in_array(
+            $loginChannel,
+            ['mobile', 'centrix_as_mobile', 'manager'],
+            true,
+        );
 
         $payload['platform_mpesa_stk_enabled'] = $gate->mpesaStkPlatformEnabled();
         $payload['platform_equity_bank_enabled'] = $gate->equityBankPlatformEnabled();
@@ -210,7 +234,7 @@ class ErpCapabilitiesController extends Controller
         // Workspaces are user + config + industry dependent — always recompute so
         // Hotel POS / Hotel Backoffice labels and industry filters are not stuck in cache.
         // Reuse the cached permission map when present (avoids a second full map build).
-        if (! $user->is_super_admin) {
+        if (! $user->is_super_admin && $loginChannel !== 'centrix_as_mobile') {
             $permissionMap = is_array($payload['permissions'] ?? null)
                 ? $payload['permissions']
                 : null;
@@ -257,6 +281,28 @@ class ErpCapabilitiesController extends Controller
     protected function slimCapabilitiesForChannel(Request $request, array $payload): array
     {
         $channel = $this->requestLoginChannel($request);
+        if ($channel === 'centrix_as_mobile') {
+            // Keep the full ERP feature and permission maps required by the mobile ERP
+            // UI, but omit navigation and companion-app data it never consumes.
+            unset(
+                $payload['workspaces'],
+                $payload['assigned_permissions'],
+                $payload['approval_permissions'],
+                $payload['manager_app'],
+                $payload['workflows'],
+                $payload['allow_org_provisioning'],
+                $payload['whatsapp_orders'],
+                $payload['channels'],
+                $payload['platform_whatsapp_enabled'],
+                $payload['platform_tab_workspace_enabled'],
+                $payload['platform_advanced_data_import_enabled'],
+                $payload['advanced_data_import_pages'],
+                $payload['ai_assistant'],
+            );
+
+            return $payload;
+        }
+
         if (! in_array($channel, ['mobile', 'manager'], true)) {
             return $payload;
         }

@@ -769,6 +769,55 @@ class UserLoginChannelTest extends TestCase
         $this->assertArrayHasKey('mobile_app', $loginCaps);
     }
 
+    public function test_centrix_as_mobile_capabilities_keep_erp_maps_without_backoffice_payload(): void
+    {
+        $user = $this->makeUser([
+            'login_channels' => ['centrix_as_mobile'],
+            'is_admin' => true,
+        ]);
+        $token = $user->createToken('AS_MOBILE_CAPABILITIES', ['*']);
+        $token->accessToken->forceFill([
+            'organization_id' => $user->organization_id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+
+        $capabilities = $this->withToken($token->plainTextToken)
+            ->getJson('/api/v1/erp/capabilities')
+            ->assertOk()
+            ->json();
+
+        foreach ([
+            'mobile_app',
+            'modules',
+            'module_settings',
+            'permissions',
+            'allowed_login_channels',
+        ] as $key) {
+            $this->assertArrayHasKey($key, $capabilities);
+        }
+        foreach ([
+            'workspaces',
+            'assigned_permissions',
+            'approval_permissions',
+            'manager_app',
+            'workflows',
+            'channels',
+            'ai_assistant',
+            'whatsapp_orders',
+        ] as $key) {
+            $this->assertArrayNotHasKey($key, $capabilities);
+        }
+
+        $controller = app(\App\Http\Controllers\Api\V1\ErpCapabilitiesController::class);
+        $loginCapabilities = $controller->resolveForUser($user, 'centrix_as_mobile');
+        $fullCapabilities = $controller->resolveForUser($user, 'backoffice');
+        $this->assertArrayNotHasKey('manager_app', $loginCapabilities);
+        $this->assertLessThan(
+            strlen(json_encode($fullCapabilities, JSON_THROW_ON_ERROR)),
+            strlen(json_encode($loginCapabilities, JSON_THROW_ON_ERROR)),
+        );
+    }
+
     protected function makeUser(array $overrides = []): User
     {
         $admin = User::where('username', 'admin')->firstOrFail();

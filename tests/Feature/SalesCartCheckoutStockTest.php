@@ -57,6 +57,72 @@ class SalesCartCheckoutStockTest extends TestCase
         $this->assertEquals($before - 5, $this->availableShop());
     }
 
+    public function test_create_cart_with_lines_reserves_stock_and_applies_discount(): void
+    {
+        $org = \App\Models\Organization::findOrFail($this->user->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['sales']['enable_order_discount'] = true;
+        $org->update(['module_settings' => $settings]);
+        $before = $this->availableShop();
+
+        $cart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'order_source' => 'pos',
+            'branch_id' => $this->user->branch_id,
+            'route_id' => null,
+            'lines' => [[
+                'product_code' => $this->productCode,
+                'quantity' => 2,
+            ]],
+            'order_discount' => 50,
+        ])
+            ->assertCreated()
+            ->assertJsonCount(1, 'lines')
+            ->assertJsonPath('order_discount', 50)
+            ->json();
+        $lineTotal = (float) ($cart['lines'][0]['amount'] ?? 0);
+
+        $this->assertDatabaseHas('stock_reservations', [
+            'cart_id' => $cart['id'],
+            'product_code' => $this->productCode,
+            'released_at' => null,
+        ]);
+        $this->assertEquals($before - 2, $this->availableShop());
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$cart['id']}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()->json();
+
+        $this->assertEquals(50.0, (float) ($sale['order_discount'] ?? 0));
+        $this->assertEqualsWithDelta(
+            $lineTotal - 50,
+            (float) ($sale['order_total'] ?? 0),
+            0.01,
+        );
+    }
+
+    public function test_create_cart_with_lines_cannot_bypass_disabled_order_discount(): void
+    {
+        $org = \App\Models\Organization::findOrFail($this->user->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['sales']['enable_order_discount'] = false;
+        $org->update(['module_settings' => $settings]);
+
+        $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'order_source' => 'pos',
+            'branch_id' => $this->user->branch_id,
+            'lines' => [[
+                'product_code' => $this->productCode,
+                'quantity' => 1,
+            ]],
+            'order_discount' => 50,
+        ])
+            ->assertCreated()
+            ->assertJsonPath('order_discount', 0);
+    }
+
     public function test_checkout_completes_sale_and_deducts_ledger(): void
     {
         $before = $this->onHandShop();

@@ -136,7 +136,13 @@ class CartOperationsController extends Controller
 
     public function store(StoreCartRequest $request)
     {
-        $cart = $this->getOrCreateCart($request->user(), $request->validated());
+        $data = $request->validated();
+        $cart = $this->getOrCreateCart($request->user(), $data);
+        if (array_key_exists('lines', $data)) {
+            $replacement = $this->replaceLines($request, (int) $cart->id);
+
+            return response()->json($replacement->getData(true), 201);
+        }
         $cart->load('lines');
 
         // Peek order numbers only for External POS open-cart (ticket caption).
@@ -403,6 +409,7 @@ class CartOperationsController extends Controller
         $user = $request->user();
         $cart = $this->findOwnedCart($cartId, $user);
         $gate = $this->erp->gateForUser($user);
+        $salesSettings = $gate->moduleSettings('sales');
 
         // Previous-order edits may clear every line (empty revision → cancel + return on checkout).
         // Use present|array (not required) so lines:[] is accepted — Laravel treats [] as empty.
@@ -421,6 +428,24 @@ class CartOperationsController extends Controller
             'order_discount' => 'nullable|numeric|min:0',
             'update_no' => 'nullable|integer|min:0',
         ]);
+
+        if (array_key_exists('order_discount', $data)) {
+            $orderDiscount = max(0, (float) $data['order_discount']);
+            $discountService = app(\App\Services\Sales\DiscountApprovalService::class);
+            $discountChannel = $this->discountChannelForCart($cart);
+            if ($discountService->allowsOrderDiscount($salesSettings, $user, $discountChannel)) {
+                $discountService->assertDirectManualDiscountAllowed(
+                    $user,
+                    $salesSettings,
+                    $orderDiscount,
+                    'order_discount',
+                    $cart,
+                );
+                $data['order_discount'] = $orderDiscount;
+            } else {
+                $data['order_discount'] = 0;
+            }
+        }
 
         if (
             array_key_exists('update_no', $data)
@@ -1457,9 +1482,21 @@ class CartOperationsController extends Controller
             }
         }
 
-        // Never wipe an existing cart route with null (multi-route bootstrap / reuse).
+        // Never wipe an existing mobile cart route with null (multi-route bootstrap / reuse).
         if ($channel === 'mobile' && $routeId !== null && (int) $cart->route_id !== (int) $routeId) {
             $cart->update(['route_id' => $routeId]);
+        }
+        if ($channel === 'pos' && array_key_exists('route_id', $input)) {
+            if (
+                $routeId !== null
+                || ($assignedRouteIds === [] && ! $mobileScope->hasMobileChannel($user))
+            ) {
+                $mobileScope->assertCartRouteId($user, $routeId);
+                $currentRouteId = $cart->route_id !== null ? (int) $cart->route_id : null;
+                if ($currentRouteId !== $routeId) {
+                    $cart->update(['route_id' => $routeId]);
+                }
+            }
         }
 
         return $cart;
