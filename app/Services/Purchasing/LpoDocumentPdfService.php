@@ -2,9 +2,11 @@
 
 namespace App\Services\Purchasing;
 
+use App\Models\Branch;
 use App\Models\Organization;
 use App\Models\Supplier;
 use App\Services\Background\ReportBrandingService;
+use App\Services\Erp\GeneralSettingsResolver;
 use App\Services\LpoModuleService;
 use App\Services\Print\OrgDocumentThemeService;
 use Dompdf\Dompdf;
@@ -32,12 +34,35 @@ class LpoDocumentPdfService
         $lines = is_array($summary['lines'] ?? null) ? $summary['lines'] : [];
 
         $organization = Organization::query()->find($organizationId);
+        $branchId = (int) ($viewer?->branch_id ?? 0);
+        $branch = $branchId > 0
+            ? Branch::query()
+                ->where('organization_id', $organizationId)
+                ->find($branchId)
+            : null;
         $procurement = $organization
             ? ProcurementSettingsResolver::forOrganization($organization)
             : ProcurementSettingsResolver::forOrganizationId($organizationId);
+        $generalSettings = $organization
+            ? GeneralSettingsResolver::forOrganization($organization)
+            : GeneralSettingsResolver::forOrganizationId($organizationId);
         $branding = $organization
             ? $this->branding->forOrganization($organization)
             : $this->branding->forOrganizationId($organizationId);
+        $logoLayout = [
+            'show' => (bool) ($generalSettings['print_logo_lpo_show'] ?? true),
+            'position' => (string) ($generalSettings['print_logo_lpo_position'] ?? 'right'),
+            'size' => (string) ($generalSettings['print_logo_lpo_size'] ?? 'medium'),
+        ];
+        if (! $logoLayout['show'] && in_array($branding['display'] ?? '', ['logo', 'logo_and_name'], true)) {
+            $branding['display'] = 'name';
+        } elseif (
+            $logoLayout['show']
+            && ! empty($branding['logo_data_uri'])
+            && ($branding['display'] ?? '') === 'name'
+        ) {
+            $branding['display'] = 'logo_and_name';
+        }
 
         $supplier = null;
         $supplierId = (int) ($lpo['supplier_id'] ?? 0);
@@ -45,7 +70,22 @@ class LpoDocumentPdfService
             $supplier = Supplier::query()->find($supplierId);
         }
 
-        $html = $this->buildHtml($lpo, $lines, $branding, $procurement, $supplier, $organization);
+        $printedBy = trim((string) ($viewer?->full_name ?? ''));
+        if ($printedBy === '') {
+            $printedBy = trim((string) ($viewer?->username ?? ''));
+        }
+
+        $html = $this->buildHtml(
+            $lpo,
+            $lines,
+            $branding,
+            $procurement,
+            $supplier,
+            $organization,
+            $branch,
+            $printedBy,
+            $logoLayout,
+        );
         $options = new Options;
         $options->set('isRemoteEnabled', false);
         $options->set('isHtml5ParserEnabled', true);
@@ -78,6 +118,9 @@ class LpoDocumentPdfService
         array $procurement,
         ?Supplier $supplier,
         ?Organization $organization,
+        ?Branch $branch,
+        string $printedBy,
+        array $logoLayout,
     ): string {
         $e = static fn ($value) => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $money = static fn ($value) => number_format((float) $value, 2);
@@ -96,26 +139,55 @@ class LpoDocumentPdfService
 
         $orderDate = $this->formatDate($lpo['order_date'] ?? $lpo['created_at'] ?? null);
         $dueDate = $this->formatDate($lpo['due_date'] ?? null);
-        $delivery = trim((string) ($lpo['delivery_address'] ?? '')) ?: '—';
+        $buyerAddress = trim((string) ($branch?->branch_address ?? ''))
+            ?: trim((string) ($organization?->org_address ?? ''));
+        $delivery = trim((string) ($lpo['delivery_address'] ?? '')) ?: ($buyerAddress !== '' ? $buyerAddress : '—');
         $paymentTerms = trim((string) ($lpo['terms'] ?? '')) ?: '—';
-        $ref = trim((string) ($lpo['reference_number'] ?? '')) ?: '—';
+        $ref = trim((string) ($lpo['reference_number'] ?? ''));
 
         $subtotal = (float) ($lpo['subtotal'] ?? max(0, (float) ($lpo['net_amount'] ?? 0) - (float) ($lpo['vat_amount'] ?? 0)));
         $vat = (float) ($lpo['vat_amount'] ?? 0);
         $total = (float) ($lpo['net_amount'] ?? $lpo['total_amount'] ?? ($subtotal + $vat));
 
-        $validityDays = max(1, (int) ($procurement['lpo_print_validity_days'] ?? 7));
-        $deliveryNotes = $this->multilineLines((string) ($procurement['lpo_print_delivery_notes'] ?? ''));
-        $kebsWarning = trim((string) ($procurement['lpo_print_kebs_warning'] ?? ''));
-        $vatNote = trim((string) ($procurement['lpo_print_vat_note'] ?? ''));
+        $validityDays = $this->validityDays($lpo, $procurement);
+        $deliveryNotes = $this->multilineLines((string) ($lpo['instructions'] ?? ''));
+        if ($deliveryNotes === []) {
+            $deliveryNotes = $this->multilineLines((string) ($procurement['lpo_print_delivery_notes'] ?? ''));
+        }
+        if ($deliveryNotes === []) {
+            $deliveryNotes = [
+                'Order valid for 7 days from the date of this LPO.',
+                'No goods shall be received without an Invoice or Delivery note.',
+                'Please quote LPO number in all delivery notes and invoices.',
+                'Kindly attach a copy of LPO to the invoices / Delivery notes.',
+                'Partial delivery shall be treated as full delivery and should be accompanied by an invoice.',
+                'Any pending LPO balance shall warrant a new LPO to be raised.',
+                'No over supply will be accepted.',
+                'Ensure our KRA PIN is captured in all invoices.',
+                'No short expiries shall be accepted.',
+            ];
+        }
+        $kebsWarning = trim((string) ($procurement['lpo_print_kebs_warning'] ?? ''))
+            ?: 'WE WILL ONLY RECEIVE PRODUCTS WITH K.E.B.S MARK / CERTIFICATE';
+        $vatNote = trim((string) ($procurement['lpo_print_vat_note'] ?? ''))
+            ?: 'VAT amount will not be paid on invoices without ETR receipt';
         $footerLines = $this->multilineLines((string) ($procurement['lpo_print_footer_lines'] ?? ''));
         if ($footerLines === []) {
-            $orgName = trim((string) ($branding['organization_name'] ?? $organization?->org_name ?? ''));
-            if ($orgName !== '') {
-                $footerLines[] = $orgName;
-            }
-            $footerLines[] = 'This LPO is valid for '.$validityDays.' day'.($validityDays === 1 ? '' : 's').'.';
+            $footerLines = [
+                'No Oversupply will be accepted.',
+                'This order is not valid unless sent directly OR Signed by an authorised Signatory of {organization}.',
+                'ORDER ONLY VALID FOR {days} DAYS FROM ABOVE DATE.',
+            ];
         }
+        $organizationName = trim((string) ($branding['organization_name'] ?? $organization?->org_name ?? ''));
+        $footerLines = array_map(
+            fn ($line) => str_replace(
+                ['{organization}', '{days}'],
+                [$organizationName !== '' ? $organizationName : 'the company', (string) $validityDays],
+                $line,
+            ),
+            $footerLines,
+        );
 
         $checkedBy = trim((string) ($lpo['checked_by_name'] ?? $procurement['lpo_print_checked_by'] ?? ''));
         $authorisedBy = trim((string) (
@@ -124,9 +196,12 @@ class LpoDocumentPdfService
             ?? $procurement['lpo_print_authorised_by']
             ?? ''
         ));
-        $preparedBy = trim((string) ($lpo['created_by_name'] ?? ''));
+        $preparedBy = trim((string) ($lpo['created_by_name'] ?? $lpo['prepared_by_name'] ?? ''));
+        if ($preparedBy === '') {
+            $preparedBy = $printedBy;
+        }
 
-        $orgPhones = $this->orgPhonesLine($organization, $procurement);
+        $orgPhones = $this->orgPhonesLine($organization, $branch, $procurement);
 
         $rows = '';
         foreach ($lines as $i => $line) {
@@ -156,8 +231,21 @@ class LpoDocumentPdfService
         $wmStyles = $this->branding->documentStyles()['watermark'] ?? '';
 
         $titleBand = $this->themes->titleBandHtml($theme, 'LOCAL PURCHASE ORDER', $po);
-        $proHeader = $this->buildProfessionalHeaderHtml($branding, $organization, $orgPhones, $e);
+        $proHeader = $this->buildProfessionalHeaderHtml(
+            $branding,
+            $organization,
+            $branch,
+            $orgPhones,
+            $logoLayout,
+            $e,
+        );
         $themeCss = $this->themes->themeCss($theme);
+        $logoCss = '
+            .org-logo-left{text-align:left;}
+            .org-header-centered{text-align:center;}
+            .org-header-centered img{display:block;margin:0 auto 6px;}
+            .org-header-centered .org-block{text-align:center;}
+        ';
 
         $notesHtml = '';
         if ($deliveryNotes !== []) {
@@ -191,24 +279,25 @@ class LpoDocumentPdfService
         };
 
         $metaHtml = '<ul class="meta-list">'
-            .'<li><span class="k">Supplier</span> <strong>'.$e($supplierName).'</strong></li>'
-            .'<li><span class="k">Address</span> '.($supplierAddress !== '' ? $e($supplierAddress) : '—').'</li>'
+            .'<li><span class="k">Date</span> '.$e($orderDate).'</li>'
+            .'<li><span class="k">Supplier Name</span> <strong>'.$e($supplierName).'</strong></li>'
+            .'<li><span class="k">Supplier Address</span> '.($supplierAddress !== '' ? $e($supplierAddress) : '—').'</li>'
+            .'<li><span class="k">LPO Number</span> <strong>'.$e($po).'</strong></li>'
+            .'<li><span class="k">Supplier PIN</span> '.($supplierPin !== '' ? $e($supplierPin) : '—').'</li>'
             .'<li><span class="k">Email</span> '.$e($supplierEmail).'</li>'
             .'<li><span class="k">Phone</span> '.$e($supplierPhone).'</li>'
-            .($supplierPin !== '' ? '<li><span class="k">PIN</span> '.$e($supplierPin).'</li>' : '')
-            .($supplierTown !== '' ? '<li><span class="k">Town</span> '.$e($supplierTown).'</li>' : '')
-            .'<li><span class="k">Order date</span> '.$e($orderDate).'</li>'
-            .'<li><span class="k">Due date</span> '.$e($dueDate).'</li>'
-            .'<li><span class="k">Reference</span> '.$e($ref).'</li>'
-            .'<li><span class="k">Payment terms</span> '.$e($paymentTerms).'</li>'
-            .'<li><span class="k">Deliver to</span> '.$e($delivery).'</li>'
-            .'<li><span class="k">Valid for</span> '.$e((string) $validityDays).' day'.($validityDays === 1 ? '' : 's').'</li>'
+            .'<li><span class="k">Town</span> '.($supplierTown !== '' ? $e($supplierTown) : '—').'</li>'
+            .'<li><span class="k">Terms of Payment</span> '.$e($paymentTerms).'</li>'
+            .'<li><span class="k">Valid Until</span> '.$e($dueDate).'</li>'
+            .'<li><span class="k">Deliver At</span> '.$e($delivery).'</li>'
+            .($ref !== '' ? '<li><span class="k">Your Ref</span> '.$e($ref).'</li>' : '')
             .'</ul>';
 
         return '<!DOCTYPE html><html><head><meta charset="utf-8"><style>
             body{color:#0f172a;font-size:10.5px;}
             '.$themeCss.'
             '.$wmStyles.'
+            '.$logoCss.'
             h1.doc-title{font-size:15px;margin:4px 0 2px;letter-spacing:0.04em;}
             .po-no{font-size:12px;font-weight:700;margin:0 0 8px;}
             table.items{width:100%;border-collapse:collapse;margin-top:6px;}
@@ -272,7 +361,9 @@ class LpoDocumentPdfService
     protected function buildProfessionalHeaderHtml(
         array $branding,
         ?Organization $organization,
+        ?Branch $branch,
         string $orgPhones,
+        array $logoLayout,
         callable $e,
     ): string {
         if (! ($branding['show_header'] ?? false)) {
@@ -282,9 +373,18 @@ class LpoDocumentPdfService
         $display = (string) ($branding['display'] ?? 'name');
         $name = trim((string) ($branding['organization_name'] ?? $organization?->org_name ?? ''));
         $logo = is_string($branding['logo_data_uri'] ?? null) ? $branding['logo_data_uri'] : null;
-        $address = trim((string) ($organization?->org_address ?? ''));
-        $email = trim((string) ($organization?->org_email ?? ''));
-        $pin = trim((string) ($organization?->org_pin ?? ''));
+        $logoSize = match ($logoLayout['size'] ?? 'medium') {
+            'small' => ['height' => 72, 'width' => 180],
+            'large' => ['height' => 128, 'width' => 280],
+            'extra_large' => ['height' => 160, 'width' => 340],
+            default => ['height' => 96, 'width' => 220],
+        };
+        $address = trim((string) ($branch?->branch_address ?? ''))
+            ?: trim((string) ($organization?->org_address ?? ''));
+        $email = trim((string) ($branch?->branch_email ?? $branch?->email ?? ''))
+            ?: trim((string) ($organization?->org_email ?? ''));
+        $pin = trim((string) ($branch?->tax_pin ?? $branch?->kra_pin ?? ''))
+            ?: trim((string) ($organization?->org_pin ?? ''));
 
         $showLogo = ($display === 'logo' || $display === 'logo_and_name') && $logo !== null;
         $showName = ($display === 'name' || $display === 'logo_and_name') && $name !== '';
@@ -307,15 +407,27 @@ class LpoDocumentPdfService
         }
         $left .= '</div>';
 
-        $right = $showLogo
-            ? '<td class="org-logo-cell"><img src="'.$e($logo).'" alt="'.$e($name).'"></td>'
-            : '<td></td>';
+        $logoHtml = $showLogo
+            ? '<img style="max-height:'.$logoSize['height'].'px;max-width:'.$logoSize['width'].'px;" src="'
+                .$e($logo).'" alt="'.$e($name).'">'
+            : '';
 
         if (! $showName && ! $showLogo && trim(strip_tags($left)) === '') {
             return '';
         }
 
-        return '<table class="pro-header"><tr><td>'.$left.'</td>'.$right.'</tr></table>';
+        if (! $showLogo) {
+            return '<div class="pro-header">'.$left.'</div>';
+        }
+
+        return match ($logoLayout['position'] ?? 'right') {
+            'left' => '<table class="pro-header"><tr><td class="org-logo-cell org-logo-left">'
+                .$logoHtml.'</td><td>'.$left.'</td></tr></table>',
+            'center' => '<div class="pro-header org-header-centered">'
+                .$logoHtml.$left.'</div>',
+            default => '<table class="pro-header"><tr><td>'.$left.'</td>'
+                .'<td class="org-logo-cell">'.$logoHtml.'</td></tr></table>',
+        };
     }
 
     protected function formatDate(mixed $value): string
@@ -346,20 +458,59 @@ class LpoDocumentPdfService
     /**
      * @param  array<string, mixed>  $procurement
      */
-    protected function orgPhonesLine(?Organization $organization, array $procurement): string
+    protected function orgPhonesLine(
+        ?Organization $organization,
+        ?Branch $branch,
+        array $procurement,
+    ): string
     {
-        $phones = is_array($procurement['lpo_print_phones'] ?? null)
+        $useOrganizationPhones = filter_var(
+            $procurement['use_same_print_phones_for_lpo'] ?? true,
+            FILTER_VALIDATE_BOOLEAN,
+        );
+        $phones = ! $useOrganizationPhones && is_array($procurement['lpo_print_phones'] ?? null)
             ? $procurement['lpo_print_phones']
             : [];
-        $parts = array_values(array_filter([
-            trim((string) ($phones['tel1'] ?? '')),
-            trim((string) ($phones['tel2'] ?? '')),
+        $organizationPhones = [
             trim((string) ($organization?->primary_tel ?? '')),
             trim((string) ($organization?->secondary_tel ?? '')),
-            trim((string) ($organization?->addn_tel1 ?? '')),
-            trim((string) ($organization?->addn_tel2 ?? '')),
-        ]));
+        ];
+        $parts = $useOrganizationPhones
+            ? $organizationPhones
+            : [
+                trim((string) ($phones['tel1'] ?? '')),
+                trim((string) ($phones['tel2'] ?? '')),
+            ];
+        if (count(array_filter($parts)) === 0) {
+            $parts = $organizationPhones;
+        }
+        if (count(array_filter($parts)) === 0) {
+            $parts[] = trim((string) ($branch?->branch_phone ?? $branch?->phone ?? ''));
+        }
+        $parts = array_values(array_filter($parts));
 
         return implode(' · ', array_unique($parts));
+    }
+
+    /**
+     * @param  array<string, mixed>  $lpo
+     * @param  array<string, mixed>  $procurement
+     */
+    protected function validityDays(array $lpo, array $procurement): int
+    {
+        if (! empty($lpo['order_date']) && ! empty($lpo['due_date'])) {
+            try {
+                $start = \Illuminate\Support\Carbon::parse($lpo['order_date'])->startOfDay();
+                $end = \Illuminate\Support\Carbon::parse($lpo['due_date'])->startOfDay();
+                $days = $start->diffInDays($end, false);
+                if ($days > 0) {
+                    return $days;
+                }
+            } catch (\InvalidArgumentException) {
+                // Fall back to the configured document validity.
+            }
+        }
+
+        return max(1, (int) ($procurement['lpo_print_validity_days'] ?? 7));
     }
 }

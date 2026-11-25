@@ -83,6 +83,8 @@ class StockAdjustmentApprovalService
                 'stock_location' => (string) $data['stock_location'],
                 'quantity_change' => $qty,
                 'notes' => $data['notes'] ?? null,
+                'batch_no' => $data['batch_no'] ?? null,
+                'expiry_date' => $data['expiry_date'] ?? null,
                 'action_url' => '/inventory/adjustments',
             ],
         ]);
@@ -101,6 +103,8 @@ class StockAdjustmentApprovalService
             'stock_location' => (string) $payload['stock_location'],
             'quantity_change' => (float) $payload['quantity_change'],
             'notes' => $payload['notes'] ?? $request->reason,
+            'batch_no' => $payload['batch_no'] ?? null,
+            'expiry_date' => $payload['expiry_date'] ?? null,
             'transaction_type' => 'ADJUSTMENT',
             'reference_type' => 'adjustment',
             'created_by' => (int) $request->requested_by,

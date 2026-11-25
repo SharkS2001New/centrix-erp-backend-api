@@ -2,7 +2,9 @@
 
 namespace App\Http\Requests\Inventory;
 
+use App\Services\Erp\ErpContext;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Support\Facades\Schema;
 
 class StockAdjustRequest extends FormRequest
 {
@@ -11,14 +13,56 @@ class StockAdjustRequest extends FormRequest
         return true;
     }
 
+    protected function prepareForValidation(): void
+    {
+        $batchNo = trim((string) $this->input('batch_no', ''));
+        $expiryDate = $this->input('expiry_date');
+        $this->merge([
+            'batch_no' => $batchNo !== '' ? $batchNo : null,
+            'expiry_date' => $expiryDate !== '' ? $expiryDate : null,
+        ]);
+    }
+
     public function rules(): array
     {
-        return [
+        $rules = [
             'branch_id' => 'required|integer|exists:branches,id',
             'product_code' => 'required|string|exists:products,product_code',
             'stock_location' => 'required|in:shop,store',
             'quantity_change' => 'required|numeric|not_in:0',
             'notes' => 'nullable|string|max:500',
+            'batch_no' => 'prohibited',
+            'expiry_date' => 'prohibited',
         ];
+
+        if ($this->batchTrackingEnabled()) {
+            $rules['batch_no'] = 'required|string|max:100';
+            $rules['expiry_date'] = 'required|date_format:Y-m-d';
+        }
+
+        return $rules;
+    }
+
+    protected function batchTrackingEnabled(): bool
+    {
+        if (
+            ! Schema::hasColumn('stock_receipts', 'batch_no')
+            || ! Schema::hasColumn('stock_receipts', 'expiry_date')
+        ) {
+            return false;
+        }
+
+        $user = $this->user();
+        if (! $user) {
+            return false;
+        }
+
+        $gate = app(ErpContext::class)->gateForUser($user);
+        $inventory = $gate->moduleSettings('inventory');
+
+        return filter_var(
+            $inventory['enable_receive_batch_tracking'] ?? false,
+            FILTER_VALIDATE_BOOLEAN,
+        );
     }
 }

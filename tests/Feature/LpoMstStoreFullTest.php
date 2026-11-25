@@ -157,6 +157,33 @@ class LpoMstStoreFullTest extends TestCase
         $this->assertNotEmpty($summary['branch_name']);
     }
 
+    public function test_lpo_pdf_endpoint_returns_a_pdf_document(): void
+    {
+        $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
+        $this->seedLpoStatuses();
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+        $supplier = Supplier::where('supplier_code', 'SUP-001')->firstOrFail();
+        $product = Product::firstOrFail();
+
+        $created = $this->postJson('/api/v1/lpo-mst/full', [
+            'supplier_id' => $supplier->id,
+            'branch_id' => $admin->branch_id,
+            'lines' => [
+                [
+                    'product_code' => $product->product_code,
+                    'ordered_qty' => 1,
+                    'cost_price' => 100,
+                ],
+            ],
+        ])->assertCreated()->json();
+
+        $response = $this->get('/api/v1/lpo-mst/'.$created['lpo_no'].'/pdf');
+        $response->assertOk()->assertHeader('content-type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-', $response->getContent());
+    }
+
     public function test_admin_can_delete_sent_or_received_lpo_status(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();

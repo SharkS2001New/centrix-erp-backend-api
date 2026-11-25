@@ -193,6 +193,76 @@ class ExpiringBatchTest extends TestCase
         $this->assertEqualsCanonicalizing([3.0, 6.0], $lotRows->pluck('on_hand')->map(fn ($qty) => (float) $qty)->all());
     }
 
+    public function test_stock_adjustment_tracks_and_reduces_the_selected_batch(): void
+    {
+        $this->setBatchTracking(true);
+        $product = Product::query()->whereNull('deleted_at')->firstOrFail();
+        $branchId = (int) $this->user->branch_id;
+        CurrentStock::query()->updateOrCreate(
+            ['product_code' => $product->product_code, 'branch_id' => $branchId],
+            ['shop_quantity' => 5, 'store_quantity' => 0],
+        );
+
+        $adjustment = [
+            'branch_id' => $branchId,
+            'product_code' => $product->product_code,
+            'stock_location' => 'shop',
+            'batch_no' => 'COUNT-LOT-1',
+            'expiry_date' => Carbon::today()->addMonths(3)->toDateString(),
+        ];
+
+        $this->postJson('/api/v1/inventory/adjust', [
+            ...$adjustment,
+            'quantity_change' => 5,
+        ])->assertCreated();
+
+        $receipt = StockReceipt::query()
+            ->where('product_code', $product->product_code)
+            ->where('batch_no', 'COUNT-LOT-1')
+            ->firstOrFail();
+        $balance = StockReceiptLotBalance::query()
+            ->where('stock_receipt_id', $receipt->id)
+            ->firstOrFail();
+        $this->assertEqualsWithDelta(5, (float) $balance->quantity_on_hand, 0.001);
+        $this->assertEqualsWithDelta(10, (float) CurrentStock::query()
+            ->where('product_code', $product->product_code)
+            ->where('branch_id', $branchId)
+            ->value('shop_quantity'), 0.001);
+
+        $this->postJson('/api/v1/inventory/adjust', [
+            ...$adjustment,
+            'quantity_change' => -2,
+        ])->assertCreated();
+
+        $this->assertEqualsWithDelta(3, (float) $balance->fresh()->quantity_on_hand, 0.001);
+        $this->assertEqualsWithDelta(8, (float) CurrentStock::query()
+            ->where('product_code', $product->product_code)
+            ->where('branch_id', $branchId)
+            ->value('shop_quantity'), 0.001);
+
+        $this->postJson('/api/v1/inventory/adjust', [
+            ...array_diff_key($adjustment, [
+                'batch_no' => true,
+                'expiry_date' => true,
+            ]),
+            'quantity_change' => 1,
+        ])->assertUnprocessable()->assertJsonValidationErrors([
+            'batch_no',
+            'expiry_date',
+        ]);
+
+        $this->postJson('/api/v1/inventory/adjust', [
+            ...$adjustment,
+            'quantity_change' => -4,
+        ])->assertUnprocessable()->assertJsonValidationErrors(['batch_no']);
+
+        $this->assertEqualsWithDelta(3, (float) $balance->fresh()->quantity_on_hand, 0.001);
+        $this->assertEqualsWithDelta(8, (float) CurrentStock::query()
+            ->where('product_code', $product->product_code)
+            ->where('branch_id', $branchId)
+            ->value('shop_quantity'), 0.001);
+    }
+
     public function test_daily_expiry_alerts_are_sent_once_only_for_batches_with_stock(): void
     {
         $this->setBatchTracking(true);

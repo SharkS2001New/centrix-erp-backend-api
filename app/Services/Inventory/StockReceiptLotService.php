@@ -7,6 +7,7 @@ use App\Models\InventoryTransactionLotAllocation;
 use App\Models\StockReceipt;
 use App\Models\StockReceiptLotBalance;
 use Illuminate\Support\Collection;
+use Illuminate\Validation\ValidationException;
 
 class StockReceiptLotService
 {
@@ -18,6 +19,24 @@ class StockReceiptLotService
         if ($change > 0) {
             if (! empty($source['stock_receipt_id'])) {
                 $this->receiveLot($transaction, (int) $source['stock_receipt_id'], $change);
+
+                return;
+            }
+
+            if ($this->hasBatchMetadata($source)) {
+                $receipt = StockReceipt::query()->create([
+                    'product_code' => (string) $transaction->product_code,
+                    'branch_id' => (int) $transaction->branch_id,
+                    'organization_id' => (int) $transaction->organization_id,
+                    'units_received' => $change,
+                    'stock_location' => (string) $transaction->stock_location,
+                    'invoice_number' => 'Stock adjustment #'.$transaction->id,
+                    'batch_no' => trim((string) $source['batch_no']),
+                    'expiry_date' => $source['expiry_date'],
+                    'cost_price' => $transaction->unit_cost,
+                    'received_by' => (int) $transaction->created_by,
+                ]);
+                $this->receiveLot($transaction, (int) $receipt->id, $change);
 
                 return;
             }
@@ -50,6 +69,17 @@ class StockReceiptLotService
             return;
         }
 
+        if ($this->hasBatchMetadata($source)) {
+            $this->deductByBatch(
+                $transaction,
+                trim((string) $source['batch_no']),
+                (string) $source['expiry_date'],
+                abs($change),
+            );
+
+            return;
+        }
+
         if (
             ! empty($source['lot_source_transaction_id'])
             && $transaction->reference_type === 'customer_return_reversal'
@@ -60,6 +90,13 @@ class StockReceiptLotService
         }
 
         $this->deductFefo($transaction, abs($change));
+    }
+
+    /** @param  array<string, mixed>  $source */
+    protected function hasBatchMetadata(array $source): bool
+    {
+        return trim((string) ($source['batch_no'] ?? '')) !== ''
+            && trim((string) ($source['expiry_date'] ?? '')) !== '';
     }
 
     protected function receiveLot(InventoryTransaction $transaction, int $receiptId, float $quantity): void
@@ -298,6 +335,46 @@ class StockReceiptLotService
         $balance->quantity_on_hand = max(0, $available - $quantity);
         $balance->save();
         $this->recordAllocation($transaction, $balance, -$quantity);
+    }
+
+    protected function deductByBatch(
+        InventoryTransaction $transaction,
+        string $batchNo,
+        string $expiryDate,
+        float $quantity,
+    ): void {
+        $balances = StockReceiptLotBalance::query()
+            ->where('organization_id', (int) $transaction->organization_id)
+            ->where('product_code', (string) $transaction->product_code)
+            ->where('branch_id', (int) $transaction->branch_id)
+            ->where('stock_location', (string) $transaction->stock_location)
+            ->where('quantity_on_hand', '>', 0)
+            ->whereHas('receipt', fn ($query) => $query
+                ->where('batch_no', $batchNo)
+                ->whereDate('expiry_date', $expiryDate))
+            ->orderBy('stock_receipt_id')
+            ->lockForUpdate()
+            ->get();
+
+        $remaining = $quantity;
+        foreach ($balances as $balance) {
+            $deductQty = min($remaining, max(0, (float) $balance->quantity_on_hand));
+            if ($deductQty <= 0.0001) {
+                continue;
+            }
+
+            $balance->quantity_on_hand = (float) $balance->quantity_on_hand - $deductQty;
+            $balance->save();
+            $this->recordAllocation($transaction, $balance, -$deductQty);
+            $remaining -= $deductQty;
+            if ($remaining <= 0.0001) {
+                return;
+            }
+        }
+
+        throw ValidationException::withMessages([
+            'batch_no' => "Batch {$batchNo} has insufficient stock for this reduction.",
+        ]);
     }
 
     protected function deductFefo(InventoryTransaction $transaction, float $quantity): void
