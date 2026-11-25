@@ -185,6 +185,28 @@ class EodMultiSessionFilterTest extends TestCase
         $this->assertSame(['session-two-expense'], array_values($filteredDescriptions));
         $this->assertEqualsWithDelta(50, (float) ($filtered['total_expenses'] ?? 0), 0.01);
         $this->assertEqualsWithDelta(50, (float) ($filtered['summary']['session_expenses'] ?? 0), 0.01);
+
+        $branchWide = $this->getJson(
+            '/api/v1/reports/eod-report?sale_date='.$date,
+        )->assertOk()->json();
+        $branchWideDescriptions = collect($branchWide['expenses'] ?? [])
+            ->pluck('description')
+            ->filter()
+            ->all();
+        $this->assertContains('branch-only-expense', $branchWideDescriptions);
+        $this->assertEqualsWithDelta(10149, (float) ($branchWide['total_expenses'] ?? 0), 0.01);
+        $this->assertEqualsWithDelta(150, (float) ($branchWide['summary']['session_expenses'] ?? 0), 0.01);
+        $summary = $branchWide['summary'];
+        $this->assertEqualsWithDelta(
+            (float) $summary['net_sales']
+                + (float) $summary['paid_debtors']
+                + (float) $summary['opening_float']
+                - (float) $branchWide['total_expenses']
+                - (float) $summary['cash_movements_out']
+                + (float) $summary['cash_movements_in'],
+            (float) $summary['expected_net_sales'],
+            0.01,
+        );
     }
 
     protected function openSession(float $float): TillFloatSession

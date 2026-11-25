@@ -731,7 +731,11 @@ class HospitalityReportService
         $rows = DB::table('hospitality_check_lines as l')
             ->join('hospitality_checks as c', 'c.id', '=', 'l.check_id')
             ->leftJoin('products as p', function ($join) {
-                $join->on('p.product_code', '=', 'l.product_code')
+                $join->on(
+                    DB::raw('l.product_code COLLATE utf8mb4_unicode_ci'),
+                    '=',
+                    'p.product_code',
+                )
                     ->on('p.organization_id', '=', 'c.organization_id');
             })
             ->leftJoin('sub_categories as sc', 'sc.id', '=', 'p.subcategory_id')

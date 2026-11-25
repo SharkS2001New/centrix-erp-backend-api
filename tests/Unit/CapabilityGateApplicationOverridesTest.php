@@ -162,6 +162,41 @@ class CapabilityGateApplicationOverridesTest extends TestCase
         $this->assertFalse($gate->enabled('sales.pos'));
     }
 
+    public function test_explicitly_disabled_backoffice_section_overrides_package_inclusion(): void
+    {
+        $this->mock(OrganizationLicenseService::class, function ($mock): void {
+            $mock->shouldReceive('resolveForOrganization')->andReturn(['status' => 'active']);
+            $mock->shouldReceive('accessMode')->andReturn('full');
+            $mock->shouldReceive('usesPackageOne')->andReturn(false);
+        });
+        $this->mock(PackageFeatureCatalog::class, function ($mock): void {
+            $mock->shouldReceive('packageFor')->andReturn([
+                'modules' => ['backoffice'],
+                'features' => ['backoffice' => ['investors']],
+            ]);
+            $mock->shouldReceive('backofficeSections')
+                ->andReturn(['investors']);
+        });
+
+        $org = $this->organization([
+            'id' => 987656,
+            'company_code' => 'TENANT_BACKOFFICE',
+            'deployment_profile' => 'wholesale_retail',
+            'enabled_modules' => ['sales' => true, 'sales.backend' => true],
+            'module_settings' => [
+                'sales' => [
+                    'backoffice_sections' => ['investors' => false],
+                ],
+            ],
+        ]);
+
+        $sections = app(CapabilityGate::class)
+            ->forOrganization($org)
+            ->moduleSettings('sales')['backoffice_sections'];
+
+        $this->assertFalse($sections['investors']);
+    }
+
     public function test_package_inclusion_enables_application_when_org_has_no_explicit_map(): void
     {
         $this->mockPackageIncludingPos();

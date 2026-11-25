@@ -2153,8 +2153,8 @@ class ReportController extends Controller
         }
         $cashierRows = $cashierById->sortBy('cashier', SORT_NATURAL | SORT_FLAG_CASE)->values();
 
-        // Expense summary / expected closing use till-session expenses only (same as X/Z):
-        // attributed to the session cashier via float_session_id — not all branch expenses by date.
+        // Session closing uses expenses attributed by float_session_id. Branch-wide
+        // summaries also include date-only expenses when no cashier/session filter is set.
         $sessionExpenseQ = DB::table('expenses as e')
             ->join('till_float_sessions as tfs', 'e.float_session_id', '=', 'tfs.id')
             ->whereNotNull('e.float_session_id')
@@ -2168,7 +2168,46 @@ class ReportController extends Controller
             $sessionExpenseQ->whereDate('tfs.session_date', $date);
         }
         $sessionExpenses = (float) (clone $sessionExpenseQ)->sum('e.expense_amount');
-        $totalExpenses = $sessionExpenses;
+        $branchOnlyExpenses = 0.0;
+        $branchOnlyExpenseRows = collect();
+        if (! $cashierId && ! $floatSessionId) {
+            $branchOnlyExpenseQ = DB::table('expenses as e')
+                ->leftJoin('expense_groups as eg', 'eg.id', '=', 'e.expense_group_id')
+                ->whereNull('e.float_session_id')
+                ->whereNull('e.deleted_at');
+            if ($orgId && SchemaProbe::hasColumn('expenses', 'organization_id')) {
+                $branchOnlyExpenseQ->where('e.organization_id', $orgId);
+            }
+            $this->applyBranchTenantScope(
+                $branchOnlyExpenseQ,
+                $orgId,
+                $branchId,
+                'e.branch_id',
+            );
+            if ($isMonthly) {
+                $branchOnlyExpenseQ->whereBetween('e.expense_date', [
+                    $periodStartDate,
+                    $periodEndDate,
+                ]);
+            } else {
+                $branchOnlyExpenseQ->whereDate('e.expense_date', $date);
+            }
+            $branchOnlyExpenses = (float) (clone $branchOnlyExpenseQ)
+                ->sum('e.expense_amount');
+            $branchOnlyExpenseRows = (clone $branchOnlyExpenseQ)
+                ->select([
+                    'e.id',
+                    'e.description',
+                    'eg.group_name',
+                    'e.expense_amount',
+                    DB::raw('NULL as float_session_id'),
+                    DB::raw('NULL as cashier_id'),
+                    DB::raw('NULL as cashier'),
+                ])
+                ->orderBy('e.id')
+                ->get();
+        }
+        $totalExpenses = $sessionExpenses + $branchOnlyExpenses;
 
         $expenseRows = (clone $sessionExpenseQ)
             ->leftJoin('expense_groups as eg', 'eg.id', '=', 'e.expense_group_id')
@@ -2200,6 +2239,22 @@ class ReportController extends Controller
                     'cashier' => trim((string) ($row->cashier ?? '')) ?: null,
                 ];
             })
+            ->concat($branchOnlyExpenseRows->map(function ($row) {
+                $description = trim((string) ($row->description ?? ''));
+                $groupName = trim((string) ($row->group_name ?? ''));
+
+                return (object) [
+                    'id' => (int) $row->id,
+                    'description' => $description !== '' ? $description : null,
+                    'group_name' => $description !== ''
+                        ? $description
+                        : ($groupName !== '' ? $groupName : 'Expense'),
+                    'amount' => round((float) $row->expense_amount, 2),
+                    'float_session_id' => null,
+                    'cashier_id' => null,
+                    'cashier' => null,
+                ];
+            }))
             ->values();
 
         $expensesBySession = [];

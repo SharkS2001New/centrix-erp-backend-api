@@ -165,4 +165,54 @@ class MobileAppModuleAccessTest extends TestCase
             ->getJson('/api/v1/suppliers?per_page=1')
             ->assertOk();
     }
+
+    public function test_past_sales_card_is_available_for_commerce_sales_modules(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $org = Organization::findOrFail($admin->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'as_mobile_home_cards' => ['reprint' => true],
+        ]);
+        $modules = config('erp.profiles.small_shop.modules');
+        $modules['sales.backend'] = false;
+        $modules['sales.pos'] = true;
+        $org->forceFill([
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => $modules,
+            'module_settings' => $settings,
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+
+        $response = $this->actingAs($admin)
+            ->getJson('/api/v1/erp/capabilities')
+            ->assertOk();
+
+        $this->assertTrue($response->json('mobile_app.home_modules.past_checks.accessible'));
+        $this->assertTrue($response->json('mobile_app.home_cards.reprint.accessible'));
+    }
+
+    public function test_mobile_expense_options_do_not_require_till_operations(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $org = Organization::findOrFail($admin->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'require_pos_till_float' => false,
+            'require_as_mobile_till_float' => false,
+        ]);
+        $org->forceFill([
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => config('erp.profiles.small_shop.modules'),
+            'module_settings' => $settings,
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+
+        $this->actingAs($admin)
+            ->getJson('/api/v1/mobile/expense-options')
+            ->assertOk()
+            ->assertJsonStructure(['data', 'payment_methods']);
+    }
 }

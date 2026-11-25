@@ -175,6 +175,10 @@ class HospitalityBarHotelChannelTest extends TestCase
         $this->assertNotEmpty($eod['columns']);
         $this->assertIsArray($eod['rows']);
 
+        $fnbByCategory = $service->run($this->org, 'hospitality-fnb-by-category', $from, $to);
+        $this->assertNotEmpty($fnbByCategory['columns']);
+        $this->assertIsArray($fnbByCategory['rows']);
+
         $this->getJson('/api/v1/reports/hospitality-profit-loss?from='.$from.'&to='.$to)->assertOk();
         $this->getJson('/api/v1/reports/hospitality-eod-cashier?from='.$from.'&to='.$to)->assertOk();
     }

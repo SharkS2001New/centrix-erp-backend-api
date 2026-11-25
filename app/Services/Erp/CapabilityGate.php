@@ -752,7 +752,9 @@ class CapabilityGate
                 $existing = is_array($merged['backoffice_sections'] ?? null) ? $merged['backoffice_sections'] : [];
                 $map = BackofficeSections::DEFAULTS;
                 foreach (array_keys($map) as $key) {
-                    $map[$key] = in_array($key, $on, true) || (bool) ($existing[$key] ?? false);
+                    $map[$key] = array_key_exists($key, $existing)
+                        ? (bool) $existing[$key]
+                        : in_array($key, $on, true);
                 }
                 // Org has backoffice enabled beyond package: keep previously configured sections.
                 if ($on === [] && $this->selfEnabled('sales.backend') && $existing !== []) {

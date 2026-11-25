@@ -225,7 +225,10 @@ class MobileAppModuleAccessService
                 'off' => 'Receiving is disabled for this organization in Platform setup.',
             ],
             'past_checks' => [
-                'org' => $isHospitality && $barPos,
+                'org' => $gate->enabled('sales.backend')
+                    || $gate->enabled('sales.mobile')
+                    || $gate->enabled('sales.pos')
+                    || $barPos,
                 'off' => 'Past checks are disabled for this organization in Platform setup.',
             ],
             'expenses' => [

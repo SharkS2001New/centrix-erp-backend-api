@@ -129,9 +129,10 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Route / AS shop expenses — Hotel & Bar may lack sales.mobile but still need expense lists.
     Route::middleware([
-        'erp.module:sales.mobile,hospitality.bar_pos,hospitality.backend,sales.backend,sales.pos',
+        'erp.module:sales.mobile,hospitality.bar_pos,hospitality.backend,sales.backend,sales.pos,accounting',
         'erp.permission:sales.create|centrix_as_mobile.app.access|hotel_bar_pos.terminal.view|hospitality.dashboard.view|reports.view|pos.checkout.create|sales.view',
     ])->prefix('mobile')->group(function () {
+        Route::get('expense-options', [TillOperationsController::class, 'expenseGroups']);
         Route::get('expenses', [MobileSalesController::class, 'indexExpenses']);
         Route::post('expenses', [MobileSalesController::class, 'storeExpense'])
             ->middleware('erp.permission:sales.create|centrix_as_mobile.app.access|pos.till_management.create|pos.till_management.edit');
