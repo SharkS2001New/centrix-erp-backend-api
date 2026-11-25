@@ -5,6 +5,7 @@ namespace App\Services\Sales;
 use App\Models\Product;
 use App\Models\RetailPackageSetting;
 use App\Models\RouteModel;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Server-side POS / mobile line pricing — mirrors web {@see src/lib/pos-line.js}
@@ -25,11 +26,18 @@ class PosLinePricingService
             return 0.0;
         }
 
-        $formulas = PricingFormulaSettings::forOrganizationId($organizationId);
         $product->loadMissing('unit');
-        $rps = RetailPackageSetting::where('product_code', $product->product_code)->first();
         $baseUnitPrice = (float) $product->unit_price;
         $conversion = max(1.0, (float) ($product->unit?->conversion_factor ?? 1));
+
+        if ($product->sell_by_amount) {
+            $this->assertSellByAmountRetail($product, $isRetailLine);
+
+            return round(($baseQty / $conversion) * $baseUnitPrice, 2);
+        }
+
+        $formulas = PricingFormulaSettings::forOrganizationId($organizationId);
+        $rps = RetailPackageSetting::where('product_code', $product->product_code)->first();
         $middleFactor = $this->resolvedMiddleFactor($product->unit?->middle_factor, $conversion);
         $tiers = $this->tiersForRetailPackage($rps, $conversion);
         $packQty = $conversion > 1 ? $baseQty / $conversion : $baseQty;
@@ -81,6 +89,15 @@ class PosLinePricingService
         ?int $organizationId = null,
     ): array {
         $product->loadMissing('unit');
+        if ($product->sell_by_amount) {
+            $this->assertSellByAmountRetail($product, $isRetailLine);
+            if ($discountGiven > 0) {
+                throw ValidationException::withMessages([
+                    'discount_given' => ['A customer-entered amount is the final line total and cannot have an additional discount.'],
+                ]);
+            }
+        }
+
         $factor = max(1.0, (float) ($product->unit?->conversion_factor ?? 1));
         $entryQty = $factor > 1 && ! $isRetailLine ? $baseQty / $factor : $baseQty;
 
@@ -106,6 +123,15 @@ class PosLinePricingService
         $unitPrice = $entryQty > 0 ? round($beforeDiscount / $entryQty, 4) : 0.0;
 
         return [$unitPrice, $amount];
+    }
+
+    protected function assertSellByAmountRetail(Product $product, bool $isRetailLine): void
+    {
+        if (! $product->sell_on_retail || ! $isRetailLine) {
+            throw ValidationException::withMessages([
+                'on_wholesale_retail' => ['This product can only be sold on retail.'],
+            ]);
+        }
     }
 
     /** @return list<array{min_qty: float, max_qty: ?float, measure_level: string, price_mode: string, markup_price: float}> */

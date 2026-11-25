@@ -20,4 +20,29 @@ class Uom extends Model
         'uses_small_packaging' => 'boolean',
         'deleted_at' => 'datetime',
     ];
+
+    public function isLiquidMeasure(): bool
+    {
+        $labels = [
+            $this->small_packaging_label,
+            $this->measure_name,
+            $this->uom_type,
+        ];
+        $liquidUnits = [
+            'ml', 'millilitre', 'millilitres', 'milliliter', 'milliliters',
+            'l', 'litre', 'litres', 'liter', 'liters',
+            'cl', 'centilitre', 'centilitres', 'centiliter', 'centiliters',
+            'cc', 'cubiccentimetre', 'cubiccentimetres', 'cubiccentimeter', 'cubiccentimeters',
+            'floz', 'fluidounce', 'fluidounces', 'gal', 'gallon', 'gallons',
+        ];
+
+        foreach ($labels as $label) {
+            $normalized = strtolower((string) preg_replace('/[^a-z]/i', '', (string) $label));
+            if (in_array($normalized, $liquidUnits, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

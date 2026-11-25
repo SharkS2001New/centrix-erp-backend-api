@@ -324,6 +324,7 @@ CREATE TABLE products (
     stock_in_store          FLOAT         DEFAULT 0,
     supplier_id             INT,
     sell_on_retail          TINYINT       DEFAULT 0,
+    sell_by_amount          BOOLEAN       NOT NULL DEFAULT FALSE,
     vat_id                  INT           NOT NULL,
     organization_id         INT           NOT NULL,
     branch_id               INT           NULL,

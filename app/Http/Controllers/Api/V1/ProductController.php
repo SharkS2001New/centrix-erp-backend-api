@@ -391,6 +391,7 @@ class ProductController extends BaseResourceController
                 'products.last_cost_price',
                 'products.last_selling_price',
                 'products.sell_on_retail',
+                'products.sell_by_amount',
                 'products.sell_on_bar',
                 'products.sell_on_hotel',
                 'products.discount_type',
@@ -729,6 +730,7 @@ class ProductController extends BaseResourceController
         $rules['vat_id'] = 'required|integer|exists:vats,id';
         $rules['catalog_scope'] = 'nullable|in:organization,branch';
         $rules['branch_id'] = 'nullable|integer|exists:branches,id';
+        $rules['sell_by_amount'] = 'sometimes|boolean';
         $rules['opening_stock'] = 'nullable|array';
         $rules['opening_stock.branch_id'] = 'required_with:opening_stock|integer|exists:branches,id';
         $rules['opening_stock.shop_quantity'] = 'nullable|numeric|min:0';
@@ -736,6 +738,7 @@ class ProductController extends BaseResourceController
         $rules['shelf_location'] = 'nullable|string|max:50';
         $data = $request->validate($rules);
         $data = $this->filterProductWriteData($request, $data);
+        $this->assertSellByAmountConfiguration($data);
 
         if (empty($data['product_code'])) {
             $orgId = (int) ($request->user()?->organization_id ?? $data['organization_id'] ?? 0);
@@ -824,10 +827,12 @@ class ProductController extends BaseResourceController
         $rules['vat_id'] = 'sometimes|required|integer|exists:vats,id';
         $rules['catalog_scope'] = 'nullable|in:organization,branch';
         $rules['branch_id'] = 'nullable|integer|exists:branches,id';
+        $rules['sell_by_amount'] = 'sometimes|boolean';
         $rules['shelf_location'] = 'nullable|string|max:50';
         $data = $request->validate($rules);
         unset($data['organization_id']);
         $data = $this->filterProductWriteData($request, $data);
+        $this->assertSellByAmountConfiguration($data, $model);
 
         if ($request->user()) {
             $data['updated_by'] = $request->user()->id;
@@ -1249,6 +1254,49 @@ class ProductController extends BaseResourceController
         }
 
         return $data;
+    }
+
+    /**
+     * Amount-based retail dispensing requires a full pack with a liquid base unit.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    protected function assertSellByAmountConfiguration(array $data, ?Product $existing = null): void
+    {
+        $enabled = array_key_exists('sell_by_amount', $data)
+            ? (bool) $data['sell_by_amount']
+            : (bool) $existing?->sell_by_amount;
+        if (! $enabled) {
+            return;
+        }
+
+        $sellOnRetail = array_key_exists('sell_on_retail', $data)
+            ? (bool) $data['sell_on_retail']
+            : (bool) $existing?->sell_on_retail;
+        if (! $sellOnRetail) {
+            throw ValidationException::withMessages([
+                'sell_by_amount' => ['Sell by amount is only available for retail products.'],
+            ]);
+        }
+
+        $unitId = array_key_exists('unit_id', $data) ? $data['unit_id'] : $existing?->unit_id;
+        $uom = $unitId ? Uom::query()->find($unitId) : null;
+        if (
+            ! $uom
+            || ! $uom->isLiquidMeasure()
+            || (float) $uom->conversion_factor <= 1
+        ) {
+            throw ValidationException::withMessages([
+                'sell_by_amount' => ['Choose a liquid unit with a full-pack conversion greater than one.'],
+            ]);
+        }
+
+        $unitPrice = array_key_exists('unit_price', $data) ? $data['unit_price'] : $existing?->unit_price;
+        if (! is_numeric($unitPrice) || (float) $unitPrice <= 0) {
+            throw ValidationException::withMessages([
+                'sell_by_amount' => ['Enter a full-pack price greater than zero.'],
+            ]);
+        }
     }
 
     /**
