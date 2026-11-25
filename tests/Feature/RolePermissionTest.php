@@ -391,8 +391,16 @@ class RolePermissionTest extends TestCase
 
         // Provision may persist a sparse enabled_modules map (only explicit offs). That
         // makes CapabilityGate ignore hotel_bar profile defaults — restore the profile map.
-        Organization::query()->whereKey($orgId)->update([
+        // Manager is an opt-in channel, so enable it explicitly for this matrix scenario.
+        $organization = Organization::query()->findOrFail($orgId);
+        $moduleSettings = is_array($organization->module_settings) ? $organization->module_settings : [];
+        $salesSettings = is_array($moduleSettings['sales'] ?? null) ? $moduleSettings['sales'] : [];
+        $salesSettings['enable_manager_app'] = true;
+        $moduleSettings['sales'] = $salesSettings;
+
+        $organization->update([
             'enabled_modules' => config('erp.profiles.hotel_bar.modules'),
+            'module_settings' => $moduleSettings,
         ]);
         app(\App\Services\Platform\OrganizationLicenseService::class)
             ->forgetResolvedLicense($orgId);
@@ -420,8 +428,7 @@ class RolePermissionTest extends TestCase
         $this->assertTrue($groupModules->contains('hospitality'));
         $this->assertTrue($groupModules->contains('hotel_bar_pos'));
         $this->assertTrue($groupModules->contains('centrix_as_mobile'));
-        // Manager app shell is present (reports module); mobile_manager rows may be empty when
-        // the org has not enabled manager-channel grants beyond the industry application list.
+        // Manager app shell is present; users may still have no manager-channel grants.
         $this->assertNotNull($manager);
         $this->assertFalse($groupModules->contains('pos'));
         $this->assertFalse($groupModules->contains('sales'));

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Models\Branch;
 use App\Models\PriceHistory;
 use App\Models\Product;
 use App\Models\RetailPackageSetting;
@@ -70,6 +71,9 @@ class ProductController extends BaseResourceController
         $data = array_merge($product->toArray(), [
             'catalog_scope' => $this->catalogScope->catalogScopeForProduct($product),
             'subcategory_name' => $product->subCategory?->subcategory_name,
+            'branch_name' => $product->relationLoaded('branch')
+                ? $product->branch?->branch_name
+                : null,
         ]);
 
         if ($this->productImagesEnabledForRequest($request)) {
@@ -427,9 +431,35 @@ class ProductController extends BaseResourceController
             : $paginatorQuery->paginate($perPage);
 
         $branchId = $this->branchStock->resolveBranchIdOptional($user, $request);
-        $presented = $paginator->getCollection()->map(
-            fn (Product $product) => $this->presentProduct($product, $request, skipBranchOverlay: $branchId !== null),
-        );
+        $branchIds = $paginator->getCollection()
+            ->pluck('branch_id')
+            ->merge($branchId === null ? [] : [$branchId])
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values();
+        $branchNames = $branchIds->isEmpty()
+            ? collect()
+            : Branch::query()->whereIn('id', $branchIds)->pluck('branch_name', 'id');
+        $presented = $paginator->getCollection()->map(function (Product $product) use (
+            $branchId,
+            $branchNames,
+            $request,
+        ): array {
+            $item = $this->presentProduct(
+                $product,
+                $request,
+                skipBranchOverlay: $branchId !== null,
+            );
+            $displayBranchId = $product->branch_id ?? $branchId;
+            if ($displayBranchId !== null) {
+                $item['branch_name'] = $branchNames->get((int) $displayBranchId)
+                    ?? $item['branch_name']
+                    ?? null;
+            }
+
+            return $item;
+        });
 
         if ($branchId !== null) {
             // List browse is read-only — never expire reservations on every page scroll.

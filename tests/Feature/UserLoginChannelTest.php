@@ -206,6 +206,48 @@ class UserLoginChannelTest extends TestCase
         $this->assertNotEmpty($login->json('token'));
     }
 
+    public function test_centrix_as_mobile_only_user_cannot_login_via_backoffice(): void
+    {
+        $user = $this->makeUser(['login_channels' => ['centrix_as_mobile']]);
+
+        $this->postJson('/api/v1/auth/login', [
+            'company_code' => 'DEMO',
+            'username' => $user->username,
+            'password' => 'password',
+            'client_id' => 'WEB_AS_ONLY',
+            'login_channel' => 'backoffice',
+        ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['login_channel']);
+    }
+
+    public function test_changing_login_channels_revokes_existing_sessions(): void
+    {
+        $org = Organization::where('company_code', 'DEMO')->firstOrFail();
+        $org->forceFill([
+            'deployment_profile' => 'hotel_bar',
+            'enabled_modules' => config('erp.profiles.hotel_bar.modules'),
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $user = $this->makeUser(['login_channels' => ['backoffice']]);
+        $issued = $user->createToken('WEB_CHANNEL_CHANGE', ['*']);
+        $tokenId = $issued->accessToken->id;
+        $issued->accessToken->forceFill([
+            'organization_id' => $user->organization_id,
+            'login_channel' => 'backoffice',
+        ])->save();
+
+        Sanctum::actingAs($admin);
+        $this->putJson("/api/v1/users/{$user->id}", [
+            'login_channels' => ['centrix_as_mobile'],
+        ])->assertOk();
+
+        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $tokenId]);
+    }
+
     public function test_centrix_as_mobile_login_blocked_without_channel(): void
     {
         $org = Organization::where('company_code', 'DEMO')->firstOrFail();

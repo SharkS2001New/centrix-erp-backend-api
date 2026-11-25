@@ -7,6 +7,7 @@ use App\Services\Auth\UserLoginChannelService;
 use App\Support\SanctumTokenResolver;
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 
 class EnsureLoginChannel
@@ -27,6 +28,20 @@ class EnsureLoginChannel
         }
 
         $loginChannel = (string) ($accessToken->login_channel ?? UserLoginChannelService::BACKOFFICE);
+        $user = $accessToken->tokenable;
+        if ($user instanceof User) {
+            try {
+                $this->channels->assertCanLogin($user, $loginChannel);
+            } catch (ValidationException $exception) {
+                $message = $exception->errors()['login_channel'][0]
+                    ?? 'This account is no longer allowed to use this application.';
+
+                return response()->json([
+                    'message' => $message,
+                    'code' => 'login_channel_forbidden',
+                ], 403);
+            }
+        }
 
         // CentrixAsMobile is the phone ERP client — same API surface as web CentrixERP.
         // Module + permission middleware still apply; only Field Mobile uses the narrow allowlist.

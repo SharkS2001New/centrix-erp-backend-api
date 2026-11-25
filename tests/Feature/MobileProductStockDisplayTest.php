@@ -169,6 +169,10 @@ class MobileProductStockDisplayTest extends TestCase
 
         $this->assertNotNull($row);
         $this->assertSame($subcategoryName, $row['subcategory_name'] ?? null);
+        $this->assertSame(
+            $user->branch()->value('branch_name'),
+            $row['branch_name'] ?? null,
+        );
     }
 
     public function test_mobile_product_list_includes_out_of_stock_when_configured(): void

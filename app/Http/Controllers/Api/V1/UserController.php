@@ -232,6 +232,14 @@ class UserController extends BaseResourceController
 
         $roleChanging = array_key_exists('role_id', $data)
             && (int) $data['role_id'] !== (int) $model->role_id;
+        $loginChannelsChanging = false;
+        if (array_key_exists('login_channels', $data)) {
+            $currentChannels = app(UserLoginChannelService::class)->channelsFor($model);
+            $nextChannels = app(UserLoginChannelService::class)->normalize($data['login_channels']);
+            sort($currentChannels);
+            sort($nextChannels);
+            $loginChannelsChanging = $currentChannels !== $nextChannels;
+        }
         $adminFlagChanging = array_key_exists('is_admin', $data)
             && (bool) $data['is_admin'] !== (bool) $model->is_admin;
 
@@ -284,7 +292,7 @@ class UserController extends BaseResourceController
             }
         }
 
-        $accessChanging = $roleChanging || $adminFlagChanging;
+        $accessChanging = $roleChanging || $adminFlagChanging || $loginChannelsChanging;
         $deactivate = array_key_exists('is_active', $data) && ! $data['is_active'];
         try {
             $model->update($data);
