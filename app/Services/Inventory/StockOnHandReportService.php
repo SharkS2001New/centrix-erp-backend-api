@@ -2,7 +2,6 @@
 
 namespace App\Services\Inventory;
 
-use App\Services\Auth\UserAccessService;
 use App\Services\Catalog\ProductCatalogFilterService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -14,18 +13,17 @@ class StockOnHandReportService
         protected BranchStockService $branchStock,
     ) {}
 
-    /** @return array<string, mixed> */
-    public function paginate(Request $request, int $organizationId): array
+    /**
+     * @param  int|null  $branchId  Branch already resolved AND authorized by the
+     *                              controller (null = all-branches view). The raw
+     *                              request branch_id must NOT be trusted here —
+     *                              branch ids are globally unique, so an
+     *                              unauthorized branch would cross tenants.
+     * @return array<string, mixed>
+     */
+    public function paginate(Request $request, int $organizationId, ?int $branchId): array
     {
         $perPage = min((int) $request->input('per_page', 25), 200);
-
-        $branchId = $request->filled('branch_id')
-            ? (int) $request->input('branch_id')
-            : null;
-
-        if ($branchId === null && $request->user()) {
-            $branchId = app(UserAccessService::class)->branchId($request->user());
-        }
 
         $branchIds = $branchId
             ? [$branchId]

@@ -74,7 +74,11 @@ class AiInsightDataBuilder
         ]);
         $request->setUserResolver(fn () => $user);
 
-        $lowStock = $this->lowStock->paginate($request, $orgId);
+        // Scope to the user's own branch (null for org-wide). The service no
+        // longer reads branch_id from the request, so the authorized branch must
+        // be passed explicitly here.
+        $authorizedBranchId = app(UserAccessService::class)->branchId($user);
+        $lowStock = $this->lowStock->paginate($request, $orgId, $authorizedBranchId);
         $lowRows = array_slice($lowStock['data'] ?? [], 0, 30);
         $lowRows = $this->qtyLabels->enrichProductRows($orgId, array_map(
             function (array $row) {
@@ -138,7 +142,7 @@ class AiInsightDataBuilder
                 .'answer from in_stock_items with a Product | Qty markdown table using product_name + qty_label (or stock_on_hand_label). '
                 .'Do NOT list low_stock_items as the answer to "in stock" — those are zero/reorder alerts. '
                 .'Mention branch_name only when multi_branch is true; never show branch_id.',
-            'low_stock_count' => (int) ($lowStock['meta']['total'] ?? count($lowRows)),
+            'low_stock_count' => (int) ($lowStock['total'] ?? count($lowRows)),
             'low_stock_items' => $lowRows,
             'fast_movers' => $movers,
             'actions_hint' => [
@@ -593,8 +597,13 @@ class AiInsightDataBuilder
 
         $request = Request::create('/reports/low-stock', 'GET', ['per_page' => 1, 'page' => 1]);
         $request->setUserResolver(fn () => $user);
-        $low = $this->lowStock->paginate($request, $orgId);
-        $lowCount = (int) ($low['meta']['total'] ?? 0);
+        // Scope to the user's own branch (null for org-wide) — the service no
+        // longer derives the branch from the request.
+        $authorizedBranchId = app(UserAccessService::class)->branchId($user);
+        $low = $this->lowStock->paginate($request, $orgId, $authorizedBranchId);
+        // LowStockReportService returns a Laravel paginator array with a
+        // top-level `total`, not meta.total — the old key always read 0.
+        $lowCount = (int) ($low['total'] ?? 0);
 
         $yesterdaySales = $this->salesTotal($orgId, $yesterday, $yesterday);
         $weekSales = $this->salesTotal($orgId, $weekAgo, $today);

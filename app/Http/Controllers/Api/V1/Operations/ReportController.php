@@ -1181,7 +1181,7 @@ class ReportController extends Controller
         }
 
         return response()->json(
-            app(StockOnHandReportService::class)->paginate($request, $orgId),
+            app(StockOnHandReportService::class)->paginate($request, $orgId, $this->authorizedStockBranchId($request)),
         );
     }
 
@@ -1193,7 +1193,7 @@ class ReportController extends Controller
         }
 
         return response()->json(
-            app(LowStockReportService::class)->paginate($request, $orgId),
+            app(LowStockReportService::class)->paginate($request, $orgId, $this->authorizedStockBranchId($request)),
         );
     }
 
@@ -1278,7 +1278,7 @@ class ReportController extends Controller
         }
 
         return response()->json(
-            app(StockChainReportService::class)->paginate($request, $orgId),
+            app(StockChainReportService::class)->paginate($request, $orgId, $this->authorizedStockBranchId($request)),
         );
     }
 
@@ -1297,7 +1297,7 @@ class ReportController extends Controller
         }
 
         return response()->json(
-            app(StockValuationReportService::class)->paginate($request, $orgId),
+            app(StockValuationReportService::class)->paginate($request, $orgId, $this->authorizedStockBranchId($request)),
         );
     }
 
@@ -3236,13 +3236,28 @@ class ReportController extends Controller
         ]);
 
         $user = $request->user();
-        if ($user && empty($filters['branch_id'])) {
+        if ($user) {
             $access = app(UserAccessService::class);
-            if (! $access->isOrgWide($user)) {
-                $branchId = $access->branchId($user);
-                if ($branchId !== null) {
-                    $filters['branch_id'] = $branchId;
+            if (empty($filters['branch_id'])) {
+                // Branch-limited users default to their own branch.
+                if (! $access->isOrgWide($user)) {
+                    $branchId = $access->branchId($user);
+                    if ($branchId !== null) {
+                        $filters['branch_id'] = $branchId;
+                    }
                 }
+            } else {
+                // An explicitly requested branch must be authorized: a
+                // branch-limited user may only use their own branch (403
+                // otherwise), and the branch must belong to the caller's org.
+                // Branch ids are globally unique, so skipping this allowed
+                // cross-tenant report reads via another org's branch id.
+                $requestedBranchId = (int) $filters['branch_id'];
+                $resolved = $this->resolveReportBranchId($request, $requestedBranchId);
+                if ($resolved !== null) {
+                    $access->assertBranchInOrganization($user, $resolved, $request);
+                }
+                $filters['branch_id'] = $resolved;
             }
         }
 
@@ -4468,6 +4483,28 @@ class ReportController extends Controller
         }
 
         return $requestedBranchId !== null ? (int) $requestedBranchId : null;
+    }
+
+    /**
+     * Resolve and authorize the branch filter for stock/inventory report
+     * endpoints whose services read branch_id directly from the request.
+     *
+     * Returns the branch id the caller is allowed to see (their own branch when
+     * branch-limited, the requested branch for an org-wide user, or null for the
+     * all-branches view). Aborts 403 when a branch-limited user requests another
+     * branch, or when an explicit branch is not in the caller's organization.
+     * Branch ids are globally unique, so skipping this let a user read another
+     * tenant's inventory by passing that branch's id.
+     */
+    protected function authorizedStockBranchId(Request $request): ?int
+    {
+        $requested = $request->filled('branch_id') ? (int) $request->input('branch_id') : null;
+        $resolved = $this->resolveReportBranchId($request, $requested);
+        if ($resolved !== null && $request->user()) {
+            app(UserAccessService::class)->assertBranchInOrganization($request->user(), $resolved, $request);
+        }
+
+        return $resolved;
     }
 
     /**

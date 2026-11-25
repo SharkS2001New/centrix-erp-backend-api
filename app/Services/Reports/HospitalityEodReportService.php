@@ -28,8 +28,11 @@ class HospitalityEodReportService
         if ($cashierId <= 0) {
             $cashierId = null;
         }
-        $branchId = $branchId ?? (isset($data['branch_id']) ? (int) $data['branch_id'] : null);
-        if ($branchId <= 0) {
+        // Trust only the branch the caller resolved and authorized. Do NOT fall
+        // back to the raw request branch_id: that bypassed the controller's
+        // tenant/branch authorization and let an org-wide user read another
+        // org's hospitality EOD by passing that branch's (globally unique) id.
+        if ($branchId !== null && $branchId <= 0) {
             $branchId = null;
         }
 

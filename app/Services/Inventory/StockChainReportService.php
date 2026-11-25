@@ -10,19 +10,19 @@ class StockChainReportService
 {
     private const SALE_TYPES = ['POS_SALE', 'MOBILE_SALE', 'BACKEND_SALE'];
 
-    /** @return array<string, mixed> */
-    public function paginate(Request $request, int $organizationId): array
+    /**
+     * @param  int|null  $branchId  Branch already resolved AND authorized by the
+     *                              controller (null = all-branches view). The raw
+     *                              request branch_id must NOT be trusted here —
+     *                              inventory_transactions has no organization_id,
+     *                              so an unauthorized globally-unique branch id
+     *                              would read another tenant's movement history.
+     * @return array<string, mixed>
+     */
+    public function paginate(Request $request, int $organizationId, ?int $branchId): array
     {
         $perPage = min(max((int) $request->input('per_page', 25), 1), 200);
         $page = max((int) $request->input('page', 1), 1);
-
-        $branchId = $request->filled('branch_id')
-            ? (int) $request->input('branch_id')
-            : null;
-
-        if ($branchId === null && $request->user()) {
-            $branchId = app(\App\Services\Auth\UserAccessService::class)->branchId($request->user());
-        }
 
         $branchIds = $branchId
             ? [$branchId]

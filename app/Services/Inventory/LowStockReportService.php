@@ -3,7 +3,6 @@
 namespace App\Services\Inventory;
 
 use App\Models\SystemSetting;
-use App\Services\Auth\UserAccessService;
 use App\Services\Catalog\ProductCatalogFilterService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -12,8 +11,13 @@ class LowStockReportService
 {
     public function __construct(protected BranchStockService $branchStock) {}
 
-    /** @return array<string, mixed> */
-    public function paginate(Request $request, int $organizationId): array
+    /**
+     * @param  int|null  $branchId  Branch already resolved AND authorized by the
+     *                              controller (null = all-branches view). The raw
+     *                              request branch_id must NOT be trusted here.
+     * @return array<string, mixed>
+     */
+    public function paginate(Request $request, int $organizationId, ?int $branchId): array
     {
         $system = SystemSetting::query()
             ->where('organization_id', $organizationId)
@@ -25,15 +29,6 @@ class LowStockReportService
             ? (float) $system->global_low_stock_threshold
             : null;
         $perPage = min((int) $request->input('per_page', 50), 200);
-
-        $access = app(UserAccessService::class);
-        $branchId = $request->filled('branch_id') ? (int) $request->input('branch_id') : null;
-        if ($branchId === null && $request->user()) {
-            $branchId = $access->branchId($request->user());
-        }
-        if ($branchId !== null) {
-            $access->assertBranchInOrganization($request->user(), $branchId, $request);
-        }
 
         // Org-wide users without a branch filter get every branch, like stock-on-hand and valuation.
         $branchIds = $branchId

@@ -86,14 +86,18 @@ class EodReportBranchScopeTest extends TestCase
         $ownBranchId = (int) $admin->branch_id;
 
         // A branch-limited user in org A, assigned to the admin's branch.
+        // Administrator role so the 403 can only come from the branch-scope
+        // guard, not a missing report permission.
+        $adminRole = Role::where('role_name', 'Administrator')->firstOrFail();
         $cashier = User::create([
             'organization_id' => $admin->organization_id,
             'branch_id' => $ownBranchId,
-            'role_id' => Role::query()->firstOrFail()->id,
+            'role_id' => $adminRole->id,
             'username' => 'eod_cashier_'.uniqid(),
             'password' => Hash::make('password'),
             'full_name' => 'EOD Branch Cashier',
             'is_active' => true,
+            'is_admin' => false,
             'access_scope' => 'branch',
         ]);
 
@@ -139,14 +143,16 @@ class EodReportBranchScopeTest extends TestCase
         $admin = User::where('username', 'admin')->firstOrFail();
         $ownBranchId = (int) $admin->branch_id;
 
+        $adminRole = Role::where('role_name', 'Administrator')->firstOrFail();
         $cashier = User::create([
             'organization_id' => $admin->organization_id,
             'branch_id' => $ownBranchId,
-            'role_id' => Role::query()->firstOrFail()->id,
+            'role_id' => $adminRole->id,
             'username' => 'eod_cashier_ok_'.uniqid(),
             'password' => Hash::make('password'),
             'full_name' => 'EOD Own Branch Cashier',
             'is_active' => true,
+            'is_admin' => false,
             'access_scope' => 'branch',
         ]);
 
