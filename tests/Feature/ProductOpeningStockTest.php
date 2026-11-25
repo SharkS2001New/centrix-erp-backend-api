@@ -3,7 +3,10 @@
 namespace Tests\Feature;
 
 use App\Models\CurrentStock;
+use App\Models\Organization;
 use App\Models\Product;
+use App\Models\StockReceipt;
+use App\Models\StockReceiptLotBalance;
 use App\Models\User;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
@@ -12,6 +15,14 @@ use Tests\TestCase;
 class ProductOpeningStockTest extends TestCase
 {
     use RefreshesErpDatabase;
+
+    protected function enableBatchTracking(User $user): void
+    {
+        $organization = Organization::findOrFail($user->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['inventory']['enable_receive_batch_tracking'] = true;
+        $organization->update(['module_settings' => $settings]);
+    }
 
     public function test_create_product_with_opening_stock_posts_ledger_atomically(): void
     {
@@ -81,5 +92,76 @@ class ProductOpeningStockTest extends TestCase
         ])->assertStatus(422);
 
         $this->assertNull(Product::withTrashed()->where('product_code', $code)->first());
+    }
+
+    public function test_create_product_opening_stock_requires_batch_and_expiry_when_tracking_is_enabled(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $this->enableBatchTracking($user);
+        $code = 'OPEN-BATCH-REQUIRED-'.uniqid();
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => $code,
+            'product_name' => 'Opening Stock Batch Required',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 50,
+            'vat_id' => 1,
+            'opening_stock' => [
+                'branch_id' => $user->branch_id,
+                'shop_quantity' => 12,
+            ],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors([
+                'opening_stock.batch_no',
+                'opening_stock.expiry_date',
+            ]);
+
+        $this->assertNull(Product::withTrashed()->where('product_code', $code)->first());
+    }
+
+    public function test_create_product_opening_stock_records_batch_and_expiry(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $this->enableBatchTracking($user);
+        $code = 'OPEN-BATCH-'.uniqid();
+
+        $response = $this->postJson('/api/v1/products', [
+            'product_code' => $code,
+            'product_name' => 'Opening Stock Batch',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 50,
+            'vat_id' => 1,
+            'opening_stock' => [
+                'branch_id' => $user->branch_id,
+                'shop_quantity' => 12,
+                'batch_no' => 'OPEN-LOT-01',
+                'expiry_date' => '2027-12-31',
+            ],
+        ])->assertCreated();
+
+        $receiptId = (int) StockReceipt::query()
+            ->where('product_code', $code)
+            ->where('batch_no', 'OPEN-LOT-01')
+            ->whereDate('expiry_date', '2027-12-31')
+            ->value('id');
+        $this->assertGreaterThan(0, $receiptId);
+        $this->assertDatabaseHas('stock_receipt_lot_balances', [
+            'stock_receipt_id' => $receiptId,
+            'product_code' => $code,
+            'branch_id' => $user->branch_id,
+            'stock_location' => 'shop',
+            'quantity_on_hand' => 12,
+        ]);
+        $this->assertSame(
+            12.0,
+            (float) StockReceiptLotBalance::query()
+                ->where('stock_receipt_id', $receiptId)
+                ->value('quantity_on_hand'),
+        );
+        $this->assertSame($code, $response->json('product_code'));
     }
 }

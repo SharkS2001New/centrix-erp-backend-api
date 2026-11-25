@@ -12,10 +12,11 @@ use App\Models\Product;
 use App\Models\StockReceipt;
 use App\Models\StockReceiptLotBalance;
 use App\Models\User;
-use Carbon\Carbon;
-use Laravel\Sanctum\Sanctum;
-use App\Services\Inventory\StockTransferService;
 use App\Services\Inventory\StockReceiptLotService;
+use App\Services\Inventory\StockTransferService;
+use Carbon\Carbon;
+use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
 
@@ -378,5 +379,124 @@ class ExpiringBatchTest extends TestCase
         }
 
         $this->assertEqualsWithDelta(4, (float) $balance->fresh()->quantity_on_hand, 0.001);
+    }
+
+    public function test_sales_use_unexpired_batches_and_block_when_only_expired_stock_could_cover_them(): void
+    {
+        $product = Product::query()->whereNull('deleted_at')->firstOrFail();
+        $organizationId = (int) $this->user->organization_id;
+        $branchId = (int) $this->user->branch_id;
+        $expiredReceipt = StockReceipt::create([
+            'product_code' => $product->product_code,
+            'branch_id' => $branchId,
+            'organization_id' => $organizationId,
+            'units_received' => 2,
+            'stock_location' => 'shop',
+            'invoice_number' => 'GRN-EXPIRED-SALE',
+            'batch_no' => 'LOT-EXPIRED-SALE',
+            'expiry_date' => Carbon::today()->subDay()->toDateString(),
+            'cost_price' => 10,
+            'received_by' => $this->user->id,
+        ]);
+        $expiredBalance = StockReceiptLotBalance::create([
+            'stock_receipt_id' => $expiredReceipt->id,
+            'organization_id' => $organizationId,
+            'product_code' => $product->product_code,
+            'branch_id' => $branchId,
+            'stock_location' => 'shop',
+            'quantity_on_hand' => 2,
+        ]);
+        $validReceipt = StockReceipt::create([
+            'product_code' => $product->product_code,
+            'branch_id' => $branchId,
+            'organization_id' => $organizationId,
+            'units_received' => 3,
+            'stock_location' => 'shop',
+            'invoice_number' => 'GRN-VALID-SALE',
+            'batch_no' => 'LOT-VALID-SALE',
+            'expiry_date' => Carbon::today()->addDays(10)->toDateString(),
+            'cost_price' => 10,
+            'received_by' => $this->user->id,
+        ]);
+        $validBalance = StockReceiptLotBalance::create([
+            'stock_receipt_id' => $validReceipt->id,
+            'organization_id' => $organizationId,
+            'product_code' => $product->product_code,
+            'branch_id' => $branchId,
+            'stock_location' => 'shop',
+            'quantity_on_hand' => 3,
+        ]);
+
+        $sale = InventoryTransaction::create([
+            'organization_id' => $organizationId,
+            'branch_id' => $branchId,
+            'product_code' => $product->product_code,
+            'stock_location' => 'shop',
+            'transaction_type' => 'MOBILE_SALE',
+            'reference_type' => 'sale',
+            'quantity_change' => -2,
+            'quantity_before' => 5,
+            'quantity_after' => 3,
+            'created_by' => $this->user->id,
+        ]);
+        app(StockReceiptLotService::class)->apply($sale, []);
+
+        $allocation = InventoryTransactionLotAllocation::query()
+            ->where('inventory_transaction_id', $sale->id)
+            ->firstOrFail();
+        $this->assertSame((int) $validReceipt->id, (int) $allocation->stock_receipt_id);
+        $this->assertEqualsWithDelta(-2, (float) $allocation->quantity_change, 0.001);
+        $this->assertEqualsWithDelta(1, (float) $validBalance->fresh()->quantity_on_hand, 0.001);
+        $this->assertEqualsWithDelta(2, (float) $expiredBalance->fresh()->quantity_on_hand, 0.001);
+
+        $blockedSale = InventoryTransaction::create([
+            'organization_id' => $organizationId,
+            'branch_id' => $branchId,
+            'product_code' => $product->product_code,
+            'stock_location' => 'shop',
+            'transaction_type' => 'MOBILE_SALE',
+            'reference_type' => 'sale',
+            'quantity_change' => -2,
+            'quantity_before' => 3,
+            'quantity_after' => 1,
+            'created_by' => $this->user->id,
+        ]);
+
+        try {
+            app(StockReceiptLotService::class)->apply($blockedSale, []);
+            $this->fail('Sales must not consume expired batches.');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString(
+                'expired batch stock',
+                $exception->errors()['batch_no'][0] ?? '',
+            );
+        }
+
+        $explicitBatchSale = InventoryTransaction::create([
+            'organization_id' => $organizationId,
+            'branch_id' => $branchId,
+            'product_code' => $product->product_code,
+            'stock_location' => 'shop',
+            'transaction_type' => 'MOBILE_SALE',
+            'reference_type' => 'sale',
+            'quantity_change' => -1,
+            'quantity_before' => 3,
+            'quantity_after' => 2,
+            'created_by' => $this->user->id,
+        ]);
+        try {
+            app(StockReceiptLotService::class)->apply($explicitBatchSale, [
+                'stock_lot_balance_id' => $expiredBalance->id,
+            ]);
+            $this->fail('Sales must not explicitly consume an expired batch.');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString(
+                'expired batch stock',
+                $exception->errors()['batch_no'][0] ?? '',
+            );
+        }
+
+        $this->assertEqualsWithDelta(1, (float) $validBalance->fresh()->quantity_on_hand, 0.001);
+        $this->assertEqualsWithDelta(2, (float) $expiredBalance->fresh()->quantity_on_hand, 0.001);
     }
 }

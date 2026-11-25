@@ -392,6 +392,8 @@ class ProductController extends BaseResourceController
                 'products.last_selling_price',
                 'products.sell_on_retail',
                 'products.sell_by_amount',
+                'products.sell_by_amount_quantity',
+                'products.sell_by_amount_price',
                 'products.sell_on_bar',
                 'products.sell_on_hotel',
                 'products.discount_type',
@@ -730,15 +732,42 @@ class ProductController extends BaseResourceController
         $rules['vat_id'] = 'required|integer|exists:vats,id';
         $rules['catalog_scope'] = 'nullable|in:organization,branch';
         $rules['branch_id'] = 'nullable|integer|exists:branches,id';
+        $rules['unit_price'] = 'nullable|numeric|min:0';
         $rules['sell_by_amount'] = 'sometimes|boolean';
+        $rules['sell_by_amount_quantity'] = 'sometimes|nullable|numeric|min:0.0001';
+        $rules['sell_by_amount_price'] = 'sometimes|nullable|numeric|min:0.01';
         $rules['opening_stock'] = 'nullable|array';
         $rules['opening_stock.branch_id'] = 'required_with:opening_stock|integer|exists:branches,id';
         $rules['opening_stock.shop_quantity'] = 'nullable|numeric|min:0';
         $rules['opening_stock.store_quantity'] = 'nullable|numeric|min:0';
+        $rules['opening_stock.batch_no'] = 'prohibited';
+        $rules['opening_stock.expiry_date'] = 'prohibited';
         $rules['shelf_location'] = 'nullable|string|max:50';
+        $openingStockInput = $request->input('opening_stock');
+        $hasOpeningQuantity = is_array($openingStockInput)
+            && (
+                (float) ($openingStockInput['shop_quantity'] ?? 0) > 0
+                || (float) ($openingStockInput['store_quantity'] ?? 0) > 0
+            );
+        $inventorySettings = $request->user()
+            ? $this->erp->gateForUser($request->user())->moduleSettings('inventory')
+            : [];
+        $tracksBatches = filter_var(
+            $inventorySettings['enable_receive_batch_tracking'] ?? false,
+            FILTER_VALIDATE_BOOLEAN,
+        );
+        if ($tracksBatches) {
+            $rules['opening_stock.batch_no'] = $hasOpeningQuantity
+                ? 'required|string|max:100'
+                : 'sometimes|nullable|string|max:100';
+            $rules['opening_stock.expiry_date'] = $hasOpeningQuantity
+                ? 'required|date_format:Y-m-d'
+                : 'sometimes|nullable|date_format:Y-m-d';
+        }
         $data = $request->validate($rules);
         $data = $this->filterProductWriteData($request, $data);
         $this->assertSellByAmountConfiguration($data);
+        $data = $this->normalizeSellByAmountSellingPrice($data);
 
         if (empty($data['product_code'])) {
             $orgId = (int) ($request->user()?->organization_id ?? $data['organization_id'] ?? 0);
@@ -786,13 +815,15 @@ class ProductController extends BaseResourceController
                     );
                 }
 
-                $this->logPriceChange(
-                    $model,
-                    (float) $model->unit_price,
-                    (float) ($model->last_cost_price ?? 0),
-                    (float) ($model->discount_percentage ?? 0),
-                    $user,
-                );
+                if (! $model->sell_by_amount) {
+                    $this->logPriceChange(
+                        $model,
+                        (float) $model->unit_price,
+                        (float) ($model->last_cost_price ?? 0),
+                        (float) ($model->discount_percentage ?? 0),
+                        $user,
+                    );
+                }
 
                 return $model;
             });
@@ -819,6 +850,7 @@ class ProductController extends BaseResourceController
     {
         $model = $this->findScopedProduct($request, $id);
         $prevUnit = (float) $model->unit_price;
+        $prevUnitPrice = $model->unit_price !== null ? (float) $model->unit_price : null;
         $prevCost = (float) ($model->last_cost_price ?? 0);
         $prevDisc = (float) ($model->discount_percentage ?? 0);
 
@@ -827,12 +859,16 @@ class ProductController extends BaseResourceController
         $rules['vat_id'] = 'sometimes|required|integer|exists:vats,id';
         $rules['catalog_scope'] = 'nullable|in:organization,branch';
         $rules['branch_id'] = 'nullable|integer|exists:branches,id';
+        $rules['unit_price'] = 'sometimes|nullable|numeric|min:0';
         $rules['sell_by_amount'] = 'sometimes|boolean';
+        $rules['sell_by_amount_quantity'] = 'sometimes|nullable|numeric|min:0.0001';
+        $rules['sell_by_amount_price'] = 'sometimes|nullable|numeric|min:0.01';
         $rules['shelf_location'] = 'nullable|string|max:50';
         $data = $request->validate($rules);
         unset($data['organization_id']);
         $data = $this->filterProductWriteData($request, $data);
         $this->assertSellByAmountConfiguration($data, $model);
+        $data = $this->normalizeSellByAmountSellingPrice($data, $model);
 
         if ($request->user()) {
             $data['updated_by'] = $request->user()->id;
@@ -846,23 +882,28 @@ class ProductController extends BaseResourceController
         $model->update($data);
         $model->refresh();
 
-        $this->logPriceChangeIfChanged(
-            $model,
-            $prevUnit,
-            $prevCost,
-            $prevDisc,
-            $request->user()
-        );
+        if (! $model->sell_by_amount) {
+            $this->logPriceChangeIfChanged(
+                $model,
+                $prevUnit,
+                $prevCost,
+                $prevDisc,
+                $request->user()
+            );
+        }
 
-        if ((float) $model->unit_price !== $prevUnit) {
+        $currentUnitPrice = $model->unit_price !== null ? (float) $model->unit_price : null;
+        $amountPricingChanged = $model->sell_by_amount
+            && $model->wasChanged(['sell_by_amount', 'sell_by_amount_quantity', 'sell_by_amount_price']);
+        if ($currentUnitPrice !== $prevUnitPrice || $amountPricingChanged) {
             $orgId = (int) ($model->organization_id ?? $request->user()?->organization_id ?? 0);
             app(CatalogPricingBroadcastService::class)->notifyProductPriceChanged(
                 $orgId,
                 (string) $model->product_code,
                 $model->product_name,
                 $request->user()?->id,
-                $prevUnit,
-                (float) $model->unit_price,
+                $prevUnitPrice,
+                $currentUnitPrice,
             );
         }
 
@@ -1257,7 +1298,7 @@ class ProductController extends BaseResourceController
     }
 
     /**
-     * Amount-based retail dispensing requires a full pack with a liquid base unit.
+     * Amount-based retail dispensing requires a liquid base unit.
      *
      * @param  array<string, mixed>  $data
      */
@@ -1281,22 +1322,59 @@ class ProductController extends BaseResourceController
 
         $unitId = array_key_exists('unit_id', $data) ? $data['unit_id'] : $existing?->unit_id;
         $uom = $unitId ? Uom::query()->find($unitId) : null;
-        if (
-            ! $uom
-            || ! $uom->isLiquidMeasure()
-            || (float) $uom->conversion_factor <= 1
-        ) {
+        if (! $uom || ! $uom->isLiquidMeasure()) {
             throw ValidationException::withMessages([
-                'sell_by_amount' => ['Choose a liquid unit with a full-pack conversion greater than one.'],
+                'sell_by_amount' => ['Choose a liquid unit of measure.'],
             ]);
         }
 
-        $unitPrice = array_key_exists('unit_price', $data) ? $data['unit_price'] : $existing?->unit_price;
-        if (! is_numeric($unitPrice) || (float) $unitPrice <= 0) {
+        $referenceQuantity = array_key_exists('sell_by_amount_quantity', $data)
+            ? $data['sell_by_amount_quantity']
+            : $existing?->sell_by_amount_quantity;
+        if (! is_numeric($referenceQuantity) || (float) $referenceQuantity <= 0) {
             throw ValidationException::withMessages([
-                'sell_by_amount' => ['Enter a full-pack price greater than zero.'],
+                'sell_by_amount_quantity' => ['Enter the quantity dispensed for the minimum sale amount.'],
             ]);
         }
+
+        $referencePrice = array_key_exists('sell_by_amount_price', $data)
+            ? $data['sell_by_amount_price']
+            : $existing?->sell_by_amount_price;
+        if (! is_numeric($referencePrice) || (float) $referencePrice <= 0) {
+            throw ValidationException::withMessages([
+                'sell_by_amount_price' => ['Enter a minimum sale amount greater than zero.'],
+            ]);
+        }
+    }
+
+    /**
+     * Amount-based products do not have a wholesale/unit selling price.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    protected function normalizeSellByAmountSellingPrice(array $data, ?Product $existing = null): array
+    {
+        $enabled = array_key_exists('sell_by_amount', $data)
+            ? (bool) $data['sell_by_amount']
+            : (bool) $existing?->sell_by_amount;
+        if ($enabled) {
+            $data['unit_price'] = null;
+            $data['last_selling_price'] = null;
+
+            return $data;
+        }
+
+        $unitPrice = array_key_exists('unit_price', $data)
+            ? $data['unit_price']
+            : $existing?->unit_price;
+        if (! is_numeric($unitPrice)) {
+            throw ValidationException::withMessages([
+                'unit_price' => ['Enter a selling price for products not sold by customer amount.'],
+            ]);
+        }
+
+        return $data;
     }
 
     /**

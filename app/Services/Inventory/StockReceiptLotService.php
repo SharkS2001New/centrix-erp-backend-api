@@ -99,6 +99,40 @@ class StockReceiptLotService
             && trim((string) ($source['expiry_date'] ?? '')) !== '';
     }
 
+    protected function isSaleTransaction(InventoryTransaction $transaction): bool
+    {
+        return in_array(
+            (string) $transaction->reference_type,
+            ['sale', 'dispatch_trip', 'sale_line_edit'],
+            true,
+        );
+    }
+
+    protected function lotIsExpired(
+        StockReceiptLotBalance $balance,
+        ?string $today = null,
+    ): bool {
+        $expiryDate = $balance->receipt?->expiry_date?->format('Y-m-d');
+
+        return $expiryDate !== null && $expiryDate < ($today ?? now()->toDateString());
+    }
+
+    protected function assertSaleLotNotExpired(
+        InventoryTransaction $transaction,
+        StockReceiptLotBalance $balance,
+    ): void {
+        if ($this->isSaleTransaction($transaction) && $this->lotIsExpired($balance)) {
+            throw $this->expiredBatchSaleException();
+        }
+    }
+
+    protected function expiredBatchSaleException(): ValidationException
+    {
+        return ValidationException::withMessages([
+            'batch_no' => 'This sale would use expired batch stock. Clear the expired batch or reduce the sale quantity.',
+        ]);
+    }
+
     protected function receiveLot(InventoryTransaction $transaction, int $receiptId, float $quantity): void
     {
         $receipt = StockReceipt::query()
@@ -320,6 +354,7 @@ class StockReceiptLotService
         float $quantity,
     ): void {
         $balance = StockReceiptLotBalance::query()
+            ->with('receipt')
             ->whereKey($balanceId)
             ->where('organization_id', (int) $transaction->organization_id)
             ->where('product_code', (string) $transaction->product_code)
@@ -327,6 +362,7 @@ class StockReceiptLotService
             ->where('stock_location', (string) $transaction->stock_location)
             ->lockForUpdate()
             ->firstOrFail();
+        $this->assertSaleLotNotExpired($transaction, $balance);
         $available = max(0, (float) $balance->quantity_on_hand);
         if ($quantity > $available + 0.0001) {
             throw new \InvalidArgumentException('Clear quantity exceeds this batch’s remaining stock.');
@@ -344,6 +380,7 @@ class StockReceiptLotService
         float $quantity,
     ): void {
         $balances = StockReceiptLotBalance::query()
+            ->with('receipt')
             ->where('organization_id', (int) $transaction->organization_id)
             ->where('product_code', (string) $transaction->product_code)
             ->where('branch_id', (int) $transaction->branch_id)
@@ -355,6 +392,10 @@ class StockReceiptLotService
             ->orderBy('stock_receipt_id')
             ->lockForUpdate()
             ->get();
+
+        foreach ($balances as $balance) {
+            $this->assertSaleLotNotExpired($transaction, $balance);
+        }
 
         $remaining = $quantity;
         foreach ($balances as $balance) {
@@ -391,13 +432,35 @@ class StockReceiptLotService
             }))
             ->lockForUpdate()
             ->get()
-            ->sort(function (StockReceiptLotBalance $a, StockReceiptLotBalance $b) {
-                $aExpiry = $a->receipt?->expiry_date?->format('Y-m-d') ?? '9999-12-31';
-                $bExpiry = $b->receipt?->expiry_date?->format('Y-m-d') ?? '9999-12-31';
+            ->values();
 
-                return [$aExpiry, (int) $a->stock_receipt_id, (int) $a->id]
-                    <=> [$bExpiry, (int) $b->stock_receipt_id, (int) $b->id];
-            })
+        $isSale = $this->isSaleTransaction($transaction);
+        if ($isSale) {
+            $today = now()->toDateString();
+            $isExpired = fn (StockReceiptLotBalance $balance) => $this->lotIsExpired($balance, $today);
+            $expired = $balances->filter($isExpired);
+            $eligible = $balances->reject($isExpired);
+            $eligibleQuantity = $eligible->sum(
+                fn (StockReceiptLotBalance $balance) => max(0, (float) $balance->quantity_on_hand),
+            );
+            $expiredQuantity = $expired->sum(
+                fn (StockReceiptLotBalance $balance) => max(0, (float) $balance->quantity_on_hand),
+            );
+
+            if ($expiredQuantity > 0 && $quantity > $eligibleQuantity + 0.0001) {
+                throw $this->expiredBatchSaleException();
+            }
+
+            $balances = $eligible;
+        }
+
+        $balances = $balances->sort(function (StockReceiptLotBalance $a, StockReceiptLotBalance $b) {
+            $aExpiry = $a->receipt?->expiry_date?->format('Y-m-d') ?? '9999-12-31';
+            $bExpiry = $b->receipt?->expiry_date?->format('Y-m-d') ?? '9999-12-31';
+
+            return [$aExpiry, (int) $a->stock_receipt_id, (int) $a->id]
+                <=> [$bExpiry, (int) $b->stock_receipt_id, (int) $b->id];
+        })
             ->values();
 
         foreach ($balances as $balance) {

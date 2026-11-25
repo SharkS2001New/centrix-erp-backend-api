@@ -17,7 +17,7 @@ class OpeningStockService
     public function __construct(protected UserAccessService $access) {}
 
     /**
-     * @param  array{branch_id: int, shop_quantity?: float|int|null, store_quantity?: float|int|null}  $opening
+     * @param  array{branch_id: int, shop_quantity?: float|int|null, store_quantity?: float|int|null, batch_no?: string|null, expiry_date?: string|null}  $opening
      */
     public function applyOnProductCreate(User $user, string $productCode, int $productId, array $opening): void
     {
@@ -43,6 +43,8 @@ class OpeningStockService
                 'reference_id' => $productId,
                 'notes' => 'Opening stock on product create',
                 'created_by' => $user->id,
+                'batch_no' => $opening['batch_no'] ?? null,
+                'expiry_date' => $opening['expiry_date'] ?? null,
             ], (int) $user->organization_id), $allowBelowStock);
         }
     }

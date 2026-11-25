@@ -32,8 +32,20 @@ class PosLinePricingService
 
         if ($product->sell_by_amount) {
             $this->assertSellByAmountRetail($product, $isRetailLine);
+            $referenceQuantity = (float) $product->sell_by_amount_quantity;
+            $referencePrice = (float) $product->sell_by_amount_price;
+            if ($referenceQuantity <= 0 || $referencePrice <= 0) {
+                throw ValidationException::withMessages([
+                    'sell_by_amount' => ['Set a valid liquid quantity and minimum sale amount before selling.'],
+                ]);
+            }
+            if ($baseQty < $referenceQuantity) {
+                throw ValidationException::withMessages([
+                    'quantity' => ["The entered amount is below this product's minimum sale amount."],
+                ]);
+            }
 
-            return round(($baseQty / $conversion) * $baseUnitPrice, 2);
+            return round(($baseQty / $referenceQuantity) * $referencePrice, 2);
         }
 
         $formulas = PricingFormulaSettings::forOrganizationId($organizationId);
