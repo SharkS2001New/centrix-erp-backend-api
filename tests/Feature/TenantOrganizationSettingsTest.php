@@ -41,6 +41,25 @@ class TenantOrganizationSettingsTest extends TestCase
         $this->getJson('/api/v1/erp/settings/ai')->assertOk();
     }
 
+    public function test_org_admin_can_enable_collecting_small_payments(): void
+    {
+        $orgAdmin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($orgAdmin);
+
+        $this->patchJson('/api/v1/erp/settings/sales', [
+            'allow_credit_pay_now' => true,
+        ])
+            ->assertOk()
+            ->assertJsonPath('sales.allow_credit_pay_now', true);
+
+        $org = \App\Models\Organization::findOrFail($orgAdmin->organization_id);
+        $this->assertTrue((bool) ($org->module_settings['sales']['allow_credit_pay_now'] ?? false));
+
+        $this->getJson('/api/v1/erp/settings/sales')
+            ->assertOk()
+            ->assertJsonPath('sales.allow_credit_pay_now', true);
+    }
+
     public function test_org_admin_can_update_print_typography_settings(): void
     {
         $orgAdmin = User::where('username', 'admin')->firstOrFail();

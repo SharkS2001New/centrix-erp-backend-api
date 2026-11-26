@@ -103,6 +103,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('reconciliation', [MobileSalesController::class, 'reconciliation']);
         Route::get('orders', [MobileSalesController::class, 'index']);
         Route::get('orders/{saleId}', [MobileSalesController::class, 'show']);
+        Route::post('orders/{saleId}/payments', [MobileSalesController::class, 'storePayment'])
+            ->middleware('erp.permission:sales.create|centrix_as_mobile.app.access|sales.collect_payment.create|payments.manage');
         Route::post('orders/{saleId}/returns', [MobileSalesController::class, 'storeReturn'])
             ->middleware('erp.permission:sales.create|sales.returns.create|centrix_as_mobile.app.access');
     });
@@ -112,7 +114,6 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('dashboard', [MobileSalesController::class, 'dashboard']);
         Route::get('routes', [MobileSalesController::class, 'indexRoutes']);
         Route::patch('orders/{saleId}/editable-lines', [MobileSalesController::class, 'updateEditableLines']);
-        Route::post('orders/{saleId}/payments', [MobileSalesController::class, 'storePayment']);
         Route::get('customers', [MobileSalesController::class, 'indexCustomers']);
         Route::get('customers/{customerNum}', [MobileSalesController::class, 'showCustomer']);
         Route::post('customers', [MobileSalesController::class, 'storeCustomer']);

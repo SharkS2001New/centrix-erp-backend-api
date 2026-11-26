@@ -2113,6 +2113,134 @@ class MobileSalesApiTest extends TestCase
             ->assertJsonPath('payment_status', 'partial');
     }
 
+    public function test_centrix_as_mobile_can_collect_partial_payment_for_pos_order(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = $admin->organization()->firstOrFail();
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'allow_credit_pay_now' => true,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+
+        $role = \App\Models\Role::query()->create([
+            'role_name' => 'AS Payment Operator '.uniqid(),
+            'organization_id' => $organization->id,
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        $permissionId = DB::table('permissions')
+            ->where('permission_code', 'centrix_as_mobile.app.access')
+            ->value('id');
+        $this->assertNotNull($permissionId);
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => (int) $permissionId,
+        ]);
+
+        $operator = $this->makeMobileUser([
+            'username' => 'as_payment_'.uniqid(),
+            'role_id' => $role->id,
+            'is_admin' => false,
+            'access_scope' => 'org',
+            'assigned_route_id' => null,
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+        $issued = $operator->createToken('AS_PAYMENT_TEST', ['*']);
+        $issued->accessToken->forceFill([
+            'organization_id' => $organization->id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+
+        $template = Sale::query()->where('channel', 'mobile')->firstOrFail();
+        $sale = Sale::create([
+            'order_num' => random_int(98000, 98999),
+            'branch_id' => $template->branch_id,
+            'organization_id' => $template->organization_id,
+            'channel' => 'pos',
+            'cashier_id' => $operator->id,
+            'customer_num' => $template->customer_num,
+            'status' => 'unpaid',
+            'total_vat' => 0,
+            'order_total' => 1000,
+            'payment_status' => 'unpaid',
+            'amount_paid' => 0,
+            'is_credit_sale' => 1,
+            'stock_balanced' => 1,
+        ]);
+        $method = \App\Models\PaymentMethod::query()
+            ->where('organization_id', $operator->organization_id)
+            ->where('is_active', 1)
+            ->firstOrFail();
+
+        $this->withToken($issued->plainTextToken)
+            ->getJson("/api/v1/mobile/orders/{$sale->id}?all_channels=1")
+            ->assertOk()
+            ->assertJsonPath('can_collect_payment', true)
+            ->assertJsonPath('balance_due', 1000);
+
+        $this->withToken($issued->plainTextToken)
+            ->postJson("/api/v1/mobile/orders/{$sale->id}/payments", [
+                'payment_method_id' => $method->id,
+                'amount' => 400,
+                'all_channels' => true,
+            ])
+            ->assertOk()
+            ->assertJsonPath('amount_paid', 400)
+            ->assertJsonPath('balance_due', 600)
+            ->assertJsonPath('payment_status', 'partial');
+
+    }
+
+    public function test_field_mobile_cannot_collect_payment_for_pos_order(): void
+    {
+        $rep = $this->makeMobileUser([
+            'username' => 'field_pos_block_'.uniqid(),
+            'assigned_route_id' => null,
+        ]);
+        $template = Sale::query()->where('channel', 'mobile')->firstOrFail();
+        $sale = Sale::create([
+            'order_num' => random_int(99000, 99999),
+            'branch_id' => $template->branch_id,
+            'organization_id' => $template->organization_id,
+            'channel' => 'pos',
+            'cashier_id' => $rep->id,
+            'customer_num' => $template->customer_num,
+            'status' => 'unpaid',
+            'total_vat' => 0,
+            'order_total' => 1000,
+            'payment_status' => 'unpaid',
+            'amount_paid' => 0,
+            'is_credit_sale' => 1,
+            'stock_balanced' => 1,
+        ]);
+        $method = \App\Models\PaymentMethod::query()
+            ->where('organization_id', $rep->organization_id)
+            ->where('is_active', 1)
+            ->firstOrFail();
+        $org = $rep->organization()->firstOrFail();
+        $settings = $org->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'allow_credit_pay_now' => true,
+        ]);
+        $org->update(['module_settings' => $settings]);
+        $token = $this->loginMobile($rep);
+
+        $this->withToken($token)
+            ->getJson("/api/v1/mobile/orders/{$sale->id}?all_channels=1")
+            ->assertOk()
+            ->assertJsonPath('can_collect_payment', false);
+
+        $this->withToken($token)
+            ->postJson("/api/v1/mobile/orders/{$sale->id}/payments", [
+                'payment_method_id' => $method->id,
+                'amount' => 400,
+                'all_channels' => true,
+            ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['sale_id']);
+    }
+
     public function test_mobile_collect_payment_hidden_when_checkout_is_save_only(): void
     {
         $rep = $this->makeMobileUser(['username' => 'mobile_save_only_'.uniqid()]);

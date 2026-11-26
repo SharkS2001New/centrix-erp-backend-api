@@ -54,6 +54,15 @@ class PlatformOrganizationSettingsTest extends TestCase
 
         $org = Organization::findOrFail($orgId);
         $this->assertSame('USD', $org->module_settings['general']['currency'] ?? null);
+
+        $this->patchJson("/api/v1/admin/organizations/{$orgId}/settings/sales", [
+            'allow_credit_pay_now' => true,
+        ])
+            ->assertOk()
+            ->assertJsonPath('sales.allow_credit_pay_now', true);
+
+        $org->refresh();
+        $this->assertTrue((bool) ($org->module_settings['sales']['allow_credit_pay_now'] ?? false));
     }
 
     public function test_new_organization_has_tab_workspace_enabled_by_default(): void

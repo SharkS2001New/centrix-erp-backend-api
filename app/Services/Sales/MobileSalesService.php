@@ -9,6 +9,7 @@ use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\User;
 use App\Services\Auth\UserAccessService;
+use App\Services\Auth\UserLoginChannelService;
 use App\Services\Auth\UserMobileOrderScopeService;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Cache\CompletedSalesCacheService;
@@ -221,7 +222,7 @@ class MobileSalesService
             $checkout = app(MobileCheckoutSettings::class);
             $salesSettings = $gate->moduleSettings('sales');
             $cachedList['data'] = collect($cachedList['data'] ?? [])
-                ->map(function (array $row) use ($workflow, $checkout, $salesSettings) {
+                ->map(function (array $row) use ($user, $workflow, $checkout, $salesSettings) {
                     $status = (string) ($row['status'] ?? '');
                     $channel = (string) ($row['channel'] ?? 'mobile');
 
@@ -236,7 +237,12 @@ class MobileSalesService
                             $status,
                             $channel,
                             (string) ($row['payment_status'] ?? ''),
-                        ) && $checkout->allowsMobilePostOrderPaymentCollection($salesSettings, $channel),
+                        ) && $this->allowsPostOrderPaymentCollection(
+                            $user,
+                            $salesSettings,
+                            $channel,
+                            $checkout,
+                        ),
                         'can_convert_to_paid' => $workflow->canConvertToPaidForOrder(
                             $status,
                             $channel,
@@ -771,7 +777,12 @@ class MobileSalesService
                     (string) ($sale->payment_status ?? ''),
                 )
                     && $balanceDue > 0.01
-                    && $checkout->allowsMobilePostOrderPaymentCollection($salesSettings, $channel),
+                    && $this->allowsPostOrderPaymentCollection(
+                        $user,
+                        $salesSettings,
+                        $channel,
+                        $checkout,
+                    ),
                 'can_convert_to_paid' => $workflow->canConvertToPaidForOrder(
                     $status,
                     $channel,
@@ -1492,6 +1503,9 @@ class MobileSalesService
      */
     public function collectOrderPayment(User $user, int $saleId, array $data, bool $allChannels = false): Sale
     {
+        if ($allChannels && ! $this->mobileScope->canUseAllChannels($user)) {
+            $allChannels = false;
+        }
         $sale = $this->mobileSalesQuery($user, $allChannels)->findOrFail($saleId);
 
         $gate = $this->erp->gateForUser($user);
@@ -1507,9 +1521,12 @@ class MobileSalesService
         }
 
         $salesSettings = $gate->moduleSettings('sales');
-        if (! app(MobileCheckoutSettings::class)->allowsMobilePostOrderPaymentCollection(
+        $checkout = app(MobileCheckoutSettings::class);
+        if (! $this->allowsPostOrderPaymentCollection(
+            $user,
             $salesSettings,
             (string) ($sale->channel ?: 'mobile'),
+            $checkout,
         )) {
             throw ValidationException::withMessages([
                 'sale_id' => 'Collect payment is disabled for this organization on the mobile app.',
@@ -1517,7 +1534,10 @@ class MobileSalesService
         }
 
         $amount = round((float) ($data['amount'] ?? 0), 2);
-        $allowPartial = ! empty($salesSettings['allow_credit_pay_now']);
+        $allowPartial = filter_var(
+            $salesSettings['allow_credit_pay_now'] ?? false,
+            FILTER_VALIDATE_BOOLEAN,
+        );
         $balanceDue = max(0, round((float) $sale->order_total - (float) $sale->amount_paid, 2));
 
         if (! $allowPartial && $amount + 0.01 < $balanceDue) {
@@ -1536,5 +1556,28 @@ class MobileSalesService
             ],
             $user,
         );
+    }
+
+    /**
+     * AS Mobile may collect POS-channel payments; field mobile remains restricted
+     * to its configured mobile checkout mode.
+     *
+     * @param  array<string, mixed>  $salesSettings
+     */
+    protected function allowsPostOrderPaymentCollection(
+        User $user,
+        array $salesSettings,
+        string $channel,
+        MobileCheckoutSettings $checkout,
+    ): bool {
+        $loginChannel = strtolower(trim((string) ($user->currentAccessToken()?->login_channel ?? '')));
+        if (
+            $loginChannel === UserLoginChannelService::CENTRIX_AS_MOBILE
+            && strtolower(trim($channel)) === 'pos'
+        ) {
+            return true;
+        }
+
+        return $checkout->allowsMobilePostOrderPaymentCollection($salesSettings, $channel);
     }
 }
