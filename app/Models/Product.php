@@ -25,7 +25,7 @@ class Product extends Model
         'last_selling_price', 'last_cost_price', 'discount_type', 'discount_percentage',
         'discount_value', 'product_weight', 'product_volume_m3', 'stock_in_shop', 'stock_in_store',
         'shelf_location', 'image_path', 'supplier_id', 'sell_on_retail', 'sell_by_amount',
-        'sell_by_amount_quantity', 'sell_by_amount_price', 'sell_on_bar', 'sell_on_hotel', 'vat_id', 'organization_id', 'branch_id',
+        'sell_by_amount_quantity', 'sell_by_amount_price', 'manage_stock', 'sell_on_bar', 'sell_on_hotel', 'vat_id', 'organization_id', 'branch_id',
         'reorder_point', 'low_stock_alert_enabled', 'created_by', 'updated_by',
         'deleted_at', 'deleted_by',
     ];
@@ -127,6 +127,7 @@ class Product extends Model
         'low_stock_alert_enabled' => 'boolean',
         'sell_on_retail' => 'boolean',
         'sell_by_amount' => 'boolean',
+        'manage_stock' => 'boolean',
         'sell_by_amount_quantity' => 'decimal:4',
         'sell_by_amount_price' => 'decimal:2',
         'sell_on_bar' => 'boolean',
@@ -144,10 +145,13 @@ class Product extends Model
         $existing = static::withTrashed()
             ->where('organization_id', $organizationId)
             ->pluck('product_code')
-            ->map(static fn ($code) => (string) $code)
+            ->map(static fn ($code) => trim((string) $code))
             ->all();
 
-        $used = array_fill_keys($existing, true);
+        $used = array_fill_keys(
+            array_map(static fn (string $code) => mb_strtolower($code), $existing),
+            true,
+        );
 
         $maxSix = 99999;
         foreach ($existing as $code) {
@@ -158,14 +162,14 @@ class Product extends Model
 
         if ($maxSix < 999999) {
             $candidate = (string) ($maxSix + 1);
-            if (! isset($used[$candidate])) {
+            if (! isset($used[mb_strtolower($candidate)])) {
                 return $candidate;
             }
         }
 
         for ($attempt = 0; $attempt < 50; $attempt++) {
             $candidate = (string) random_int(100000, 999999);
-            if (! isset($used[$candidate])) {
+            if (! isset($used[mb_strtolower($candidate)])) {
                 return $candidate;
             }
         }
@@ -173,7 +177,7 @@ class Product extends Model
         $start = random_int(100000, 999999);
         for ($offset = 0; $offset < 900000; $offset++) {
             $candidate = (string) (100000 + (($start - 100000 + $offset) % 900000));
-            if (! isset($used[$candidate])) {
+            if (! isset($used[mb_strtolower($candidate)])) {
                 return $candidate;
             }
         }

@@ -186,6 +186,7 @@ class MobileSalesController extends Controller
             'stock_location' => 'nullable|in:shop,store',
             'full_order' => 'sometimes|boolean',
             'all_channels' => 'nullable|boolean',
+            'all_cashiers' => 'nullable|boolean',
             'lines' => 'sometimes|array|min:1',
             'lines.*.product_code' => 'required_with:lines|string',
             'lines.*.return_qty' => 'required_with:lines|numeric|min:0.0001',
@@ -195,6 +196,7 @@ class MobileSalesController extends Controller
         ]);
 
         $allChannels = filter_var($data['all_channels'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $allCashiers = filter_var($data['all_cashiers'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
         return response()->json(
             $this->mobileSales->createOrderReturn(
@@ -202,6 +204,7 @@ class MobileSalesController extends Controller
                 $saleId,
                 $data,
                 $allChannels,
+                $allCashiers,
             ),
             201,
         );

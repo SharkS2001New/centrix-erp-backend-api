@@ -1870,6 +1870,55 @@ class MobileSalesApiTest extends TestCase
             ->assertJsonPath('sale_id', $sale->id);
     }
 
+    public function test_mobile_past_sales_return_can_target_another_cashiers_order(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $otherRep = $this->makeMobileCashierWithoutApprove([
+            'username' => 'mobile_return_other_'.uniqid(),
+        ]);
+        $product = \App\Models\Product::firstOrFail();
+        $template = Sale::query()->where('channel', 'mobile')->firstOrFail();
+        $sale = Sale::create([
+            'order_num' => 97001 + random_int(1, 10000),
+            'branch_id' => $template->branch_id,
+            'organization_id' => $template->organization_id,
+            'channel' => 'mobile',
+            'cashier_id' => $otherRep->id,
+            'customer_num' => $template->customer_num,
+            'route_id' => $template->route_id,
+            'status' => 'paid',
+            'total_vat' => 0,
+            'order_total' => 100,
+            'payment_status' => 'paid',
+            'amount_paid' => 100,
+            'stock_balanced' => 1,
+        ]);
+
+        \App\Models\SaleItem::create([
+            'sale_id' => $sale->id,
+            'product_code' => $product->product_code,
+            'line_no' => 1,
+            'item_code' => '1',
+            'quantity' => 1,
+            'uom' => $product->uom,
+            'selling_price' => 100,
+            'discount_given' => 0,
+            'product_vat' => 0,
+            'amount' => 100,
+            'on_wholesale_retail' => 0,
+        ]);
+
+        $this->withToken($this->loginMobile($admin))
+            ->postJson("/api/v1/mobile/orders/{$sale->id}/returns", [
+                'reason' => 'Past sales return',
+                'full_order' => true,
+                'all_channels' => true,
+                'all_cashiers' => true,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('sale_id', $sale->id);
+    }
+
     public function test_mobile_order_return_auto_approves_for_org_admin(): void
     {
         $admin = $this->makeMobileUser([

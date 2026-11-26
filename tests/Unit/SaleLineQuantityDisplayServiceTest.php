@@ -143,4 +143,29 @@ class SaleLineQuantityDisplayServiceTest extends TestCase
 
         $this->assertSame('2 piece', $display);
     }
+
+    public function test_amount_sale_quantity_is_displayed_in_millilitres(): void
+    {
+        $product = new Product([
+            'product_code' => 'OIL-ML',
+            'product_name' => 'Cooking oil',
+            'sell_by_amount' => true,
+        ]);
+        $product->setRelation('unit', new Uom([
+            'conversion_factor' => 1,
+            'full_name' => 'Litre',
+            'measure_name' => 'l',
+            'small_packaging_label' => 'l',
+        ]));
+
+        $service = new class extends SaleLineQuantityDisplayService
+        {
+            protected function quantityDecimalPlaces(Product $product): int
+            {
+                return 0;
+            }
+        };
+
+        $this->assertSame('900 ml', $service->formatLineQtyDisplay(0.9004, $product, true));
+    }
 }

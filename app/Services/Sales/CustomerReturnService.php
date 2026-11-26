@@ -359,27 +359,32 @@ class CustomerReturnService
                 if ((float) $line->return_qty <= 0) {
                     continue;
                 }
-
+                $product = Product::query()
+                    ->where('organization_id', $user->organization_id)
+                    ->where('product_code', $line->product_code)
+                    ->first(['manage_stock']);
                 $unitCost = $this->resolveReturnUnitCost(
                     $return->sale_id ? (int) $return->sale_id : null,
                     (string) $line->product_code,
                     (int) $user->organization_id,
                 );
 
-                $this->postStockLedger([
-                    'branch_id' => $return->branch_id,
-                    'product_code' => $line->product_code,
-                    'stock_location' => $this->resolveReturnStockLocation($return, $line, $user),
-                    'transaction_type' => 'RETURN',
-                    'reference_type' => 'customer_return',
-                    'reference_id' => $return->id,
-                    'quantity_change' => abs((float) $line->return_qty),
-                    'unit_cost' => $unitCost,
-                    'created_by' => $user->id,
-                    'lot_source_sale_id' => $return->sale_id
-                        ? (int) $return->sale_id
-                        : null,
-                ]);
+                if (! $product || $product->manage_stock) {
+                    $this->postStockLedger([
+                        'branch_id' => $return->branch_id,
+                        'product_code' => $line->product_code,
+                        'stock_location' => $this->resolveReturnStockLocation($return, $line, $user),
+                        'transaction_type' => 'RETURN',
+                        'reference_type' => 'customer_return',
+                        'reference_id' => $return->id,
+                        'quantity_change' => abs((float) $line->return_qty),
+                        'unit_cost' => $unitCost,
+                        'created_by' => $user->id,
+                        'lot_source_sale_id' => $return->sale_id
+                            ? (int) $return->sale_id
+                            : null,
+                    ]);
+                }
 
                 $legacy = ReturnRecord::create([
                     'organization_id' => (int) $return->organization_id,
@@ -1340,6 +1345,16 @@ class CustomerReturnService
                 ->where('quantity_change', '>', 0)
                 ->orderByDesc('id')
                 ->value('id');
+            if (! $sourceTransactionId) {
+                continue;
+            }
+            $product = Product::query()
+                ->where('organization_id', $user->organization_id)
+                ->where('product_code', $line->product_code)
+                ->first(['manage_stock']);
+            if ($product && ! $product->manage_stock) {
+                continue;
+            }
 
             $this->postStockLedger([
                 'branch_id' => $return->branch_id,

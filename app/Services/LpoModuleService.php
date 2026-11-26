@@ -618,6 +618,7 @@ class LpoModuleService
             'lpo_no' => (int) $txn->lpo_no,
             'product_code' => $txn->product_code,
             'product_name' => $product?->product_name ?? $txn->product_code,
+            'manage_stock' => (bool) ($product?->manage_stock ?? true),
             'ordered_qty' => $ordered,
             'received_qty' => $received,
             'offer_qty' => $offer,

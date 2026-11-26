@@ -2394,6 +2394,9 @@ class CartOperationsController extends Controller
 
         foreach ($sale->items ?? [] as $item) {
             $product = $this->orgProduct((int) $user->organization_id, (string) $item->product_code);
+            if ($product && ! $product->manage_stock) {
+                continue;
+            }
             $location = $product
                 ? $this->resolveSaleLineStockLocation(
                     (string) $sale->channel,

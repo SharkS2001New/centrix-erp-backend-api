@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\Erp\ErpContext;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 
 class StockReceiveService
 {
@@ -19,6 +20,16 @@ class StockReceiveService
     public function receive(array $data, User $user): StockReceipt
     {
         return DB::transaction(function () use ($data, $user) {
+            $product = Product::query()
+                ->where('organization_id', $user->organization_id)
+                ->where('product_code', $data['product_code'])
+                ->first(['manage_stock']);
+            if (! $product || ! $product->manage_stock) {
+                throw ValidationException::withMessages([
+                    'product_code' => ['This product does not manage stock. Stock cannot be received or reconciled.'],
+                ]);
+            }
+
             $location = in_array(($data['stock_location'] ?? ''), ['shop', 'store'], true)
                 ? $data['stock_location']
                 : 'shop';

@@ -45,6 +45,20 @@ class ProductGenerateCodeTest extends TestCase
         $this->assertSame('100043', $code);
     }
 
+    public function test_generate_next_trims_legacy_codes_when_finding_latest_number(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $orgId = (int) $admin->organization_id;
+
+        Product::create(array_merge($this->productTemplate($orgId), [
+            'product_code' => ' 100044 ',
+            'organization_id' => $orgId,
+            'created_by' => $admin->id,
+        ]));
+
+        $this->assertSame('100045', Product::generateNextProductCode($orgId));
+    }
+
     public function test_legacy_prd_codes_do_not_block_six_digit_sequence(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();

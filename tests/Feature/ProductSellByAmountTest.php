@@ -31,12 +31,12 @@ class ProductSellByAmountTest extends TestCase
             'sell_by_amount' => true,
             'sell_by_amount_quantity' => 3,
             'sell_by_amount_price' => 100,
-            'reorder_point' => 75,
         ])->assertCreated();
 
         $response->assertJsonPath('sell_by_amount', true);
         $response->assertJsonPath('sell_by_amount_quantity', '3.0000');
         $response->assertJsonPath('sell_by_amount_price', '100.00');
+        $response->assertJsonPath('manage_stock', false);
         $response->assertJsonPath('unit_price', null);
         $this->getJson('/api/v1/products?fields=lean')
             ->assertOk()
@@ -44,15 +44,71 @@ class ProductSellByAmountTest extends TestCase
                 'product_code' => $code,
                 'sell_by_amount_quantity' => '3.0000',
                 'sell_by_amount_price' => '100.00',
+                'manage_stock' => false,
             ]);
         $this->assertDatabaseHas('products', [
             'product_code' => $code,
             'sell_by_amount' => true,
             'sell_by_amount_quantity' => 3,
             'sell_by_amount_price' => 100,
+            'manage_stock' => false,
             'unit_price' => null,
             'last_selling_price' => null,
-            'reorder_point' => 75,
+        ]);
+    }
+
+    public function test_amount_product_can_enable_stock_management(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $uom = $this->createLiquidUom($user);
+
+        $response = $this->postJson('/api/v1/products', [
+            'product_code' => 'AMOUNT-STOCK-'.uniqid(),
+            'product_name' => 'Tracked refill perfume',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => null,
+            'vat_id' => 1,
+            'sell_on_retail' => true,
+            'sell_by_amount' => true,
+            'sell_by_amount_quantity' => 3,
+            'sell_by_amount_price' => 100,
+            'manage_stock' => true,
+        ])->assertCreated();
+
+        $response->assertJsonPath('manage_stock', true);
+        $code = $response->json('product_code');
+        $this->assertDatabaseHas('products', [
+            'product_code' => $code,
+            'manage_stock' => true,
+        ]);
+
+        $this->putJson("/api/v1/products/{$code}", ['manage_stock' => false])
+            ->assertOk()
+            ->assertJsonPath('manage_stock', false);
+    }
+
+    public function test_regular_products_keep_stock_management_enabled(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $uom = $this->createLiquidUom($user);
+
+        $response = $this->postJson('/api/v1/products', [
+            'product_code' => 'REGULAR-STOCK-'.uniqid(),
+            'product_name' => 'Regular perfume',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 500,
+            'vat_id' => 1,
+            'manage_stock' => false,
+        ])->assertCreated()
+            ->assertJsonPath('manage_stock', true);
+
+        $this->assertDatabaseHas('products', [
+            'product_code' => $response->json('product_code'),
+            'manage_stock' => true,
         ]);
     }
 

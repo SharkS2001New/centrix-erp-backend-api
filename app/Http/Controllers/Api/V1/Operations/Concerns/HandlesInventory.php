@@ -224,6 +224,13 @@ trait HandlesInventory
             if (abs($net) < 0.0001) {
                 continue;
             }
+            $product = $this->orgProduct(
+                (int) $user->organization_id,
+                (string) $row['product_code'],
+            );
+            if ($product && ! $product->manage_stock) {
+                continue;
+            }
 
             $this->postStockLedger([
                 'branch_id' => $row['branch_id'],
@@ -309,7 +316,7 @@ trait HandlesInventory
         ?int $cartLineId = null,
         ?\Illuminate\Support\Carbon $expiresAt = null,
         ?int $saleId = null,
-    ): StockReservation {
+    ): ?StockReservation {
         $run = function () use (
             $branchId,
             $productCode,
@@ -321,8 +328,15 @@ trait HandlesInventory
             $cartLineId,
             $expiresAt,
             $saleId,
-        ): StockReservation {
+        ): ?StockReservation {
             $cartLineId = $this->resolveExistingCartLineId($cartLineId);
+            $product = Product::query()
+                ->where('organization_id', OrganizationIdResolver::requireForBranch($branchId))
+                ->where('product_code', $productCode)
+                ->first(['manage_stock']);
+            if ($product && ! $product->manage_stock) {
+                return null;
+            }
 
             // Serialize reserves for the same SKU/branch so concurrent POS line adds
             // do not deadlock on stock_reservations index gap locks (MySQL 1213).
@@ -714,6 +728,9 @@ trait HandlesInventory
                 ->where('product_code', $line->product_code)
                 ->first();
             if (! $product) {
+                continue;
+            }
+            if (! $product->manage_stock) {
                 continue;
             }
 

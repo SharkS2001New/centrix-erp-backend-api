@@ -6,6 +6,7 @@ use App\Models\Branch;
 use App\Models\PriceHistory;
 use App\Models\Product;
 use App\Models\RetailPackageSetting;
+use App\Models\StockReservation;
 use App\Models\Uom;
 use App\Models\Vat;
 use App\Services\Catalog\ProductCatalogScopeService;
@@ -394,6 +395,7 @@ class ProductController extends BaseResourceController
                 'products.sell_by_amount',
                 'products.sell_by_amount_quantity',
                 'products.sell_by_amount_price',
+                'products.manage_stock',
                 'products.sell_on_bar',
                 'products.sell_on_hotel',
                 'products.discount_type',
@@ -734,6 +736,7 @@ class ProductController extends BaseResourceController
         $rules['branch_id'] = 'nullable|integer|exists:branches,id';
         $rules['unit_price'] = 'nullable|numeric|min:0';
         $rules['sell_by_amount'] = 'sometimes|boolean';
+        $rules['manage_stock'] = 'sometimes|boolean';
         $rules['sell_by_amount_quantity'] = 'sometimes|nullable|numeric|min:0.0001';
         $rules['sell_by_amount_price'] = 'sometimes|nullable|numeric|min:0.01';
         $rules['opening_stock'] = 'nullable|array';
@@ -768,6 +771,9 @@ class ProductController extends BaseResourceController
         $data = $this->filterProductWriteData($request, $data);
         $this->assertSellByAmountConfiguration($data);
         $data = $this->normalizeSellByAmountSellingPrice($data);
+        $amountEnabled = (bool) ($data['sell_by_amount'] ?? false);
+        $data['manage_stock'] = ! $amountEnabled
+            || (bool) ($data['manage_stock'] ?? false);
 
         if (empty($data['product_code'])) {
             $orgId = (int) ($request->user()?->organization_id ?? $data['organization_id'] ?? 0);
@@ -792,6 +798,14 @@ class ProductController extends BaseResourceController
             $shopQty = (float) ($openingStock['shop_quantity'] ?? 0);
             $storeQty = (float) ($openingStock['store_quantity'] ?? 0);
             if ($shopQty <= 0 && $storeQty <= 0) {
+                $openingStock = null;
+            }
+            if (! $data['manage_stock']) {
+                if ($openingStock !== null) {
+                    throw ValidationException::withMessages([
+                        'opening_stock' => ['Enable stock management to record opening stock.'],
+                    ]);
+                }
                 $openingStock = null;
             }
         }
@@ -861,6 +875,7 @@ class ProductController extends BaseResourceController
         $rules['branch_id'] = 'nullable|integer|exists:branches,id';
         $rules['unit_price'] = 'sometimes|nullable|numeric|min:0';
         $rules['sell_by_amount'] = 'sometimes|boolean';
+        $rules['manage_stock'] = 'sometimes|boolean';
         $rules['sell_by_amount_quantity'] = 'sometimes|nullable|numeric|min:0.0001';
         $rules['sell_by_amount_price'] = 'sometimes|nullable|numeric|min:0.01';
         $rules['shelf_location'] = 'nullable|string|max:50';
@@ -869,6 +884,14 @@ class ProductController extends BaseResourceController
         $data = $this->filterProductWriteData($request, $data);
         $this->assertSellByAmountConfiguration($data, $model);
         $data = $this->normalizeSellByAmountSellingPrice($data, $model);
+        $amountEnabled = array_key_exists('sell_by_amount', $data)
+            ? (bool) $data['sell_by_amount']
+            : (bool) $model->sell_by_amount;
+        if (! $amountEnabled) {
+            $data['manage_stock'] = true;
+        } elseif (! array_key_exists('manage_stock', $data)) {
+            $data['manage_stock'] = (bool) $model->manage_stock;
+        }
 
         if ($request->user()) {
             $data['updated_by'] = $request->user()->id;
@@ -879,7 +902,17 @@ class ProductController extends BaseResourceController
 
         unset($data['stock_in_shop'], $data['stock_in_store']);
 
-        $model->update($data);
+        $wasManagingStock = (bool) $model->manage_stock;
+        DB::transaction(function () use ($model, $data, $wasManagingStock): void {
+            $model->update($data);
+            if ($wasManagingStock && ! (bool) ($data['manage_stock'] ?? $model->manage_stock)) {
+                StockReservation::query()
+                    ->where('organization_id', $model->organization_id)
+                    ->where('product_code', $model->product_code)
+                    ->whereNull('released_at')
+                    ->update(['released_at' => now()]);
+            }
+        });
         $model->refresh();
 
         if (! $model->sell_by_amount) {
@@ -1290,8 +1323,15 @@ class ProductController extends BaseResourceController
     protected function filterProductWriteData(Request $request, array $data): array
     {
         $user = $request->user();
-        if ($user && ! $this->erp->gateForUser($user)->productShelfLocationEnabled()) {
-            unset($data['shelf_location']);
+        if ($user) {
+            $gate = $this->erp->gateForUser($user);
+            if (! $gate->productShelfLocationEnabled()) {
+                unset($data['shelf_location']);
+            }
+            $distribution = $gate->distributionSettings();
+            if (($distribution['show_load_tonnage'] ?? true) === false) {
+                $data['product_weight'] = null;
+            }
         }
 
         return $data;

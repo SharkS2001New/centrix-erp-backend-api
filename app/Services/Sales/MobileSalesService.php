@@ -1424,8 +1424,16 @@ class MobileSalesService
         int $saleId,
         array $data,
         bool $allChannels = false,
+        bool $allCashiers = false,
     ): CustomerReturn {
-        $sale = $this->mobileSalesQuery($user, $allChannels)
+        if ($allChannels && ! $this->mobileScope->canUseAllChannels($user)) {
+            $allChannels = false;
+        }
+        $allCashiers = $this->shouldIncludeAllCashierOrders($user, [
+            'all_channels' => $allChannels,
+            'all_cashiers' => $allCashiers,
+        ]);
+        $sale = $this->mobileSalesQuery($user, $allChannels, $allCashiers)
             ->with(['items.product'])
             ->findOrFail($saleId);
 

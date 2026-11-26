@@ -148,7 +148,9 @@ class StockTakeOperationsController extends Controller
         $branchId = (int) $session->branch_id;
         $request->merge(['branch_id' => $branchId]);
 
-        $productQuery = Product::query()->whereNull('deleted_at');
+        $productQuery = Product::query()
+            ->whereNull('deleted_at')
+            ->where('manage_stock', true);
         $this->catalogScope->scopeForUser($productQuery, $request->user(), $request);
         ProductCatalogFilterService::applyTaxonomyFilters(
             $productQuery,
@@ -306,6 +308,14 @@ class StockTakeOperationsController extends Controller
             $linesUpdated = 0;
 
             foreach ($lines as $line) {
+                $product = Product::query()
+                    ->where('organization_id', $orgId)
+                    ->where('product_code', $line->product_code)
+                    ->first(['manage_stock']);
+                if (! $product || ! $product->manage_stock) {
+                    continue;
+                }
+
                 $this->lockCurrentStockForUpdate(
                     (string) $line->product_code,
                     (int) $lockedSession->branch_id,
@@ -372,6 +382,14 @@ class StockTakeOperationsController extends Controller
             $adjustedLines = collect();
 
             foreach ($lines as $line) {
+                $product = Product::query()
+                    ->where('organization_id', $orgId)
+                    ->where('product_code', $line->product_code)
+                    ->first(['manage_stock']);
+                if (! $product || ! $product->manage_stock) {
+                    continue;
+                }
+
                 // Untouched defaults must not rewrite live stock (would undo POS sales/receipts).
                 if (! (bool) ($line->is_counted ?? false)) {
                     continue;

@@ -5,6 +5,7 @@ namespace App\Services\Sales;
 use App\Models\Product;
 use App\Models\RetailPackageSetting;
 use App\Models\Uom;
+use App\Services\Erp\GeneralSettingsResolver;
 
 /**
  * Display quantities for cart and order lines — mirrors web pos-line.js / mobile pos_line.dart.
@@ -12,6 +13,9 @@ use App\Models\Uom;
  */
 class SaleLineQuantityDisplayService
 {
+    /** @var array<string, int> */
+    private array $quantityDecimalPlacesByOrganization = [];
+
     public function entryQtyFromBase(float $baseQty, Product $product, bool $isRetailLine): float
     {
         $unit = $this->productUnit($product);
@@ -37,13 +41,22 @@ class SaleLineQuantityDisplayService
         bool $isRetailLine,
         ?string $uomLabel = null,
     ): string {
-        $entryQty = $this->entryQtyFromBase($baseQty, $product, $isRetailLine);
-        $label = trim((string) $uomLabel);
-        if ($label === '') {
-            $label = $this->defaultLineUomLabel($product, $isRetailLine);
+        if ((bool) $product->sell_by_amount) {
+            $unit = $this->productUnit($product);
+            $smallLabel = strtolower($unit ? $this->smallPackagingLabel($unit) : 'ml');
+            $entryQty = in_array($smallLabel, ['l', 'litre', 'litres', 'liter', 'liters'], true)
+                ? $baseQty * 1000
+                : $baseQty;
+            $label = 'ml';
+        } else {
+            $entryQty = $this->entryQtyFromBase($baseQty, $product, $isRetailLine);
+            $label = trim((string) $uomLabel);
+            if ($label === '') {
+                $label = $this->defaultLineUomLabel($product, $isRetailLine);
+            }
         }
 
-        return trim($this->formatDisplayQty($entryQty).' '.$label);
+        return trim($this->formatDisplayQty($entryQty, $product).' '.$label);
     }
 
     public function displayUnitPrice(
@@ -193,13 +206,29 @@ class SaleLineQuantityDisplayService
         return ($uom->uses_small_packaging ?? true) !== false;
     }
 
-    protected function formatDisplayQty(float $qty): string
+    protected function quantityDecimalPlaces(Product $product): int
     {
-        if (abs($qty - round($qty)) < 0.0001) {
-            return number_format((int) round($qty), 0, '.', ',');
+        $organizationId = $product->organization_id;
+        $cacheKey = $organizationId === null ? 'default' : (string) $organizationId;
+        if (! array_key_exists($cacheKey, $this->quantityDecimalPlacesByOrganization)) {
+            if ($organizationId === null) {
+                $this->quantityDecimalPlacesByOrganization[$cacheKey] = 3;
+            } else {
+                $settings = GeneralSettingsResolver::forOrganizationId((int) $organizationId);
+                $this->quantityDecimalPlacesByOrganization[$cacheKey] = (int) ($settings['decimal_places'] ?? 2);
+            }
         }
 
-        $formatted = rtrim(rtrim(number_format($qty, 3, '.', ','), '0'), '.');
+        return $this->quantityDecimalPlacesByOrganization[$cacheKey];
+    }
+
+    protected function formatDisplayQty(float $qty, Product $product): string
+    {
+        $decimals = $this->quantityDecimalPlaces($product);
+        $formatted = number_format($qty, $decimals, '.', ',');
+        if ($decimals > 0) {
+            $formatted = rtrim(rtrim($formatted, '0'), '.');
+        }
 
         return $formatted === '' ? '0' : $formatted;
     }

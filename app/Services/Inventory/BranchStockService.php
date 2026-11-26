@@ -69,6 +69,18 @@ class BranchStockService
             return $payload;
         }
 
+        $managesStock = (bool) ($payload['manage_stock'] ?? true);
+        if (! $managesStock) {
+            $payload['stock_in_shop'] = null;
+            $payload['stock_in_store'] = null;
+            $payload['stock_reserved_shop'] = null;
+            $payload['stock_reserved_store'] = null;
+            $payload['stock_available_shop'] = null;
+            $payload['stock_available_store'] = null;
+            $payload['branch_stock'] = null;
+            return $payload;
+        }
+
         $row = CurrentStock::query()
             ->where('product_code', $code)
             ->where('branch_id', $branchId)
@@ -173,6 +185,17 @@ class BranchStockService
         $reservedByCode = $this->activeReservedQtyMap($codes, $branchId, $releaseExpired);
 
         return $items->map(function (array $item) use ($rows, $reservedByCode, $branchId) {
+            if (! (bool) ($item['manage_stock'] ?? true)) {
+                $item['stock_in_shop'] = null;
+                $item['stock_in_store'] = null;
+                $item['stock_reserved_shop'] = null;
+                $item['stock_reserved_store'] = null;
+                $item['stock_available_shop'] = null;
+                $item['stock_available_store'] = null;
+                $item['branch_stock'] = null;
+                return $item;
+            }
+
             $row = $rows->get($item['product_code'] ?? '');
             $shop = (float) ($row?->shop_quantity ?? 0);
             $store = (float) ($row?->store_quantity ?? 0);
@@ -245,10 +268,13 @@ class BranchStockService
                 $shopAvailable = $this->availableQuantitySql($resAlias, 'shop', $alias);
                 $storeAvailable = $this->availableQuantitySql($resAlias, 'store', $alias);
                 // Wholesale lines draw from store; retail lines from shop. W/R products can sell from either.
-                $query->whereRaw("(
+                $query->where(function (Builder $available) use ($shopAvailable, $storeAvailable): void {
+                    $available->whereRaw('COALESCE(products.manage_stock, 1) = 0')
+                        ->orWhereRaw("(
                     (COALESCE(products.sell_on_retail, 0) = 0 AND ({$storeAvailable}) > 0)
                     OR (products.sell_on_retail = 1 AND (({$shopAvailable}) > 0 OR ({$storeAvailable}) > 0))
                 )");
+                });
 
                 return;
             }
@@ -259,12 +285,18 @@ class BranchStockService
                 $salesSettings,
             );
             $available = $this->availableQuantitySql($resAlias, $location, $alias);
-            $query->whereRaw("({$available}) > 0");
+            $query->where(function (Builder $availableQuery) use ($available): void {
+                $availableQuery->whereRaw('COALESCE(products.manage_stock, 1) = 0')
+                    ->orWhereRaw("({$available}) > 0");
+            });
 
             return;
         }
 
-        $query->whereRaw('(COALESCE(products.stock_in_shop, 0) + COALESCE(products.stock_in_store, 0)) > 0');
+        $query->where(function (Builder $available): void {
+            $available->whereRaw('COALESCE(products.manage_stock, 1) = 0')
+                ->orWhereRaw('(COALESCE(products.stock_in_shop, 0) + COALESCE(products.stock_in_store, 0)) > 0');
+        });
     }
 
     /**

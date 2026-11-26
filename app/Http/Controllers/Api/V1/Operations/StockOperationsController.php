@@ -51,6 +51,16 @@ class StockOperationsController extends Controller
         $user = $request->user();
         abort_unless($user, 401);
 
+        $product = \App\Models\Product::query()
+            ->where('organization_id', $user->organization_id)
+            ->where('product_code', $data['product_code'])
+            ->first(['manage_stock']);
+        if (! $product || ! $product->manage_stock) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'product_code' => ['This product does not manage stock. Stock cannot be reconciled.'],
+            ]);
+        }
+
         $gate = $this->erp->gateForUser($user);
 
         if ($this->approval->approvalEnabled($gate) && ! $this->approval->canDirectAdjust($user)) {

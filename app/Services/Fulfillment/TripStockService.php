@@ -83,6 +83,9 @@ class TripStockService
                 ->where('organization_id', $user->organization_id)
                 ->where('product_code', $item->product_code)
                 ->first();
+            if ($product && ! $product->manage_stock) {
+                continue;
+            }
             $location = $product
                 ? SaleStockLocationResolver::forLine(
                     (string) $sale->channel,

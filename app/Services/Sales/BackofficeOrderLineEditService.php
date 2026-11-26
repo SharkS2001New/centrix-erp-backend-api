@@ -614,6 +614,9 @@ class BackofficeOrderLineEditService
         if (! $product) {
             return;
         }
+        if (! $product->manage_stock) {
+            return;
+        }
 
         $isRetailLine = (bool) $saleItem->on_wholesale_retail;
         $location = $this->resolveSaleLineStockLocation(

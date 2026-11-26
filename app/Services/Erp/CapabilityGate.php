@@ -1193,6 +1193,11 @@ class CapabilityGate
             }
         }
 
+        if (! array_key_exists('show_load_tonnage', $custom)) {
+            $merged['show_load_tonnage'] = $this->enabled('distribution')
+                || $this->enabled('sales.mobile');
+        }
+
         $merged['enable_distribution_ops'] = $this->distributionOpsEnabled();
 
         return $merged;

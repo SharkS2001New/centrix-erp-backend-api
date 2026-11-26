@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1\Operations;
 
 use App\Http\Controllers\Api\V1\Operations\Concerns\HandlesInventory;
 use App\Http\Controllers\Controller;
+use App\Models\Product;
 use App\Models\ReturnRecord;
 use App\Services\Auth\UserAccessService;
 use Illuminate\Http\Request;
@@ -44,16 +45,22 @@ class ReturnOperationsController extends Controller
                 'is_mobile' => $data['return_type'] === 'MOBILE' ? 1 : 0,
             ]);
 
-            $this->postStockLedger($this->withProductUnitCost([
-                'branch_id' => $data['branch_id'],
-                'product_code' => $data['product_code'],
-                'stock_location' => $data['stock_location'] ?? 'shop',
-                'transaction_type' => 'RETURN',
-                'reference_type' => 'return',
-                'reference_id' => $return->id,
-                'quantity_change' => abs((float) $data['quantity']),
-                'created_by' => $request->user()->id,
-            ], (int) $request->user()->organization_id));
+            $product = Product::query()
+                ->where('organization_id', $return->organization_id)
+                ->where('product_code', $data['product_code'])
+                ->first(['manage_stock']);
+            if (! $product || $product->manage_stock) {
+                $this->postStockLedger($this->withProductUnitCost([
+                    'branch_id' => $data['branch_id'],
+                    'product_code' => $data['product_code'],
+                    'stock_location' => $data['stock_location'] ?? 'shop',
+                    'transaction_type' => 'RETURN',
+                    'reference_type' => 'return',
+                    'reference_id' => $return->id,
+                    'quantity_change' => abs((float) $data['quantity']),
+                    'created_by' => $request->user()->id,
+                ], (int) $request->user()->organization_id));
+            }
 
             return response()->json($return, 201);
         });

@@ -62,6 +62,7 @@ class SetupProfileMenuController extends Controller
             'sales_platform.as_mobile_auto_generate_product_code' => 'sometimes|boolean',
             'sales_platform.as_mobile_show_images' => 'sometimes|boolean',
             'sales_platform.require_product_images' => 'sometimes|boolean',
+            'sales_platform.show_load_tonnage' => 'sometimes|boolean',
             'sales_platform.as_mobile_post_login_screen' => 'sometimes|in:module_home,operations_dashboard',
             'sales_platform.append_same_day_customer_orders' => 'sometimes|boolean',
             'sales_platform.enable_mpesa_stk' => 'sometimes|boolean',
