@@ -2100,6 +2100,7 @@ class MobileSalesApiTest extends TestCase
             ->getJson("/api/v1/mobile/orders/{$sale->id}")
             ->assertOk()
             ->assertJsonPath('can_collect_payment', true)
+            ->assertJsonPath('can_collect_partial_payment', true)
             ->assertJsonPath('balance_due', 1000);
 
         $this->withToken($token)
@@ -2229,7 +2230,8 @@ class MobileSalesApiTest extends TestCase
         $this->withToken($token)
             ->getJson("/api/v1/mobile/orders/{$sale->id}?all_channels=1")
             ->assertOk()
-            ->assertJsonPath('can_collect_payment', false);
+            ->assertJsonPath('can_collect_payment', false)
+            ->assertJsonPath('can_collect_partial_payment', false);
 
         $this->withToken($token)
             ->postJson("/api/v1/mobile/orders/{$sale->id}/payments", [

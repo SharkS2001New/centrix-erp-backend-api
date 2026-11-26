@@ -225,6 +225,16 @@ class MobileSalesService
                 ->map(function (array $row) use ($user, $workflow, $checkout, $salesSettings) {
                     $status = (string) ($row['status'] ?? '');
                     $channel = (string) ($row['channel'] ?? 'mobile');
+                    $canCollectPayment = $workflow->canCollectPaymentForOrder(
+                        $status,
+                        $channel,
+                        (string) ($row['payment_status'] ?? ''),
+                    ) && $this->allowsPostOrderPaymentCollection(
+                        $user,
+                        $salesSettings,
+                        $channel,
+                        $checkout,
+                    );
 
                     return array_merge($row, [
                         'can_edit' => false,
@@ -233,16 +243,12 @@ class MobileSalesService
                         'can_request_cancellation' => false,
                         // Explicit reprint is always allowed (unpaid / cancelled / any stage).
                         'can_print_invoice' => true,
-                        'can_collect_payment' => $workflow->canCollectPaymentForOrder(
-                            $status,
-                            $channel,
-                            (string) ($row['payment_status'] ?? ''),
-                        ) && $this->allowsPostOrderPaymentCollection(
-                            $user,
-                            $salesSettings,
-                            $channel,
-                            $checkout,
-                        ),
+                        'can_collect_payment' => $canCollectPayment,
+                        'can_collect_partial_payment' => $canCollectPayment
+                            && filter_var(
+                                $salesSettings['allow_credit_pay_now'] ?? false,
+                                FILTER_VALIDATE_BOOLEAN,
+                            ),
                         'can_convert_to_paid' => $workflow->canConvertToPaidForOrder(
                             $status,
                             $channel,
@@ -747,6 +753,7 @@ class MobileSalesService
      *     can_request_cancellation: bool,
      *     can_print_invoice: bool,
      *     can_collect_payment: bool,
+     *     can_collect_partial_payment: bool,
      *     can_return: bool
      * }
      */
@@ -763,6 +770,18 @@ class MobileSalesService
         $balanceDue = round((float) $sale->order_total - (float) ($sale->amount_paid ?? 0), 2);
         $checkout = app(MobileCheckoutSettings::class);
         $salesSettings = $gate->moduleSettings('sales');
+        $canCollectPayment = $workflow->canCollectPaymentForOrder(
+            $status,
+            $channel,
+            (string) ($sale->payment_status ?? ''),
+        )
+            && $balanceDue > 0.01
+            && $this->allowsPostOrderPaymentCollection(
+                $user,
+                $salesSettings,
+                $channel,
+                $checkout,
+            );
 
         return array_merge(
             [
@@ -771,17 +790,11 @@ class MobileSalesService
                     : $this->posOrderEdit->canRestoreSaleToCart($sale, $user, $gate),
                 // Explicit reprint is always allowed (unpaid / cancelled / any stage).
                 'can_print_invoice' => true,
-                'can_collect_payment' => $workflow->canCollectPaymentForOrder(
-                    $status,
-                    $channel,
-                    (string) ($sale->payment_status ?? ''),
-                )
-                    && $balanceDue > 0.01
-                    && $this->allowsPostOrderPaymentCollection(
-                        $user,
-                        $salesSettings,
-                        $channel,
-                        $checkout,
+                'can_collect_payment' => $canCollectPayment,
+                'can_collect_partial_payment' => $canCollectPayment
+                    && filter_var(
+                        $salesSettings['allow_credit_pay_now'] ?? false,
+                        FILTER_VALIDATE_BOOLEAN,
                     ),
                 'can_convert_to_paid' => $workflow->canConvertToPaidForOrder(
                     $status,
