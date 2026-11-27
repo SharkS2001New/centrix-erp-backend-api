@@ -57,7 +57,14 @@ class ImportProductsJob implements ShouldQueue
             }
 
             $organizationId = $this->importOrganizationId($task, $user);
-            $hospitality = $this->isHospitalityOrganization($organizationId);
+            $organization = Organization::query()->findOrFail($organizationId);
+            $hospitality = IndustryRegistry::industryForProfile(
+                (string) ($organization->deployment_profile ?? ''),
+            ) === 'hospitality';
+            $adminSettings = is_array($organization->module_settings['admin'] ?? null)
+                ? $organization->module_settings['admin']
+                : [];
+            $allowDuplicateProductNames = (bool) ($adminSettings['allow_duplicate_product_names'] ?? false);
             $created = 0;
             $skipped = 0;
             $failures = [];
@@ -96,17 +103,25 @@ class ImportProductsJob implements ShouldQueue
 
                         continue;
                     }
-                    if (isset($seenNames[$nameScopeKey])) {
+                    if (! $allowDuplicateProductNames && isset($seenNames[$nameScopeKey])) {
                         $skipped++;
 
                         continue;
                     }
 
-                    if ($this->productAlreadyExists($organizationId, $codeKey, $nameKey, $catalogBranchId)) {
+                    if ($this->productAlreadyExists(
+                        $organizationId,
+                        $codeKey,
+                        $nameKey,
+                        $catalogBranchId,
+                        $allowDuplicateProductNames,
+                    )) {
                         if ($codeKey !== '') {
                             $seenCodes[$codeKey] = true;
                         }
-                        $seenNames[$nameScopeKey] = true;
+                        if (! $allowDuplicateProductNames) {
+                            $seenNames[$nameScopeKey] = true;
+                        }
                         $skipped++;
 
                         continue;
@@ -136,7 +151,9 @@ class ImportProductsJob implements ShouldQueue
                     if ($codeKey !== '') {
                         $seenCodes[$codeKey] = true;
                     }
-                    $seenNames[$nameScopeKey] = true;
+                    if (! $allowDuplicateProductNames) {
+                        $seenNames[$nameScopeKey] = true;
+                    }
                     $created++;
                 } catch (\Throwable $e) {
                     if ($this->shouldSkipDuplicateImport($e)) {
@@ -203,6 +220,7 @@ class ImportProductsJob implements ShouldQueue
         string $codeKey,
         string $nameKey,
         ?int $catalogBranchId,
+        bool $allowDuplicateProductNames = false,
     ): bool {
         if ($codeKey !== '') {
             $byCode = Product::withTrashed()
@@ -214,7 +232,7 @@ class ImportProductsJob implements ShouldQueue
             }
         }
 
-        if ($nameKey === '') {
+        if ($allowDuplicateProductNames || $nameKey === '') {
             return false;
         }
 
@@ -231,13 +249,6 @@ class ImportProductsJob implements ShouldQueue
         }
 
         return $byName->exists();
-    }
-
-    protected function isHospitalityOrganization(int $organizationId): bool
-    {
-        $profile = (string) (Organization::query()->whereKey($organizationId)->value('deployment_profile') ?? '');
-
-        return IndustryRegistry::industryForProfile($profile) === 'hospitality';
     }
 
     /** @param array<string, mixed> $row

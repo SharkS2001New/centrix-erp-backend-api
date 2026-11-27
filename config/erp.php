@@ -377,6 +377,7 @@ return [
         'admin' => [
             'enable_advanced_data_import',
             'advanced_data_import_pages',
+            'allow_duplicate_product_names',
         ],
         'inventory' => [
             'reserve_stock_on_cart',
@@ -1063,6 +1064,7 @@ return [
         'admin' => [
             'enable_advanced_data_import' => false,
             'advanced_data_import_pages' => [],
+            'allow_duplicate_product_names' => false,
         ],
         /** Admin → Local printing — org-wide browser vs QZ Tray defaults. */
         'local_printing' => [

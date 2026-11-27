@@ -723,6 +723,7 @@ class OrganizationPlatformConfigService
             'enable_investors' => false,
             'enable_advanced_data_import' => false,
             'advanced_data_import_pages' => AdvancedDataImportPageRegistry::defaultEnabledMap(),
+            'allow_duplicate_product_names' => false,
             'stock_deduct_on' => [
                 'pos' => 'order_created',
                 'mobile' => 'order_completed',
@@ -870,6 +871,7 @@ class OrganizationPlatformConfigService
                 || ($org->enabled_modules['investors'] ?? false)),
             'enable_advanced_data_import' => (bool) ($admin['enable_advanced_data_import'] ?? false),
             'advanced_data_import_pages' => $importPages,
+            'allow_duplicate_product_names' => (bool) ($admin['allow_duplicate_product_names'] ?? false),
             'stock_deduct_on' => $this->normalizeStockDeductOn(
                 $sales['stock_deduct_on'] ?? null,
                 (bool) ($sales['show_checkout_on_create_order'] ?? true),

@@ -40,6 +40,7 @@ class SetupProfileMenuService
         'enable_investors',
         'enable_advanced_data_import',
         'advanced_data_import_pages',
+        'allow_duplicate_product_names',
         'hospitality_services',
         'hospitality_payment_workflow',
         'hotel_pos_payment_methods',

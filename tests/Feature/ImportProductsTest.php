@@ -154,6 +154,81 @@ class ImportProductsTest extends TestCase
         );
     }
 
+    public function test_org_setting_allows_product_imports_with_duplicate_names_but_not_codes(): void
+    {
+        $admin = User::query()->where('username', 'admin')->firstOrFail();
+        $organizationId = (int) $admin->organization_id;
+        [$category, $subcategory, $uom] = $this->catalogFixtures($organizationId);
+
+        $existingProduct = BackgroundTask::createPending(
+            'product_import',
+            $organizationId,
+            (int) $admin->id,
+            [
+                'rows' => [
+                    [
+                        'product_code' => 'ALLOW-DUP-EXISTING',
+                        'product_name' => 'Duplicate Name Import',
+                        'category_name' => $category->category_name,
+                        'subcategory_name' => $subcategory->subcategory_name,
+                        'measure_name' => $uom->full_name,
+                        'unit_price' => 70,
+                    ],
+                ],
+            ],
+        );
+        $this->app->call([new ImportProductsJob($existingProduct->id), 'handle']);
+
+        $organization = Organization::query()->findOrFail($organizationId);
+        $moduleSettings = is_array($organization->module_settings) ? $organization->module_settings : [];
+        $adminSettings = is_array($moduleSettings['admin'] ?? null) ? $moduleSettings['admin'] : [];
+        $moduleSettings['admin'] = [...$adminSettings, 'allow_duplicate_product_names' => true];
+        $organization->forceFill(['module_settings' => $moduleSettings])->save();
+
+        $task = BackgroundTask::createPending('product_import', $organizationId, (int) $admin->id, [
+            'rows' => [
+                [
+                    'product_code' => 'ALLOW-DUP-NAME-1',
+                    'product_name' => 'Duplicate Name Import',
+                    'category_name' => $category->category_name,
+                    'subcategory_name' => $subcategory->subcategory_name,
+                    'measure_name' => $uom->full_name,
+                    'unit_price' => 80,
+                ],
+                [
+                    'product_code' => 'ALLOW-DUP-NAME-2',
+                    'product_name' => 'Duplicate Name Import',
+                    'category_name' => $category->category_name,
+                    'subcategory_name' => $subcategory->subcategory_name,
+                    'measure_name' => $uom->full_name,
+                    'unit_price' => 90,
+                ],
+                [
+                    'product_code' => 'ALLOW-DUP-NAME-1',
+                    'product_name' => 'Different name, duplicate code',
+                    'category_name' => $category->category_name,
+                    'subcategory_name' => $subcategory->subcategory_name,
+                    'measure_name' => $uom->full_name,
+                    'unit_price' => 100,
+                ],
+            ],
+        ]);
+
+        $this->app->call([new ImportProductsJob($task->id), 'handle']);
+
+        $task->refresh();
+        $this->assertSame('completed', $task->status);
+        $this->assertSame(2, $task->result['created'] ?? null);
+        $this->assertSame(1, $task->result['skipped'] ?? null);
+        $this->assertSame(
+            3,
+            Product::query()
+                ->where('organization_id', $organizationId)
+                ->where('product_name', 'Duplicate Name Import')
+                ->count(),
+        );
+    }
+
     public function test_product_import_assigns_branch_scope_when_requested(): void
     {
         $admin = User::query()->where('username', 'admin')->firstOrFail();

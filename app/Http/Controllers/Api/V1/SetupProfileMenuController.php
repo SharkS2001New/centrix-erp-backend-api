@@ -77,6 +77,7 @@ class SetupProfileMenuController extends Controller
             'sales_platform.enable_advanced_data_import' => 'sometimes|boolean',
             'sales_platform.advanced_data_import_pages' => 'sometimes|array',
             'sales_platform.advanced_data_import_pages.*' => 'sometimes|boolean',
+            'sales_platform.allow_duplicate_product_names' => 'sometimes|boolean',
             'sales_platform.hospitality_services' => 'sometimes|array',
             'sales_platform.hospitality_services.*' => 'sometimes|boolean',
             'sales_platform.hospitality_payment_workflow' => 'sometimes|array',

@@ -27,7 +27,7 @@ class OrganizationPlatformConfigServiceTest extends TestCase
                 ],
                 'finance' => [],
                 'ai' => [],
-                'admin' => [],
+                'admin' => ['allow_duplicate_product_names' => true],
                 'inventory' => [],
             ],
         ]);
@@ -39,6 +39,7 @@ class OrganizationPlatformConfigServiceTest extends TestCase
         $this->assertSame('order_completed', $config['stock_deduct_on']['mobile']);
         $this->assertSame('order_completed', $config['stock_deduct_on']['backend']);
         $this->assertTrue($config['require_as_mobile_till_float']);
+        $this->assertTrue($config['allow_duplicate_product_names']);
         $this->assertSame(7, $config['orders_list_default_days']);
         $this->assertTrue($config['enable_shop_debtors']);
         $this->assertSame(30, $config['shop_debtors_default_days']);

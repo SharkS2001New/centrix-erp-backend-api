@@ -915,6 +915,7 @@ class OrganizationProvisionController extends Controller
             'sales_platform.enable_advanced_data_import' => 'sometimes|boolean',
             'sales_platform.advanced_data_import_pages' => 'sometimes|array',
             'sales_platform.advanced_data_import_pages.*' => 'sometimes|boolean',
+            'sales_platform.allow_duplicate_product_names' => 'sometimes|boolean',
             'sales_platform.stock_deduct_on' => 'sometimes',
             'sales_platform.stock_deduct_on.pos' => 'sometimes|in:order_created,order_completed,trip_pick,trip_load,trip_depart',
             'sales_platform.stock_deduct_on.mobile' => 'sometimes|in:order_created,order_completed,trip_pick,trip_load,trip_depart',
