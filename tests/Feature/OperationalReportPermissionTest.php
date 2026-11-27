@@ -87,6 +87,28 @@ class OperationalReportPermissionTest extends TestCase
             ->assertOk();
     }
 
+    public function test_backoffice_order_creator_can_load_eod_and_payment_breakdown_without_external_pos(): void
+    {
+        Organization::query()->where('company_code', 'DEMO')->update([
+            'enabled_modules' => [
+                'sales' => true,
+                'sales.backend' => true,
+                'sales.pos' => false,
+                'sales.reports' => true,
+            ],
+        ]);
+
+        $user = $this->createRoleUser(['sales.orders.create'], 'order_creator');
+        Sanctum::actingAs($user);
+
+        $this->getJson('/api/v1/reports/eod-report?sale_date='.now()->toDateString().'&per_page=5')
+            ->assertOk();
+        $this->getJson(
+            '/api/v1/reports/payments-breakdown?from_date='.now()->toDateString().'&to_date='.now()->toDateString()
+        )->assertOk();
+        $this->getJson('/api/v1/reports/till-sessions')->assertForbidden();
+    }
+
     public function test_inventory_permission_can_load_stock_on_hand_without_reports_hub(): void
     {
         Organization::query()->where('company_code', 'DEMO')->update([

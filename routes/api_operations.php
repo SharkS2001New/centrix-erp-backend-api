@@ -480,11 +480,12 @@ Route::middleware('auth:sanctum')->group(function () {
         });
 
         // POS operational screens (e.g. /sales/end-of-day) use these report endpoints.
-        Route::middleware('erp.permission:reports.view|pos.end_of_day.view|pos.till|pos.terminal.view')->group(function () {
+        Route::middleware('erp.permission:reports.view|pos.end_of_day.view|pos.till|pos.terminal.view|sales.orders.create')->group(function () {
             Route::get('eod-cashier', [ReportController::class, 'eodCashier']);
             Route::get('eod-report', [ReportController::class, 'eodReport']);
-            Route::get('till-sessions', [ReportController::class, 'tillSessions']);
         });
+        Route::get('till-sessions', [ReportController::class, 'tillSessions'])
+            ->middleware('erp.permission:reports.view|pos.end_of_day.view|pos.till|pos.terminal.view');
 
         // Sales operational and analytics reports.
         // sales.create covers AS / mobile reps who can sell but lack reports.view.
@@ -601,8 +602,9 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::get('top-debtors', [ReportController::class, 'topDebtors']);
             Route::get('invoice-payments', [ReportController::class, 'invoicePayments']);
             Route::get('credit-outstanding', [ReportController::class, 'creditOutstanding']);
-            Route::get('payments-breakdown', [ReportController::class, 'paymentsBreakdown']);
         });
+        Route::get('payments-breakdown', [ReportController::class, 'paymentsBreakdown'])
+            ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|sales.orders.create');
 
         // Hotel & Bar / AS shop expenses report — do not require the Accounting app.
         Route::get('expenses', [ReportController::class, 'expenses'])

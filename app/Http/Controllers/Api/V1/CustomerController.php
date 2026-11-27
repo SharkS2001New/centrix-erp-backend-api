@@ -209,6 +209,7 @@ class CustomerController extends BaseResourceController
             if (empty($data['branch_id']) && $user?->branch_id) {
                 $data['branch_id'] = (int) $user->branch_id;
             }
+            $data['created_by'] = (int) $user->id;
 
             return Customer::create($data);
         });
@@ -222,6 +223,7 @@ class CustomerController extends BaseResourceController
         $data = $this->normalizeCustomerPayload($request->validate(
             $this->customerRules($this->fillableFields(), partial: true, request: $request),
         ));
+        unset($data['created_by']);
         $gate = $this->erp->gateForUser($request->user());
         $data = $this->customerRoutePolicy->applyDistributionCustomerRules($data, $gate, $customer);
 

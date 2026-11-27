@@ -16,6 +16,21 @@ class CustomerOrganizationScopeTest extends TestCase
 {
     use RefreshesErpDatabase;
 
+    public function test_customer_creation_records_the_authenticated_user_as_creator(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+
+        $this->postJson('/api/v1/customers', [
+            'customer_name' => 'Mobile API Customer',
+            'customer_type' => 'regular',
+            'phone_number' => '0700999888',
+            'created_by' => $user->id + 1,
+        ])
+            ->assertCreated()
+            ->assertJsonPath('created_by', $user->id);
+    }
+
     public function test_customer_routes_are_scoped_to_the_authenticated_users_organization(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
