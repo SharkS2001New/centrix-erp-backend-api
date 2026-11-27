@@ -707,6 +707,9 @@ class ProductController extends BaseResourceController
     {
         $query = Product::query()->whereNull('deleted_at');
         $user = $request->user();
+        $repScopedStock = $user
+            && $this->repStock->enabledFor($user)
+            && ! $this->repStock->isOrganizationAdmin($user);
         if ($user) {
             $this->catalogScope->scopeForUser($query, $user, $request);
         }
