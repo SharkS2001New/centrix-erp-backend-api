@@ -281,6 +281,16 @@ class PackageFeatureCatalog
      */
     public function expandAllowedWithOrganizationApplications(array $allowed, ?Organization $org): array
     {
+        if ($org && isset($allowed['centrix_as_mobile.app'])) {
+            $industry = IndustryRegistry::industryForProfile((string) ($org->deployment_profile ?? ''));
+            foreach ($this->featureIdsForApplication('centrix_as_mobile', $industry) as $featureId) {
+                if (str_starts_with($featureId, 'centrix_as_mobile.')
+                    && str_ends_with($featureId, '_card')) {
+                    $allowed[$featureId] = true;
+                }
+            }
+        }
+
         if (! $org || ! is_array($org->enabled_modules) || $org->enabled_modules === []) {
             return $allowed;
         }

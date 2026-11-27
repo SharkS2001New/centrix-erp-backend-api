@@ -30,6 +30,7 @@ return [
             // Permission application IDs shown in Roles & permissions for this industry.
             'permission_application_ids' => [
                 'pos',
+                'centrix_as_mobile',
                 'mobile',
                 'manager',
                 'backoffice',

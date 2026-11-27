@@ -42,6 +42,13 @@ class HospitalityPosTest extends TestCase
     {
         $suffix = $notCode ? 'B' : 'A';
         $code = 'BARTEST'.$suffix;
+        $name = 'Bar Test Drink '.$suffix;
+
+        return $this->makeBarSellableProduct($code, $name);
+    }
+
+    protected function makeBarSellableProduct(string $code, string $name): Product
+    {
         $existing = Product::query()
             ->where('organization_id', $this->org->id)
             ->where('product_code', $code)
@@ -69,7 +76,7 @@ class HospitalityPosTest extends TestCase
         $product = $template->replicate(['id', 'product_code', 'image_path', 'deleted_at', 'deleted_by']);
         $product->exists = false;
         $product->product_code = $code;
-        $product->product_name = 'Bar Test Drink '.$suffix;
+        $product->product_name = $name;
         $product->unit_price = 150;
         $product->subcategory_id = $drinksSub->id;
         $product->sell_on_bar = true;
@@ -78,6 +85,26 @@ class HospitalityPosTest extends TestCase
         $product->save();
 
         return $product->fresh();
+    }
+
+    public function test_catalog_prioritizes_last_four_digit_code_matches_over_name_matches(): void
+    {
+        $codeMatch = $this->makeBarSellableProduct('SEARCH1234', 'Zulu Code Match');
+        $nameMatch = $this->makeBarSellableProduct('SEARCHNAME9', 'Alpha 1234 Name Match');
+        OrganizationCache::forget(
+            (int) $this->org->id,
+            sprintf('hotel_pos.sold_qty:d%d', HospitalityPosCatalogService::POPULAR_DAYS_DEFAULT),
+        );
+
+        $items = $this->getJson('/api/v1/hospitality/pos/catalog?q=1234&per_page=100')
+            ->assertOk()
+            ->json('items');
+        $codes = array_column($items, 'product_code');
+
+        $this->assertLessThan(
+            array_search($nameMatch->product_code, $codes, true),
+            array_search($codeMatch->product_code, $codes, true),
+        );
     }
 
     public function test_catalog_ranks_most_sold_products_first(): void

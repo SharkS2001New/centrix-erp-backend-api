@@ -3,8 +3,13 @@
 namespace Tests\Feature;
 
 use App\Models\Organization;
+use App\Models\Permission;
+use App\Models\Role;
 use App\Models\User;
+use App\Services\Erp\ErpContext;
+use App\Services\Erp\PermissionMatrixService;
 use App\Services\Mobile\MobileAppModuleAccessService;
+use Illuminate\Support\Facades\DB;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
 
@@ -36,6 +41,74 @@ class MobileAppModuleAccessTest extends TestCase
         $this->assertFalse($mobileApp['modules_locked']);
         $this->assertTrue($mobileApp['modules']['sales']['accessible']);
         $this->assertTrue($mobileApp['modules']['driver']['accessible']);
+    }
+
+    public function test_home_cards_require_their_individual_role_permissions(): void
+    {
+        PermissionMatrixService::ensure();
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $org = Organization::findOrFail($admin->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_mobile_orders' => true,
+            'enable_centrix_as_mobile' => true,
+            'as_mobile_home_cards' => [
+                'products' => true,
+                'stock' => true,
+                'end_of_day' => true,
+            ],
+        ]);
+        $modules = config('erp.profiles.small_shop.modules');
+        $modules['sales.mobile'] = true;
+        $org->forceFill([
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => $modules,
+            'module_settings' => $settings,
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+
+        $role = Role::query()->create([
+            'role_name' => 'Mobile Card Access '.uniqid(),
+            'scope' => 'branch',
+            'is_active' => true,
+        ]);
+        $permissionIds = Permission::query()
+            ->whereIn('permission_code', [
+                'centrix_as_mobile.app.access',
+                'centrix_as_mobile.products_card.view',
+                'centrix_as_mobile.end_of_day_card.view',
+            ])
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $this->assertCount(3, $permissionIds);
+        foreach ($permissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
+
+        $user = User::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $role->id,
+            'username' => 'mobile_cards_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Mobile Card User',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+
+        $gate = app(ErpContext::class)->gateForUser($user);
+        $payload = app(MobileAppModuleAccessService::class)->capabilitiesForUser($user, $gate);
+
+        $this->assertTrue($payload['home_cards']['products']['accessible']);
+        $this->assertTrue($payload['home_cards']['end_of_day']['accessible']);
+        $this->assertFalse($payload['home_cards']['stock']['accessible']);
     }
 
     public function test_non_admin_without_driver_permission_cannot_access_driver_api(): void

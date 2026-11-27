@@ -8,6 +8,7 @@ use App\Services\Auth\RoleTemplateService;
 use App\Services\Erp\ModuleRegistry;
 use App\Services\Erp\PermissionMatrixService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class RoleTemplateTest extends TestCase
@@ -61,6 +62,23 @@ class RoleTemplateTest extends TestCase
             'role_id' => $role->id,
             'permission_id' => $permissionIds->first(),
         ]);
+
+        $cardPermissionIds = Permission::query()
+            ->where('module', 'centrix_as_mobile')
+            ->where('permission_code', 'like', 'centrix_as_mobile.%_card.view')
+            ->pluck('id');
+        $this->assertCount(17, $cardPermissionIds);
+        foreach (['Centrix AS Mobile Operator', 'Hotel Cashier', 'Hotel Manager'] as $roleName) {
+            $template = Role::query()->where('role_name', $roleName)->firstOrFail();
+            $this->assertSame(
+                17,
+                DB::table('role_permissions')
+                    ->where('role_id', $template->id)
+                    ->whereIn('permission_id', $cardPermissionIds)
+                    ->count(),
+                "$roleName should keep all previously visible Centrix AS Mobile cards.",
+            );
+        }
     }
 
     public function test_supermarket_profile_recommends_cashier_not_mobile_rep(): void

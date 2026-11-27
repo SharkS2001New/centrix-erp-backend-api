@@ -13,9 +13,15 @@ class PackageFeatureCatalogTest extends TestCase
         $ids = array_column((new PackageFeatureCatalog())->forIndustry('commerce'), 'id');
 
         $this->assertContains('pos', $ids);
+        $this->assertContains('centrix_as_mobile', $ids);
         $this->assertContains('mobile', $ids);
         $this->assertContains('manager', $ids);
         $this->assertNotContains('hotel_bar_pos', $ids);
+
+        $asMobile = collect((new PackageFeatureCatalog())->forIndustry('commerce'))
+            ->firstWhere('id', 'centrix_as_mobile');
+        $featureIds = array_column($asMobile['features'] ?? [], 'id');
+        $this->assertContains('centrix_as_mobile.products_card', $featureIds);
     }
 
     public function test_features_of_an_unchecked_module_are_dropped(): void
@@ -68,5 +74,26 @@ class PackageFeatureCatalogTest extends TestCase
         $this->assertTrue($map['mobile_sales.dashboard.view']);
         $this->assertFalse($map['mobile_sales.orders.view']);
         $this->assertTrue($map['sales.create']);
+    }
+
+    public function test_centrix_as_mobile_package_access_includes_card_permission_features(): void
+    {
+        $org = new Organization();
+        $org->deployment_profile = 'small_shop';
+        $org->module_settings = [
+            'licence' => [
+                'features' => [
+                    'centrix_as_mobile' => ['centrix_as_mobile.app'],
+                ],
+            ],
+        ];
+
+        $map = (new PackageFeatureCatalog())->filterPermissionMap([
+            'centrix_as_mobile.products_card.view' => true,
+            'centrix_as_mobile.stock_card.view' => true,
+        ], $org);
+
+        $this->assertTrue($map['centrix_as_mobile.products_card.view']);
+        $this->assertTrue($map['centrix_as_mobile.stock_card.view']);
     }
 }

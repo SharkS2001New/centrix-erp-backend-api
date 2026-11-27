@@ -305,6 +305,51 @@ class SqlLikeSearch
     }
 
     /**
+     * Order product matches by code/name relevance before applying caller-specific tie-breakers.
+     *
+     * @param  EloquentBuilder<mixed>|QueryBuilder  $query
+     */
+    public static function orderProductSearch(
+        EloquentBuilder|QueryBuilder $query,
+        string $term,
+        string $codeColumn = 'products.product_code',
+        string $nameColumn = 'products.product_name',
+    ): void {
+        $term = trim($term);
+        if ($term === '') {
+            return;
+        }
+
+        $escaped = self::escape($term);
+        if (preg_match('/^\d{4}$/', $term)) {
+            $query->orderByRaw(
+                "CASE
+                    WHEN {$codeColumn} = ? THEN 0
+                    WHEN {$codeColumn} LIKE ? THEN 1
+                    WHEN {$codeColumn} LIKE ? THEN 2
+                    WHEN {$nameColumn} LIKE ? THEN 3
+                    ELSE 4
+                END",
+                [$term, $escaped.'%', '%'.$escaped, '%'.$escaped.'%'],
+            );
+
+            return;
+        }
+
+        $query->orderByRaw(
+            "CASE
+                WHEN {$codeColumn} = ? THEN 0
+                WHEN {$codeColumn} LIKE ? THEN 1
+                WHEN {$nameColumn} LIKE ? THEN 2
+                WHEN {$codeColumn} LIKE ? THEN 3
+                WHEN {$nameColumn} LIKE ? THEN 4
+                ELSE 5
+            END",
+            [$term, $escaped.'%', $escaped.'%', '%'.$escaped.'%', '%'.$escaped.'%'],
+        );
+    }
+
+    /**
      * Exact unit-price match for money-like search tokens (e.g. 6300, 6,300.00, KES 2500).
      *
      * @param  EloquentBuilder<mixed>|QueryBuilder  $inner

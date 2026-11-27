@@ -125,7 +125,7 @@ class RolePermissionTest extends TestCase
         $applications = collect($res->json('applications'));
 
         $this->assertSame(
-            ['pos', 'mobile', 'manager', 'backoffice', 'accounting', 'hr', 'distribution', 'admin'],
+            ['pos', 'centrix_as_mobile', 'mobile', 'manager', 'backoffice', 'accounting', 'hr', 'distribution', 'admin'],
             $applications->pluck('id')->all(),
         );
         $this->assertFalse($applications->contains(fn (array $app) => ($app['id'] ?? '') === 'hotel_bar_pos'));

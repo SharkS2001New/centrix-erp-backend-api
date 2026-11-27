@@ -34,10 +34,12 @@ class OrganizationCompanyProfileTest extends TestCase
             'org_name' => 'Updated Demo Name',
             'primary_tel' => '0711222333',
             'org_address' => 'Updated address line',
+            'additional_info' => 'Dealers in: Mobile Phones, Accessories, TVs.',
         ])->assertOk()
             ->assertJsonPath('organization.org_name', 'Updated Demo Name')
             ->assertJsonPath('organization.primary_tel', '0711222333')
-            ->assertJsonPath('organization.org_address', 'Updated address line');
+            ->assertJsonPath('organization.org_address', 'Updated address line')
+            ->assertJsonPath('organization.additional_info', 'Dealers in: Mobile Phones, Accessories, TVs.');
     }
 
     public function test_org_admin_can_upload_company_logo_via_profile_route(): void

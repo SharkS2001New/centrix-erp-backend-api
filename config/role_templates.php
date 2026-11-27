@@ -7,6 +7,26 @@
  * `industries` so Retail & Distribution vs Hotel & Hospitality stay separate
  * in role pickers and provisioning recommendations.
  */
+$centrixAsMobileCardPermissions = [
+    'centrix_as_mobile.products_card.view',
+    'centrix_as_mobile.suppliers_card.view',
+    'centrix_as_mobile.orders_card.view',
+    'centrix_as_mobile.debtors_card.view',
+    'centrix_as_mobile.sales_card.view',
+    'centrix_as_mobile.end_of_day_card.view',
+    'centrix_as_mobile.stock_card.view',
+    'centrix_as_mobile.purchases_card.view',
+    'centrix_as_mobile.receive_stock_card.view',
+    'centrix_as_mobile.reprint_card.view',
+    'centrix_as_mobile.returns_card.view',
+    'centrix_as_mobile.expenses_card.view',
+    'centrix_as_mobile.reconciliation_card.view',
+    'centrix_as_mobile.stock_take_card.view',
+    'centrix_as_mobile.customers_card.view',
+    'centrix_as_mobile.reports_card.view',
+    'centrix_as_mobile.repayment_card.view',
+];
+
 return [
 
     'roles' => [
@@ -93,6 +113,7 @@ return [
             'description' => 'Branch-level access to Centrix AS Mobile sales and outlet operations.',
             'permissions' => [
                 'centrix_as_mobile.app.access',
+                ...$centrixAsMobileCardPermissions,
                 'dashboard.overview.view',
                 'catalogue.products.view',
                 'sales.orders.view',
@@ -246,6 +267,7 @@ return [
                 'catalogue.products.view',
                 // Centrix AS Mobile shop (Roles app) for outlet ops
                 'centrix_as_mobile.app.access',
+                ...$centrixAsMobileCardPermissions,
             ],
         ],
 
@@ -330,6 +352,7 @@ return [
                 'hotel_bar_pos.terminal.view',
                 'hotel_bar_pos.checks.view',
                 'centrix_as_mobile.app.access',
+                ...$centrixAsMobileCardPermissions,
                 'dashboard.overview.view',
                 'dashboard.inventory.view',
                 'catalogue.products.view',

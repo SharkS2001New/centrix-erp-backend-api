@@ -129,6 +129,7 @@ class OrganizationController extends BaseResourceController
             $rules['org_name'] = 'sometimes|string|max:200';
             $rules['primary_tel'] = 'sometimes|string|max:45';
             $rules['org_address'] = 'sometimes|string|max:400';
+            $rules['additional_info'] = 'nullable|string|max:2000';
             $rules['primary_color'] = ['nullable', 'string', 'max:9', 'regex:/^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/'];
         } else {
             $rules = [
@@ -138,6 +139,7 @@ class OrganizationController extends BaseResourceController
                 'addn_tel1' => 'nullable|string|max:45',
                 'addn_tel2' => 'nullable|string|max:45',
                 'org_address' => 'sometimes|string|max:400',
+                'additional_info' => 'nullable|string|max:2000',
                 'org_pin' => 'nullable|string|max:45',
                 'vat_regno' => 'nullable|string|max:50',
                 'primary_color' => ['nullable', 'string', 'max:9', 'regex:/^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/'],

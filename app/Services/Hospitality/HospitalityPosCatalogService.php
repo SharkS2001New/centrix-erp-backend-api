@@ -226,6 +226,14 @@ class HospitalityPosCatalogService
         $orgId = (int) $org->id;
         $soldQtyByCode = $this->soldQuantitiesByCode($orgId, $days);
         $total = (clone $query)->toBase()->getCountForPagination();
+        if ($search !== '') {
+            SqlLikeSearch::orderProductSearch(
+                $query,
+                $search,
+                'products.product_code',
+                'products.product_name',
+            );
+        }
 
         $select = [
             'products.id',

@@ -14,6 +14,27 @@ use App\Support\SanctumTokenResolver;
 
 class MobileAppModuleAccessService
 {
+    /** @var array<string, string> */
+    private const HOME_CARD_PERMISSION_CODES = [
+        'products' => 'centrix_as_mobile.products_card.view',
+        'suppliers' => 'centrix_as_mobile.suppliers_card.view',
+        'orders' => 'centrix_as_mobile.orders_card.view',
+        'debtors' => 'centrix_as_mobile.debtors_card.view',
+        'sales' => 'centrix_as_mobile.sales_card.view',
+        'end_of_day' => 'centrix_as_mobile.end_of_day_card.view',
+        'stock' => 'centrix_as_mobile.stock_card.view',
+        'purchases' => 'centrix_as_mobile.purchases_card.view',
+        'receive_stock' => 'centrix_as_mobile.receive_stock_card.view',
+        'reprint' => 'centrix_as_mobile.reprint_card.view',
+        'returns' => 'centrix_as_mobile.returns_card.view',
+        'expenses' => 'centrix_as_mobile.expenses_card.view',
+        'reconciliation' => 'centrix_as_mobile.reconciliation_card.view',
+        'stock_take' => 'centrix_as_mobile.stock_take_card.view',
+        'customers' => 'centrix_as_mobile.customers_card.view',
+        'reports' => 'centrix_as_mobile.reports_card.view',
+        'repayment' => 'centrix_as_mobile.repayment_card.view',
+    ];
+
     /** @var list<string> */
     public const HOME_MODULE_KEYS = [
         'menu_items',
@@ -95,20 +116,30 @@ class MobileAppModuleAccessService
             ],
             // CentrixAsMobile home tiles — mirrors Platform Admin hotel/setup customization.
             'home_modules' => $homeModules,
-            'home_cards' => $this->homeCardsForUser($gate, $homeModules, $sales, $industry === 'hospitality'),
+            'home_cards' => $this->homeCardsForUser(
+                $user,
+                $gate,
+                $homeModules,
+                $sales,
+                $industry === 'hospitality',
+                $this->permissions->directPermissionMapForUser($user, $gate),
+            ),
         ];
     }
 
     /**
      * @param  array<string, array<string, mixed>>  $homeModules
      * @param  array<string, mixed>  $sales
+     * @param  array<string, bool>  $permissionMap
      * @return array<string, array{org_enabled: bool, user_allowed: bool, accessible: bool, disabled_message: ?string}>
      */
     protected function homeCardsForUser(
+        User $user,
         CapabilityGate $gate,
         array $homeModules,
         array $sales,
         bool $isHospitality,
+        array $permissionMap,
     ): array {
         $salesSettings = $gate->moduleSettings('sales');
         $configuredCards = is_array($salesSettings['as_mobile_home_cards'] ?? null)
@@ -149,6 +180,7 @@ class MobileAppModuleAccessService
             'orders' => [$homeModules['orders'] ?? [], 'Orders'],
             'debtors' => [$debtors, 'Debtors'],
             'sales' => [$sales, 'Sales'],
+            'end_of_day' => [$homeModules['reports'] ?? [], 'End of day'],
             'stock' => [$homeModules['kitchen_stock'] ?? [], 'Stock'],
             'purchases' => [$homeModules['receiving'] ?? [], 'Purchases'],
             'receive_stock' => [$homeModules['receiving'] ?? [], 'Receive Stock'],
@@ -167,14 +199,16 @@ class MobileAppModuleAccessService
             $module = is_array($module) ? $module : [];
             $setting = $configuredCards[$key] ?? true;
             $cardEnabled = filter_var($setting, FILTER_VALIDATE_BOOLEAN);
+            $permissionCode = self::HOME_CARD_PERMISSION_CODES[$key];
             $orgEnabled = $cardEnabled && (bool) ($module['org_enabled'] ?? false);
             $cards[$key] = $this->modulePayload(
                 orgEnabled: $orgEnabled,
-                userAllowed: (bool) ($module['user_allowed'] ?? false),
+                userAllowed: (bool) ($module['user_allowed'] ?? false)
+                    && ($user->is_admin || ($permissionMap[$permissionCode] ?? false)),
                 orgDisabledMessage: $cardEnabled
                     ? (string) ($module['disabled_message'] ?? "$label is not enabled for this organization.")
                     : "$label is disabled for this organization by Platform Admin.",
-                userDisabledMessage: (string) ($module['disabled_message'] ?? 'Your account is not authorized for CentrixAsMobile modules.'),
+                userDisabledMessage: "Your account is not authorized to view the $label card.",
             );
         }
 

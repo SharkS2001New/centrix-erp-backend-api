@@ -49,6 +49,7 @@ CREATE TABLE organizations (
     org_address     VARCHAR(400)  NOT NULL,
     org_pin         VARCHAR(45),
     vat_regno            VARCHAR(50),
+    additional_info      TEXT          NULL,
     deployment_profile   VARCHAR(60) NOT NULL DEFAULT 'wholesale_retail',
     -- Profiles: small_shop, wholesale_retail, distribution, supermarket, custom, hotel_bar, …
     enabled_modules      JSON          NULL,  -- override profile defaults per module key

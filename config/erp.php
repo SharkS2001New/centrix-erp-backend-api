@@ -632,6 +632,7 @@ return [
                 'suppliers' => true,
                 'orders' => true,
                 'sales' => true,
+                'end_of_day' => true,
                 'stock' => true,
                 'purchases' => true,
                 'receive_stock' => true,
