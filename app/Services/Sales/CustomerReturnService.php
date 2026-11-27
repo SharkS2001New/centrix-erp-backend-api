@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\V1\Operations\Concerns\HandlesInventory;
 use App\Models\CreditNote;
 use App\Models\CustomerReturn;
 use App\Models\CustomerReturnLine;
+use App\Models\InventoryTransaction;
 use App\Models\Organization;
 use App\Models\Product;
 use App\Models\ReturnRecord;
