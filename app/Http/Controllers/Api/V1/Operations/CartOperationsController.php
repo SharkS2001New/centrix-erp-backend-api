@@ -2475,18 +2475,18 @@ class CartOperationsController extends Controller
         );
     }
 
-    /**
-     * AS mobile login creates channel=pos carts with order_source=mobile.
-     * Discount / unit-price toggles must follow the cart channel (POS), not the login source.
-     */
+    /** Resolve create-order versus external POS discount settings for AS Mobile carts. */
     protected function discountOrderSourceForCart(TemporaryCart $cart): string
     {
         $channel = strtolower(trim((string) ($cart->channel ?? '')));
+        $source = strtolower(trim((string) ($cart->order_source ?? '')));
+        if ($channel === 'pos' && $source === 'mobile') {
+            return 'mobile';
+        }
         if ($channel === 'pos') {
             return 'pos';
         }
 
-        $source = strtolower(trim((string) ($cart->order_source ?? '')));
         if ($source !== '') {
             return $source;
         }
@@ -2497,6 +2497,10 @@ class CartOperationsController extends Controller
     protected function discountChannelForCart(TemporaryCart $cart): string
     {
         $channel = strtolower(trim((string) ($cart->channel ?? '')));
+        $source = strtolower(trim((string) ($cart->order_source ?? '')));
+        if ($channel === 'pos' && $source === 'mobile') {
+            return 'mobile';
+        }
         if ($channel === 'backoffice' || $channel === 'whatsapp') {
             return 'backend';
         }

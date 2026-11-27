@@ -93,13 +93,16 @@ class DiscountApprovalService
     public function salesChannelFromCart(TemporaryCart $cart): string
     {
         $channel = trim((string) ($cart->channel ?? ''));
+        $source = strtolower(trim((string) ($cart->order_source ?? '')));
+        if (strtolower($channel) === 'pos' && $source === 'mobile') {
+            return 'mobile';
+        }
+
         if ($channel !== '') {
             $normalized = strtolower($channel);
 
             return in_array($normalized, ['backoffice', 'whatsapp'], true) ? 'backend' : $normalized;
         }
-
-        $source = strtolower(trim((string) ($cart->order_source ?? 'backend')));
 
         return match ($source) {
             'backoffice', 'whatsapp' => 'backend',

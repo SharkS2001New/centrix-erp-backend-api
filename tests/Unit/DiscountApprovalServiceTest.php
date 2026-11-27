@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use App\Models\TemporaryCart;
 use App\Models\User;
 use App\Services\Sales\DiscountApprovalService;
 use Tests\TestCase;
@@ -80,6 +81,37 @@ class DiscountApprovalServiceTest extends TestCase
         $this->assertFalse($service->allowsManualLineDiscount($base, 'backoffice'));
         $this->assertTrue($service->allowsManualLineDiscount($base, 'pos'));
         $this->assertFalse($service->allowsManualLineDiscount($base, 'mobile'));
+    }
+
+    public function test_mobile_manual_line_discount_uses_create_order_settings(): void
+    {
+        $service = app(DiscountApprovalService::class);
+        $settings = [
+            'allow_discounts' => true,
+            'allow_edit_line_discount' => true,
+            'discount_approval_enabled_mobile' => false,
+            'discount_approval_enabled_backoffice' => false,
+        ];
+
+        $this->assertTrue($service->allowsManualLineDiscount($settings, 'mobile'));
+
+        $settings['allow_discounts'] = false;
+        $this->assertFalse($service->allowsManualLineDiscount($settings, 'mobile'));
+
+        $settings['allow_discounts'] = true;
+        $settings['allow_edit_line_discount'] = false;
+        $this->assertFalse($service->allowsManualLineDiscount($settings, 'mobile'));
+    }
+
+    public function test_pos_channel_cart_with_mobile_source_uses_mobile_discount_channel(): void
+    {
+        $service = app(DiscountApprovalService::class);
+        $cart = new TemporaryCart([
+            'channel' => 'pos',
+            'order_source' => 'mobile',
+        ]);
+
+        $this->assertSame('mobile', $service->salesChannelFromCart($cart));
     }
 
     public function test_order_discount_disabled_for_staff_in_approval_mode(): void

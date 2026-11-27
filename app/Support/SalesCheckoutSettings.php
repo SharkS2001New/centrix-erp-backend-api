@@ -37,9 +37,10 @@ class SalesCheckoutSettings
             return ! empty($sales['allow_pos_edit_line_discount']);
         }
 
-        // Mobile never uses the ERP "allow manual line discount" toggle — only mobile approval.
+        // AS Mobile uses the create-order product and manual-discount settings.
         if ($source === 'mobile') {
-            return false;
+            return ! empty($sales['allow_discounts'])
+                && ! empty($sales['allow_edit_line_discount']);
         }
 
         return ! empty($sales['allow_edit_line_discount']);
