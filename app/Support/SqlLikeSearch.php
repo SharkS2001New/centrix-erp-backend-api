@@ -336,6 +336,12 @@ class SqlLikeSearch
             return false;
         }
 
+        // Four numeric digits are commonly used to search the end of a scanned barcode.
+        // Let normal substring search include suffix matches even if a short SKU exists.
+        if (preg_match('/^\d{4}$/', $term)) {
+            return false;
+        }
+
         $exists = (clone $query)->where($codeColumn, $term)->limit(1)->exists();
         if (! $exists) {
             return false;

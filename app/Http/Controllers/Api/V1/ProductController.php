@@ -385,6 +385,30 @@ class ProductController extends BaseResourceController
         if ($searchTerm !== '' && ! $hasExplicitSort) {
             if ($exactCodeMatch) {
                 $query->orderBy('products.product_code');
+            } elseif (preg_match('/^\d{4}$/', $searchTerm)) {
+                $escaped = SqlLikeSearch::escape($searchTerm);
+                $query->orderByRaw(
+                    'CASE
+                        WHEN products.product_code = ? THEN 0
+                        WHEN products.product_code LIKE ? THEN 1
+                        WHEN products.product_code LIKE ? THEN 2
+                        WHEN products.product_name LIKE ? THEN 3
+                        WHEN products.product_name LIKE ? THEN 4
+                        ELSE 5
+                    END',
+                    [
+                        $searchTerm,
+                        $escaped.'%',
+                        '%'.$escaped,
+                        '%'.$escaped.'%',
+                        '%'.$escaped.'%',
+                    ],
+                )
+                    ->orderByRaw(
+                        '(COALESCE(products.stock_in_shop, 0) + COALESCE(products.stock_in_store, 0)) DESC',
+                    )
+                    ->orderBy('products.product_name')
+                    ->orderBy('products.product_code');
             } else {
                 $escaped = SqlLikeSearch::escape($searchTerm);
                 $query->orderByRaw(

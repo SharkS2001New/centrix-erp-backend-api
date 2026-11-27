@@ -49,6 +49,14 @@ class SqlLikeSearchTest extends TestCase
         $this->assertSame(2, count($bindings));
     }
 
+    public function test_apply_product_search_matches_last_four_numeric_code_digits(): void
+    {
+        $query = DB::table('products');
+        SqlLikeSearch::applyProductSearch($query, '7890');
+
+        $this->assertContains('%7890%', $query->getBindings());
+    }
+
     public function test_apply_product_search_name_phrase_uses_contains_on_name_and_code(): void
     {
         $query = DB::table('products');

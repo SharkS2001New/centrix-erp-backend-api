@@ -173,6 +173,16 @@ class MobileProductStockDisplayTest extends TestCase
             $user->branch()->value('branch_name'),
             $row['branch_name'] ?? null,
         );
+
+        $codeSuffix = substr((string) $product->product_code, -4);
+        $suffixRows = $this->withToken($token)
+            ->getJson('/api/v1/products?q='.urlencode($codeSuffix).'&per_page=200')
+            ->assertOk()
+            ->json('data');
+        $this->assertContains(
+            $product->product_code,
+            collect($suffixRows)->pluck('product_code')->all(),
+        );
     }
 
     public function test_mobile_product_list_includes_out_of_stock_when_configured(): void

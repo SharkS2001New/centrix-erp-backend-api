@@ -65,6 +65,39 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->assertTrue((bool) ($org->module_settings['sales']['allow_credit_pay_now'] ?? false));
     }
 
+    public function test_super_admin_controls_product_code_printing_per_organization(): void
+    {
+        config(['erp.allow_org_provisioning' => true]);
+        Sanctum::actingAs(User::where('username', 'superadmin')->firstOrFail());
+
+        $create = $this->postJson('/api/v1/admin/organizations/provision', [
+            'company_code' => 'RCPTCODE',
+            'org_name' => 'Receipt Code Org',
+            'org_email' => 'receipt-code@org.com',
+            'primary_tel' => '0711000044',
+            'org_address' => 'Nairobi',
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => ['sales' => true, 'sales.pos' => true],
+            'admin_username' => 'receipt_code_admin',
+            'admin_email' => 'receipt-code@org.com',
+            'admin_password' => 'password123',
+            'admin_full_name' => 'Receipt Code Admin',
+        ])->assertCreated();
+
+        $orgId = $create->json('organization.id');
+        $this->getJson("/api/v1/admin/organizations/{$orgId}")
+            ->assertOk()
+            ->assertJsonPath('sales_platform.show_product_code_on_receipt', false);
+
+        $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
+            'sales_platform' => ['show_product_code_on_receipt' => true],
+        ])->assertOk()
+            ->assertJsonPath('sales_platform.show_product_code_on_receipt', true);
+
+        $org = Organization::findOrFail($orgId);
+        $this->assertTrue((bool) ($org->module_settings['sales']['show_product_code_on_receipt'] ?? false));
+    }
+
     public function test_new_organization_has_tab_workspace_enabled_by_default(): void
     {
         config(['erp.allow_org_provisioning' => true]);
