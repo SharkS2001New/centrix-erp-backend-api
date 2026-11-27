@@ -67,8 +67,9 @@ class SaleLineQuantityDisplayService
         float $discountGiven = 0.0,
         ?float $sellingPricePerBase = null,
         ?float $storedDisplayUnitPrice = null,
+        ?float $entryQty = null,
     ): float {
-        $entryQty = $this->entryQtyFromBase($baseQty, $product, $isRetailLine);
+        $entryQty ??= $this->entryQtyFromBase($baseQty, $product, $isRetailLine);
         if ($entryQty <= 0) {
             return 0.0;
         }
@@ -104,8 +105,9 @@ class SaleLineQuantityDisplayService
         float $discountGiven,
         Product $product,
         bool $isRetailLine,
+        ?float $entryQty = null,
     ): float {
-        $entryQty = $this->entryQtyFromBase($baseQty, $product, $isRetailLine);
+        $entryQty ??= $this->entryQtyFromBase($baseQty, $product, $isRetailLine);
         if ($entryQty <= 0) {
             return 0.0;
         }

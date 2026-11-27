@@ -26,37 +26,45 @@ class RecordResponseTime
             $tracker->enableForRequest();
         }
 
+        $response = null;
+
         try {
             /** @var Response $response */
             $response = $next($request);
+
+            return $response;
         } finally {
             $tracker->disable();
-        }
 
-        $elapsedMs = max(0, (int) round((hrtime(true) - $started) / 1_000_000));
+            $elapsedMs = max(0, (int) round((hrtime(true) - $started) / 1_000_000));
 
-        $response->headers->set('X-Response-Time', $elapsedMs.'ms');
-        $response->headers->set('Server-Timing', 'app;desc="Centrix API";dur='.$elapsedMs);
-
-        if ($track) {
-            $bytes = 0;
-            if ($response->headers->has('Content-Length')) {
-                $bytes = max(0, (int) $response->headers->get('Content-Length'));
+            // When $next threw, the exception is still propagating and $response is
+            // null; the framework's handler builds the real error response later. We
+            // record the API timing with a 500 so error latency is not silently lost.
+            if ($response instanceof Response) {
+                $response->headers->set('X-Response-Time', $elapsedMs.'ms');
+                $response->headers->set('Server-Timing', 'app;desc="Centrix API";dur='.$elapsedMs);
             }
-            try {
-                app(PlatformSpeedMetricsRecorder::class)->recordApi(
-                    $request->getMethod(),
-                    $normalizer->routeKey($request),
-                    $elapsedMs,
-                    $response->getStatusCode(),
-                    $bytes,
-                );
-            } catch (\Throwable) {
-                // Never break the response for metrics.
+
+            if ($track) {
+                $status = $response instanceof Response ? $response->getStatusCode() : 500;
+                $bytes = 0;
+                if ($response instanceof Response && $response->headers->has('Content-Length')) {
+                    $bytes = max(0, (int) $response->headers->get('Content-Length'));
+                }
+                try {
+                    app(PlatformSpeedMetricsRecorder::class)->recordApi(
+                        $request->getMethod(),
+                        $normalizer->routeKey($request),
+                        $elapsedMs,
+                        $status,
+                        $bytes,
+                    );
+                } catch (\Throwable) {
+                    // Never break the response for metrics.
+                }
             }
         }
-
-        return $response;
     }
 
     public function terminate(Request $request, Response $response): void

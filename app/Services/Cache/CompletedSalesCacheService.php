@@ -268,7 +268,7 @@ class CompletedSalesCacheService
             ->whereIn('status', $statuses)
             ->where('created_at', '>=', $dayStart)
             ->where('created_at', '<', $nextDayStart)
-            ->with(['items.product', 'customer', 'cashier'])
+            ->with(['items.product.unit', 'customer', 'cashier'])
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->get();
@@ -278,9 +278,12 @@ class CompletedSalesCacheService
         }
 
         $byUserDay = [];
+        $warmed = 0;
 
         foreach ($sales as $sale) {
-            $this->warmSaleDetail($organization, $sale, $mobileService);
+            if ($this->warmSaleDetail($organization, $sale, $mobileService)) {
+                $warmed++;
+            }
 
             $cashierId = (int) ($sale->cashier_id ?? 0);
             if ($cashierId < 1) {
@@ -326,10 +329,10 @@ class CompletedSalesCacheService
             }
         }
 
-        return $sales->count();
+        return $warmed;
     }
 
-    protected function warmSaleDetail(Organization $organization, Sale $sale, MobileSalesService $mobileService): void
+    protected function warmSaleDetail(Organization $organization, Sale $sale, MobileSalesService $mobileService): bool
     {
         $orgId = (int) $organization->id;
         $saleId = (int) $sale->id;
@@ -337,7 +340,7 @@ class CompletedSalesCacheService
         try {
             $gate = app(ErpContext::class)->gateForOrganization($organization);
             $presentation = app(SaleOrderPresentationService::class);
-            $enriched = $presentation->enrichSale($sale, null, $gate);
+            $enriched = $presentation->enrichSaleForCache($sale);
             $channel = $sale->channel ?: 'backend';
             $workflow = OrderWorkflowService::forGate($gate)->forChannel($channel);
 
@@ -353,12 +356,16 @@ class CompletedSalesCacheService
 
             $this->putSaleDetail($orgId, $saleId, 'web', $webPayload);
             $this->putSaleDetail($orgId, $saleId, 'mobile', $mobileService->buildCachedOrderDetail($sale));
+
+            return true;
         } catch (\Throwable $e) {
             Log::warning('completed_sales_cache.warm_sale_failed', [
                 'organization_id' => $orgId,
                 'sale_id' => $saleId,
                 'message' => $e->getMessage(),
             ]);
+
+            return false;
         }
     }
 

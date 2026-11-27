@@ -11,11 +11,14 @@ use App\Services\Ai\AiSettingsResolver;
 use App\Services\Audit\AuditLogger;
 use App\Services\Audit\ModelChangeAuditor;
 use App\Services\Auth\PermissionCatalog;
+use App\Services\Platform\Speed\PlatformSpeedMetricsRecorder;
+use App\Services\Platform\Speed\PlatformSpeedQueryTracker;
 use App\Services\SystemIssues\SystemIssueReporter;
 use App\Support\LocalAgentTokens;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Request;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Support\Facades\DB;
@@ -40,6 +43,14 @@ class AppServiceProvider extends ServiceProvider
         // narrow routes pay a few indexed point lookups (bytes); admin / matrix
         // routes that call all() hydrate ~461 Eloquent models (~2.5 MiB).
         $this->app->scoped(PermissionCatalog::class);
+
+        // ERP Speed telemetry accrues in-memory buffers on the recorder during a
+        // request and flushes once from the middleware's terminate(). Both must be
+        // the SAME instance for a given request, otherwise terminate() flushes an
+        // empty buffer and no minute rows are written. Scoped also gives the query
+        // tracker and its injected recorder a single shared instance per request.
+        $this->app->scoped(PlatformSpeedMetricsRecorder::class);
+        $this->app->scoped(PlatformSpeedQueryTracker::class);
     }
 
     public function boot(): void
@@ -69,8 +80,29 @@ class AppServiceProvider extends ServiceProvider
         $this->enforceProductionSafety();
         $this->reportFailedQueueJobs();
         $this->applyPlatformPublicMediaStorage();
+        $this->registerPlatformSpeedQueryListener();
 
         $this->protectDestructiveDatabaseCommands();
+    }
+
+    /**
+     * Register the single DB query listener that feeds ERP Speed query fingerprints.
+     *
+     * The tracker only records once {@see PlatformSpeedQueryTracker::enableForRequest()}
+     * arms it per request, and ignores events otherwise. Registering it here (not in the
+     * middleware) ensures exactly one listener regardless of how many times the tracker is
+     * resolved. Resolving per event picks up the request-scoped instance armed by the
+     * middleware. Guarded by config so it stays off when DB listening is disabled.
+     */
+    protected function registerPlatformSpeedQueryListener(): void
+    {
+        if (! config('platform_speed.db_listen')) {
+            return;
+        }
+
+        DB::listen(function (QueryExecuted $event): void {
+            app(PlatformSpeedQueryTracker::class)->handle($event);
+        });
     }
 
     /**

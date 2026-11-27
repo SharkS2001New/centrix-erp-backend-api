@@ -856,10 +856,14 @@ class SaleController extends BaseResourceController
         if ($cache->isImmutableSale($sale)) {
             $orgId = (int) ($sale->organization_id ?? 0);
             if ($orgId > 0) {
+                // Cache a viewer-independent copy: drop the per-viewer capability
+                // flags, and null out action_request so one viewer's pending-approval
+                // presentation is never served to another from cache. The live
+                // response below still returns this viewer's real action_request.
                 $cache->putSaleDetail($orgId, (int) $sale->id, 'web', collect($payload)->except([
                     'can_edit', 'can_edit_lines', 'can_print_invoice', 'can_collect_payment',
                     'can_convert_to_paid', 'can_convert_to_unpaid',
-                ])->all());
+                ])->merge(['action_request' => null])->all());
             }
         }
 

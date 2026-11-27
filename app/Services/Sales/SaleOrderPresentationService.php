@@ -49,6 +49,22 @@ class SaleOrderPresentationService
         return $this->enrichSaleItems($this->applyPresentationAttributes($sale, $user, $pending, $settlement));
     }
 
+    /**
+     * Build a viewer-independent presentation of a sale for proactive caching.
+     *
+     * The viewer-specific attributes (pending discount action requests and their
+     * derived flags) are intentionally omitted here and attached at read time by
+     * the cache hydrators, so this must never be served directly to a user without
+     * that hydration step. Everything else — settlement totals, discounts, line
+     * display values — is identical to {@see enrichSale()}.
+     */
+    public function enrichSaleForCache(Sale $sale): Sale
+    {
+        $settlement = app(CustomerInvoiceService::class)->settlementsBySaleId([(int) $sale->id])[(int) $sale->id] ?? null;
+
+        return $this->enrichSaleItems($this->applyPresentationAttributes($sale, null, null, $settlement));
+    }
+
     public function enrichSaleItems(Sale $sale): Sale
     {
         if (! $sale->relationLoaded('items') || $sale->items->isEmpty()) {
@@ -79,6 +95,12 @@ class SaleOrderPresentationService
         $amount = (float) $item->amount;
         $discount = (float) ($item->discount_given ?? 0);
 
+        // Compute the display entry quantity once and share it across both the
+        // unit-price and per-unit-discount derivations. Each previously recomputed
+        // it, and entryQtyFromBase runs a RetailPackageSetting lookup per call for a
+        // persisted product, so this halves the package queries per presented line.
+        $entryQty = $display->entryQtyFromBase($baseQty, $product, $isRetail);
+
         $item->setAttribute(
             'display_unit_price',
             $display->displayUnitPrice(
@@ -89,11 +111,12 @@ class SaleOrderPresentationService
                 $discount,
                 (float) ($item->selling_price ?? 0),
                 $item->display_unit_price !== null ? (float) $item->display_unit_price : null,
+                $entryQty,
             ),
         );
         $item->setAttribute(
             'display_discount_per_unit',
-            $display->displayDiscountPerUnit($baseQty, $discount, $product, $isRetail),
+            $display->displayDiscountPerUnit($baseQty, $discount, $product, $isRetail, $entryQty),
         );
         $item->setAttribute(
             'display_amount',
@@ -171,16 +194,16 @@ class SaleOrderPresentationService
     }
 
     /** @return array<string, mixed>|null */
-    public function presentActionRequest(?ActionRequest $request, User $viewer): ?array
+    public function presentActionRequest(?ActionRequest $request, ?User $viewer): ?array
     {
-        if ($request === null) {
+        if ($request === null || $viewer === null) {
             return null;
         }
 
         return app(ActionRequestService::class)->presentForViewer($request, $viewer);
     }
 
-    protected function applyPresentationAttributes(Sale $sale, User $user, ?ActionRequest $pendingRequest, ?array $settlement = null): Sale
+    protected function applyPresentationAttributes(Sale $sale, ?User $user, ?ActionRequest $pendingRequest, ?array $settlement = null): Sale
     {
         if (is_array($settlement)) {
             $sale->setAttribute('amount_paid', $settlement['amount_paid']);
