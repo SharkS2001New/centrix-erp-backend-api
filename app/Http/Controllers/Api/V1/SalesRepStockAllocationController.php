@@ -50,6 +50,17 @@ class SalesRepStockAllocationController extends Controller
         if ($request->filled('product_code')) {
             $query->where('product_code', trim((string) $request->input('product_code')));
         }
+        if ($request->filled('product_codes')) {
+            $productCodes = collect(explode(',', (string) $request->input('product_codes')))
+                ->map(static fn (string $code): string => trim($code))
+                ->filter()
+                ->unique()
+                ->take(200)
+                ->values();
+            if ($productCodes->isNotEmpty()) {
+                $query->whereIn('product_code', $productCodes);
+            }
+        }
 
         $perPage = min(200, max(1, (int) $request->input('per_page', 50)));
 

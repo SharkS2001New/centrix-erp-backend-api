@@ -52,6 +52,7 @@ class StockOnHandReportService
 
         $repStockEnabled = $user !== null && $this->repStock->enabledFor($user);
         $organizationAdmin = $repStockEnabled && $this->repStock->isOrganizationAdmin($user);
+        $includeRepAllocated = $organizationAdmin && $request->boolean('include_rep_allocated');
 
         // Admin rows retain branch on-hand; rep rows are limited to allocated stock.
         $shopOnHandSql = $repStockEnabled && ! $organizationAdmin
@@ -69,6 +70,8 @@ class StockOnHandReportService
             ? "GREATEST(0, {$storeOnHandSql} - COALESCE(rep_alloc.allocated_store, 0) - COALESCE(rsrv.reserved_store, 0))"
             : "GREATEST(0, {$storeOnHandSql} - COALESCE(rsrv.reserved_store, 0))";
         $availableTotalSql = "({$shopAvailableSql} + {$storeAvailableSql})";
+        $repAllocatedShopSql = $organizationAdmin ? 'COALESCE(rep_alloc.allocated_shop, 0)' : '0';
+        $repAllocatedStoreSql = $organizationAdmin ? 'COALESCE(rep_alloc.allocated_store, 0)' : '0';
 
         $unitCostSql = $this->valuation->effectiveUnitCostExpression('p', 'br', 'lrc');
         $shopCostValueSql = $this->valuation->stockCostValueSql($shopAvailableSql, 'p', 'br', 'u', 'lrc');
@@ -195,14 +198,22 @@ class StockOnHandReportService
 
         if ($location = (string) $request->input('location', '')) {
             if ($location === 'shop') {
-                $query->whereRaw("{$shopAvailableSql} > 0");
+                if ($includeRepAllocated) {
+                    $query->whereRaw("({$shopAvailableSql} > 0 OR {$repAllocatedShopSql} > 0)");
+                } else {
+                    $query->whereRaw("{$shopAvailableSql} > 0");
+                }
             } elseif ($location === 'store') {
-                $query->whereRaw("{$storeAvailableSql} > 0");
+                if ($includeRepAllocated) {
+                    $query->whereRaw("({$storeAvailableSql} > 0 OR {$repAllocatedStoreSql} > 0)");
+                } else {
+                    $query->whereRaw("{$storeAvailableSql} > 0");
+                }
             }
         }
 
         if ($request->boolean('in_stock_only')) {
-            $query->whereRaw("{$availableTotalSql} > 0");
+            $query->whereRaw($includeRepAllocated ? "{$onHandTotalSql} > 0" : "{$availableTotalSql} > 0");
         }
 
         if ($request->boolean('out_of_stock_only')) {
@@ -224,6 +235,12 @@ class StockOnHandReportService
                 ->reorder()
                 ->select([
                     DB::raw('COUNT(*) as row_count'),
+                    DB::raw("COALESCE(SUM({$shopOnHandSql}), 0) as shop_quantity"),
+                    DB::raw("COALESCE(SUM({$storeOnHandSql}), 0) as store_quantity"),
+                    DB::raw("COALESCE(SUM({$shopAvailableSql}), 0) as available_shop_quantity"),
+                    DB::raw("COALESCE(SUM({$storeAvailableSql}), 0) as available_store_quantity"),
+                    DB::raw("COALESCE(SUM({$repAllocatedShopSql}), 0) as rep_allocated_shop"),
+                    DB::raw("COALESCE(SUM({$repAllocatedStoreSql}), 0) as rep_allocated_store"),
                     DB::raw("COALESCE(SUM({$shopCostValueSql}), 0) as shop_cost_value"),
                     DB::raw("COALESCE(SUM({$storeCostValueSql}), 0) as store_cost_value"),
                     DB::raw("COALESCE(SUM({$totalCostValueSql}), 0) as total_cost_value"),
@@ -232,6 +249,12 @@ class StockOnHandReportService
 
             $summary = [
                 'row_count' => (int) ($summaryRaw->row_count ?? 0),
+                'shop_quantity' => (float) ($summaryRaw->shop_quantity ?? 0),
+                'store_quantity' => (float) ($summaryRaw->store_quantity ?? 0),
+                'available_shop_quantity' => (float) ($summaryRaw->available_shop_quantity ?? 0),
+                'available_store_quantity' => (float) ($summaryRaw->available_store_quantity ?? 0),
+                'rep_allocated_shop' => (float) ($summaryRaw->rep_allocated_shop ?? 0),
+                'rep_allocated_store' => (float) ($summaryRaw->rep_allocated_store ?? 0),
                 'shop_cost_value' => round((float) ($summaryRaw->shop_cost_value ?? 0), 2),
                 'store_cost_value' => round((float) ($summaryRaw->store_cost_value ?? 0), 2),
                 'total_cost_value' => round((float) ($summaryRaw->total_cost_value ?? 0), 2),

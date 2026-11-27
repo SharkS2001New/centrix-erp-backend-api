@@ -58,6 +58,14 @@ class SalesRepStockAllocationTest extends TestCase
     {
         $allocation = $this->allocate(5);
 
+        $this->getJson('/api/v1/sales/rep-stock-allocations?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_codes' => $this->product->product_code,
+        ]))
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.product_code', $this->product->product_code);
+
         $this->getJson('/api/v1/sales/rep-stock-allocations/movements?'.http_build_query([
             'branch_id' => $this->branchId,
             'product_code' => $this->product->product_code,
@@ -125,6 +133,33 @@ class SalesRepStockAllocationTest extends TestCase
             'branch_id' => $this->branchId,
             'product_code' => $this->product->product_code,
         ]))->assertOk();
+    }
+
+    public function test_stock_on_hand_lists_fully_allocated_items_with_rep_totals_when_requested(): void
+    {
+        $this->allocate(20);
+        $filters = [
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'in_stock_only' => 1,
+            'location' => 'shop',
+        ];
+
+        $this->getJson('/api/v1/reports/stock-on-hand?'.http_build_query($filters))
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+
+        $report = $this->getJson('/api/v1/reports/stock-on-hand?'.http_build_query([
+            ...$filters,
+            'include_rep_allocated' => 1,
+        ]))
+            ->assertOk()
+            ->assertJsonCount(1, 'data');
+        $this->assertEquals(20, (float) $report->json('data.0.rep_allocated_shop'));
+        $this->assertEquals(0, (float) $report->json('data.0.available_shop_quantity'));
+        $this->assertEquals(20, (float) $report->json('summary.rep_allocated_shop'));
+        $this->assertEquals(0, (float) $report->json('summary.available_shop_quantity'));
+        $this->assertEquals(20, (float) $report->json('summary.shop_quantity'));
     }
 
     public function test_rep_sale_decrements_allocation_and_physical_stock_and_reversal_restores_both(): void
