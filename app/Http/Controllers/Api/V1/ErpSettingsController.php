@@ -134,6 +134,7 @@ class ErpSettingsController extends Controller
             'allow_credit_pay_now',
             'show_checkout_on_create_order',
             'enable_checkout_customer_name',
+            'enable_checkout_customer_phone',
             'enable_pos_auto_continue_after_print',
             'retail_shop_wholesale_store_stock',
             'add_route_markup_prices',
@@ -345,6 +346,9 @@ class ErpSettingsController extends Controller
             fn ($key) => in_array($key, $salesKeys, true),
             ARRAY_FILTER_USE_KEY
         ));
+        $nextSales['enable_checkout_customer_phone'] =
+            (bool) ($nextSales['enable_checkout_customer_name'] ?? false)
+            && (bool) ($nextSales['enable_checkout_customer_phone'] ?? false);
         if (($nextSales['enable_shop_debtors'] ?? true) === false) {
             $nextSales['enable_credit_payment'] = false;
         }

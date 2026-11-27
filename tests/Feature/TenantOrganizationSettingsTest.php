@@ -60,6 +60,32 @@ class TenantOrganizationSettingsTest extends TestCase
             ->assertJsonPath('sales.allow_credit_pay_now', true);
     }
 
+    public function test_customer_phone_checkout_setting_persists_and_requires_customer_name(): void
+    {
+        $orgAdmin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($orgAdmin);
+
+        $this->patchJson('/api/v1/erp/settings/sales', [
+            'enable_checkout_customer_name' => true,
+            'enable_checkout_customer_phone' => true,
+        ])
+            ->assertOk()
+            ->assertJsonPath('sales.enable_checkout_customer_name', true)
+            ->assertJsonPath('sales.enable_checkout_customer_phone', true);
+
+        $this->getJson('/api/v1/erp/settings/sales')
+            ->assertOk()
+            ->assertJsonPath('sales.enable_checkout_customer_phone', true);
+
+        $this->patchJson('/api/v1/erp/settings/sales', [
+            'enable_checkout_customer_name' => false,
+            'enable_checkout_customer_phone' => true,
+        ])
+            ->assertOk()
+            ->assertJsonPath('sales.enable_checkout_customer_name', false)
+            ->assertJsonPath('sales.enable_checkout_customer_phone', false);
+    }
+
     public function test_org_admin_can_update_print_typography_settings(): void
     {
         $orgAdmin = User::where('username', 'admin')->firstOrFail();

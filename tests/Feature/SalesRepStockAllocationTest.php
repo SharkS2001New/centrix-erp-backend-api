@@ -58,6 +58,11 @@ class SalesRepStockAllocationTest extends TestCase
     {
         $allocation = $this->allocate(5);
 
+        $inventoryReportKeys = collect(
+            $this->getJson('/api/v1/reports/')->assertOk()->json('inventory'),
+        )->pluck('key')->all();
+        $this->assertContains('sales-rep-stock-movements', $inventoryReportKeys);
+
         $this->getJson('/api/v1/sales/rep-stock-allocations?'.http_build_query([
             'branch_id' => $this->branchId,
             'product_codes' => $this->product->product_code,
@@ -76,6 +81,16 @@ class SalesRepStockAllocationTest extends TestCase
             ->assertJsonPath('data.0.user_id', $this->rep->id)
             ->assertJsonPath('data.0.created_by', $this->admin->id)
             ->assertJsonPath('data.0.quantity_change', 5);
+
+        $this->getJson('/api/v1/sales/rep-stock-allocations/movements?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'from_date' => now()->toDateString(),
+            'to_date' => now()->toDateString(),
+            'q' => 'Stock Rep',
+        ]))
+            ->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonPath('data.0.movement_type', 'allocation');
 
         $adminStockRow = $this->getJson('/api/v1/reports/stock-on-hand?'.http_build_query([
             'branch_id' => $this->branchId,
@@ -243,6 +258,11 @@ class SalesRepStockAllocationTest extends TestCase
 
         $this->getJson('/api/v1/sales/rep-stock-allocations?branch_id='.$this->branchId)
             ->assertNotFound();
+
+        $inventoryReportKeys = collect(
+            $this->getJson('/api/v1/reports/')->assertOk()->json('inventory'),
+        )->pluck('key')->all();
+        $this->assertNotContains('sales-rep-stock-movements', $inventoryReportKeys);
 
         $this->assertFalse(
             app(\App\Services\Inventory\SalesRepStockAllocationService::class)->enabledFor($this->admin),

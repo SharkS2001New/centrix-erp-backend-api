@@ -84,6 +84,9 @@ class SalesRepStockAllocationController extends Controller
             'movement_type' => ['nullable', 'in:allocation,release,sale_debit,sale_reversal'],
             'date_from' => ['nullable', 'date'],
             'date_to' => ['nullable', 'date'],
+            'from_date' => ['nullable', 'date'],
+            'to_date' => ['nullable', 'date'],
+            'q' => ['nullable', 'string', 'max:200'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
         ]);
 
@@ -124,11 +127,22 @@ class SalesRepStockAllocationController extends Controller
         if (! empty($filters['movement_type'])) {
             $query->where('m.movement_type', $filters['movement_type']);
         }
-        if (! empty($filters['date_from'])) {
-            $query->whereDate('m.created_at', '>=', $filters['date_from']);
+        $dateFrom = $filters['date_from'] ?? $filters['from_date'] ?? null;
+        $dateTo = $filters['date_to'] ?? $filters['to_date'] ?? null;
+        if ($dateFrom) {
+            $query->whereDate('m.created_at', '>=', $dateFrom);
         }
-        if (! empty($filters['date_to'])) {
-            $query->whereDate('m.created_at', '<=', $filters['date_to']);
+        if ($dateTo) {
+            $query->whereDate('m.created_at', '<=', $dateTo);
+        }
+        if ($search = trim((string) ($filters['q'] ?? ''))) {
+            $query->where(function ($inner) use ($search) {
+                $inner->where('m.product_code', 'like', "%{$search}%")
+                    ->orWhere('p.product_name', 'like', "%{$search}%")
+                    ->orWhere('b.branch_name', 'like', "%{$search}%")
+                    ->orWhere('rep.full_name', 'like', "%{$search}%")
+                    ->orWhere('rep.username', 'like', "%{$search}%");
+            });
         }
 
         $paginator = $query

@@ -1749,7 +1749,7 @@ Route::prefix('v1')->group(function () {
         // captured by sales/{sale}. Allow sales.pos so external POS can list held parks.
         Route::middleware([
             'erp.module:sales.backend,sales.pos,sales.mobile',
-            'erp.permission:inventory.view|inventory.manage|sales.create|pos.checkout.create|centrix_as_mobile.app.access',
+            'erp.permission:inventory.view|inventory.manage|reports.stock_transfers.view|sales.create|pos.checkout.create|centrix_as_mobile.app.access',
         ])->prefix('sales/rep-stock-allocations')->group(function () {
             Route::get('/', [SalesRepStockAllocationController::class, 'index']);
             Route::get('movements', [SalesRepStockAllocationController::class, 'movements']);

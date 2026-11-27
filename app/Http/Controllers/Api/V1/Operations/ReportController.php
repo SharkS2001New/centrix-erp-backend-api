@@ -126,6 +126,15 @@ class ReportController extends Controller
             ['key' => 'stock-transfers', 'path' => '/reports/stock-transfers', 'label' => 'Stock transfers'],
         ];
 
+        if ((bool) ($this->erp->gateForUser($request->user())
+            ->moduleSettings('sales')['sales_rep_stock_enabled'] ?? false)) {
+            $inventory[] = [
+                'key' => 'sales-rep-stock-movements',
+                'path' => '/reports/sales-rep-stock-movements',
+                'label' => 'Sales rep stock movements',
+            ];
+        }
+
         if ($this->organizationHasMultipleBranches($request)) {
             $inventory[] = [
                 'key' => 'branch-stock-transfers',
@@ -240,6 +249,7 @@ class ReportController extends Controller
                 'branch_id', 'product_code', 'channel', 'cashier_id', 'customer_num',
                 'supplier_id', 'supplier_name', 'route_name', 'sale_date', 'sale_day', 'period',
                 'from_date', 'to_date', 'date_column', 'per_page', 'aging_bucket',
+                'date_from', 'date_to', 'user_id', 'stock_location', 'movement_type', 'q',
                 'status', 'payment_status', 'lpo_no', 'organization_id', 'expense_group_id',
                 'department_id', 'employment_status', 'employment_type', 'is_active',
                 'payroll_run_id', 'period_code', 'days_until_expiry', 'lateness_waived',
