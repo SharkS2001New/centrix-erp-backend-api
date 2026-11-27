@@ -126,6 +126,7 @@ class SaleController extends BaseResourceController
 
         $gate = $this->erp->gateForUser($request->user());
         $workflow = OrderWorkflowService::forGate($gate);
+        $salesSettings = $gate->moduleSettings('sales');
         $channel = (string) ($request->input('channel') ?: 'backend');
         $forPosOrderEdit = $request->boolean('for_pos_order_edit')
             && app(PosOrderEditService::class)->posOrderEditEnabled($gate);
@@ -490,7 +491,7 @@ class SaleController extends BaseResourceController
         $paginator->setCollection(
             $presentation->enrichCollection($paginator->getCollection(), $request->user(), $gate)
         );
-        $paginator->getCollection()->transform(function (Sale $sale) use ($workflow, $editService, $lineEditService, $request, $gate) {
+        $paginator->getCollection()->transform(function (Sale $sale) use ($workflow, $editService, $lineEditService, $request, $gate, $salesSettings) {
             $channel = $sale->channel ?: 'backend';
             $status = (string) $sale->status;
             $sale->setAttribute(
@@ -507,9 +508,18 @@ class SaleController extends BaseResourceController
             );
             // Explicit reprint is always allowed (unpaid / cancelled / any stage).
             $sale->setAttribute('can_print_invoice', true);
+            $sale->setAttribute('customer_phone', $sale->customerDisplayPhone());
             $sale->setAttribute(
                 'can_collect_payment',
                 $workflow->canCollectPaymentForOrder($status, $channel, (string) ($sale->payment_status ?? '')),
+            );
+            $sale->setAttribute(
+                'can_collect_partial_payment',
+                $workflow->canCollectPaymentForOrder($status, $channel, (string) ($sale->payment_status ?? ''))
+                    && round((float) $sale->order_total - (float) ($sale->amount_paid ?? 0), 2) > 0.01
+                    && filter_var($salesSettings['allow_credit_pay_now'] ?? false, FILTER_VALIDATE_BOOLEAN)
+                    && filter_var($salesSettings['enable_shop_debtors'] ?? true, FILTER_VALIDATE_BOOLEAN)
+                    && filter_var($salesSettings['enable_credit_payment'] ?? true, FILTER_VALIDATE_BOOLEAN),
             );
             $sale->setAttribute(
                 'can_convert_to_paid',

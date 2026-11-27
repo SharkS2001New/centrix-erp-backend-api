@@ -113,7 +113,7 @@ class MobileSalesController extends Controller
             'from_date' => 'nullable|date',
             'to_date' => 'nullable|date',
             'status' => 'nullable|string|max:40',
-            'payment_status' => 'nullable|in:paid,unpaid',
+            'payment_status' => 'nullable|in:paid,unpaid,partial',
             'q' => 'nullable|string|max:200',
             'per_page' => 'nullable|integer|min:1|max:200',
             'page' => 'nullable|integer|min:1',
@@ -146,12 +146,19 @@ class MobileSalesController extends Controller
     {
         $data = $request->validate([
             'all_channels' => 'nullable|boolean',
+            'all_cashiers' => 'nullable|boolean',
         ]);
 
         $allChannels = filter_var($data['all_channels'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $allCashiers = filter_var($data['all_cashiers'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
         return response()->json(
-            $this->mobileSales->showOrder($request->user(), $saleId, $allChannels),
+            $this->mobileSales->showOrder(
+                $request->user(),
+                $saleId,
+                $allChannels,
+                $allCashiers,
+            ),
         );
     }
 
@@ -164,9 +171,11 @@ class MobileSalesController extends Controller
             'items.*.quantity' => 'required|numeric|min:0.0001',
             'items.*.discount_given' => 'sometimes|numeric|min:0',
             'all_channels' => 'nullable|boolean',
+            'all_cashiers' => 'nullable|boolean',
         ]);
 
         $allChannels = filter_var($data['all_channels'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $allCashiers = filter_var($data['all_cashiers'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
         return response()->json(
             $this->mobileSales->updateEditableOrderLines(
@@ -174,6 +183,7 @@ class MobileSalesController extends Controller
                 $saleId,
                 $data['items'],
                 $allChannels,
+                $allCashiers,
             ),
         );
     }
@@ -218,19 +228,27 @@ class MobileSalesController extends Controller
             'amount' => 'required|numeric|min:0.01',
             'reference_number' => 'nullable|string|max:120',
             'all_channels' => 'nullable|boolean',
+            'all_cashiers' => 'nullable|boolean',
         ]);
 
         $allChannels = filter_var($data['all_channels'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $allCashiers = filter_var($data['all_cashiers'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
         $sale = $this->mobileSales->collectOrderPayment(
             $request->user(),
             $saleId,
             $data,
             $allChannels,
+            $allCashiers,
         );
 
         return response()->json(
-            $this->mobileSales->showOrder($request->user(), (int) $sale->id, $allChannels),
+            $this->mobileSales->showOrder(
+                $request->user(),
+                (int) $sale->id,
+                $allChannels,
+                $allCashiers,
+            ),
         );
     }
 

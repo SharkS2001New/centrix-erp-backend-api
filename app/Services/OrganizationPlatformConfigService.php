@@ -698,6 +698,7 @@ class OrganizationPlatformConfigService
             'show_checkout_on_create_order' => true,
             'enable_mobile_orders' => ! in_array($deploymentProfile, ['small_shop', 'supermarket'], true),
             // Centrix AS Mobile outlet app — on by default when the org has shop sales shells.
+            'sales_rep_stock_enabled' => false,
             'enable_centrix_as_mobile' => true,
             'as_mobile_home_cards' => config('erp.module_settings_defaults.sales.as_mobile_home_cards', []),
             'as_mobile_auto_generate_product_code' => true,
@@ -835,6 +836,7 @@ class OrganizationPlatformConfigService
             'enable_mobile_orders_returns_card' => (bool) ($sales['enable_mobile_orders_returns_card'] ?? false),
             'enable_mobile_orders_payments_card' => (bool) ($sales['enable_mobile_orders_payments_card'] ?? false),
             'enable_mobile_orders_expenses_card' => (bool) ($sales['enable_mobile_orders_expenses_card'] ?? false),
+            'sales_rep_stock_enabled' => (bool) ($sales['sales_rep_stock_enabled'] ?? false),
             'enable_centrix_as_mobile' => (bool) ($sales['enable_centrix_as_mobile'] ?? true),
             'as_mobile_home_cards' => $this->normalizeAsMobileHomeCards($sales['as_mobile_home_cards'] ?? null),
             'as_mobile_auto_generate_product_code' => (bool) ($sales['as_mobile_auto_generate_product_code'] ?? true),

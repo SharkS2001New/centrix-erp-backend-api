@@ -116,6 +116,8 @@ class PlatformPlanController extends Controller
             (string) ($platform_plan->industry ?: 'commerce'),
             $platform_plan->trial_profile_keys,
             $platform_plan->setup_profile_keys,
+            (int) ($platform_plan->minimum_seat_count ?? 1),
+            (bool) ($platform_plan->renewal_enabled ?? true),
         );
         $platform_plan->update($data);
         $fresh = $platform_plan->fresh();
@@ -153,6 +155,8 @@ class PlatformPlanController extends Controller
         ?string $currentIndustry = null,
         ?array $currentTrialProfiles = null,
         ?array $currentSetupProfiles = null,
+        ?int $currentMinimumSeats = null,
+        ?bool $currentRenewalEnabled = null,
     ): array
     {
         $data = $request->validate([
@@ -161,17 +165,21 @@ class PlatformPlanController extends Controller
             'industry' => 'sometimes|in:commerce,hospitality,spa,driving',
             'description' => 'nullable|string',
             'interval' => 'sometimes|in:monthly,annual',
-            'yearly_billing' => 'nullable|in:one_time,subscription',
+            'yearly_billing' => 'nullable|in:one_time,subscription,installments',
             'license_basis' => 'sometimes|in:org,user',
             'price' => 'sometimes|numeric|min:0',
             'first_payment_price' => 'nullable|numeric|min:0',
             'renewal_price' => 'nullable|numeric|min:0',
+            'renewal_enabled' => 'sometimes|boolean',
+            'installment_interval_months' => 'nullable|integer|in:1,2,3,4,6,12',
+            'installment_amount' => 'nullable|numeric|min:0',
             'monthly_price' => 'nullable|numeric|min:0',
             'yearly_price' => 'nullable|numeric|min:0',
             'token_pack_price' => 'nullable|numeric|min:0',
             'token_pack_days' => 'nullable|integer|min:1',
             'currency' => 'sometimes|string|max:8',
             'seat_limit' => 'nullable|integer|min:1',
+            'minimum_seat_count' => 'sometimes|integer|min:1',
             'trial_profile_keys' => 'sometimes|array',
             'trial_profile_keys.*' => 'string|max:80',
             'setup_profile_keys' => 'sometimes|array',
@@ -279,14 +287,55 @@ class PlatformPlanController extends Controller
         }
 
         $interval = strtolower((string) ($data['interval'] ?? ''));
+        $planName = strtolower(trim((string) ($data['name'] ?? '')));
+        $minimumSeats = max(
+            1,
+            (int) ($data['minimum_seat_count'] ?? $currentMinimumSeats ?? 1),
+            $planName === 'shop starter' ? 10 : 1,
+        );
+        if (array_key_exists('minimum_seat_count', $data) || $creating || $planName === 'shop starter') {
+            $data['minimum_seat_count'] = $minimumSeats;
+        }
+        if (array_key_exists('seat_limit', $data) && $data['seat_limit'] !== null) {
+            $data['seat_limit'] = max($minimumSeats, (int) $data['seat_limit']);
+        }
+
         if ($interval === 'monthly') {
             $data['yearly_billing'] = null;
+            $data['installment_interval_months'] = null;
+            $data['installment_amount'] = null;
         } elseif (in_array($interval, ['annual', 'yearly'], true)) {
             $mode = strtolower((string) ($data['yearly_billing'] ?? 'one_time'));
-            $data['yearly_billing'] = $mode === 'subscription' ? 'subscription' : 'one_time';
+            $data['yearly_billing'] = in_array($mode, ['subscription', 'installments'], true)
+                ? $mode
+                : 'one_time';
             if ($data['yearly_billing'] === 'subscription' && array_key_exists('yearly_price', $data)) {
                 $data['renewal_price'] = $data['yearly_price'];
                 $data['first_payment_price'] = $data['yearly_price'];
+                $data['renewal_enabled'] = true;
+                $data['installment_interval_months'] = null;
+                $data['installment_amount'] = null;
+            } elseif ($data['yearly_billing'] === 'installments') {
+                $months = (int) ($data['installment_interval_months'] ?? 0);
+                $installmentAmount = (float) ($data['installment_amount'] ?? 0);
+                if ($months < 1 || $installmentAmount <= 0) {
+                    throw ValidationException::withMessages([
+                        'installment_amount' => ['Set a positive installment amount and a valid installment interval.'],
+                    ]);
+                }
+                $yearlyAmount = round($installmentAmount * (12 / $months), 2);
+                $data['yearly_price'] = $yearlyAmount;
+                $data['price'] = $yearlyAmount;
+                $data['first_payment_price'] = $installmentAmount;
+                $data['renewal_price'] = $installmentAmount;
+                $data['renewal_enabled'] = true;
+            } else {
+                $data['installment_interval_months'] = null;
+                $data['installment_amount'] = null;
+                $data['renewal_enabled'] = (bool) ($data['renewal_enabled'] ?? $currentRenewalEnabled ?? true);
+                if (! $data['renewal_enabled']) {
+                    $data['renewal_price'] = 0;
+                }
             }
         }
 

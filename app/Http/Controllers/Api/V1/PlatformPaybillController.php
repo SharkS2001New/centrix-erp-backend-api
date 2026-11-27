@@ -221,16 +221,14 @@ class PlatformPaybillController extends Controller
         $data = $request->validate([
             'plan_id' => [Rule::requiredIf(! $renewal), 'nullable', 'integer'],
             'months' => [Rule::requiredIf(! $renewal), 'nullable', 'integer', 'min:1', 'max:36'],
-            'billing' => 'sometimes|in:monthly,yearly,renew',
+            'billing' => 'sometimes|in:monthly,yearly,installment,renew',
         ]);
         if ($renewal) {
             $checkout = $this->paybill->startRenewalCheckout($org);
         } else {
             $billing = $data['billing'] ?? 'monthly';
             $plan = $this->findSelfServePlan((int) $data['plan_id']);
-            $price = $billing === 'yearly'
-                ? (float) ($plan?->yearly_price ?? 0)
-                : (float) ($plan?->monthly_price ?? 0);
+            $price = $this->planPriceForBilling($plan, $billing);
             if (! $plan || $price <= 0) {
                 return response()->json(['message' => 'This plan is not available for the selected billing period.'], 422);
             }
@@ -268,16 +266,14 @@ class PlatformPaybillController extends Controller
         $data = $request->validate([
             'plan_id' => [Rule::requiredIf(! $renewal), 'nullable', 'integer'],
             'months' => [Rule::requiredIf(! $renewal), 'nullable', 'integer', 'min:1', 'max:36'],
-            'billing' => 'sometimes|in:monthly,yearly,renew',
+            'billing' => 'sometimes|in:monthly,yearly,installment,renew',
         ]);
         if ($renewal) {
             $checkout = $this->paybill->startRenewalCheckout($org);
         } else {
             $billing = $data['billing'] ?? 'monthly';
             $plan = $this->findSelfServePlan((int) $data['plan_id']);
-            $price = $billing === 'yearly'
-                ? (float) ($plan?->yearly_price ?? 0)
-                : (float) ($plan?->monthly_price ?? 0);
+            $price = $this->planPriceForBilling($plan, $billing);
             if (! $plan || $price <= 0) {
                 return response()->json(['message' => 'This plan is not available for the selected billing period.'], 422);
             }
@@ -411,7 +407,9 @@ class PlatformPaybillController extends Controller
             return response()->json(['message' => 'No organisation on this login.'], 422);
         }
 
-        $billing = $request->input('billing') === 'yearly' ? 'yearly' : ($request->input('billing') === 'renew' ? 'renew' : ($request->input('billing') === 'token' ? 'token' : 'monthly'));
+        $billing = in_array($request->input('billing'), ['yearly', 'installment', 'renew', 'token'], true)
+            ? $request->input('billing')
+            : 'monthly';
         if ($billing === 'renew') {
             $checkout = $this->paybill->startRenewalCheckout($org);
             $instructions = $this->paybill->instructionsFor($org, null);
@@ -487,7 +485,7 @@ class PlatformPaybillController extends Controller
             'plan_id' => [Rule::requiredIf($needsPlan), 'nullable', 'integer'],
             'months' => [Rule::requiredIf($needsPlan), 'nullable', 'integer', 'min:1', 'max:36'],
             'phone' => 'required|string|max:20',
-            'billing' => 'sometimes|in:monthly,yearly,token,renew',
+            'billing' => 'sometimes|in:monthly,yearly,installment,token,renew',
         ]);
 
         $phone = PhoneNumber::toE164($data['phone']);
@@ -499,6 +497,7 @@ class PlatformPaybillController extends Controller
 
         $billing = match ($data['billing'] ?? 'monthly') {
             'yearly' => 'yearly',
+            'installment' => 'installment',
             'token' => 'token',
             'renew' => 'renew',
             default => 'monthly',
@@ -541,9 +540,11 @@ class PlatformPaybillController extends Controller
                 }
             } else {
                 $plan = $this->findSelfServePlan((int) $data['plan_id']);
-                $priced = $billing === 'yearly' ? (float) ($plan?->yearly_price ?? 0) : (float) ($plan?->monthly_price ?? 0);
+                $priced = $this->planPriceForBilling($plan, $billing);
                 if (! $plan || $priced <= 0) {
-                    return response()->json(['message' => $billing === 'yearly' ? 'Choose an active yearly plan.' : 'Choose an active monthly plan.'], 422);
+                    $period = $billing === 'installment' ? 'installment' : ($billing === 'yearly' ? 'yearly' : 'monthly');
+
+                    return response()->json(['message' => 'Choose an active '.$period.' plan.'], 422);
                 }
                 $checkout = $this->paybill->startCheckout(
                     $org,
@@ -673,11 +674,12 @@ class PlatformPaybillController extends Controller
             'checkout_id' => 'nullable|integer',
             'plan_id' => 'nullable|integer',
             'months' => 'nullable|integer|min:1|max:36',
-            'billing' => 'nullable|in:monthly,yearly,token,renew',
+            'billing' => 'nullable|in:monthly,yearly,installment,token,renew',
         ]);
 
         $billing = match ($data['billing'] ?? 'monthly') {
             'yearly' => 'yearly',
+            'installment' => 'installment',
             'token' => 'token',
             'renew' => 'renew',
             default => 'monthly',
@@ -700,7 +702,7 @@ class PlatformPaybillController extends Controller
             $this->paybill->startTokenCheckout($org);
         } elseif (! empty($data['plan_id'])) {
             $plan = PlatformPlan::query()->where('is_active', true)->find($data['plan_id']);
-            $priced = $billing === 'yearly' ? (float) ($plan?->yearly_price ?? 0) : (float) ($plan?->monthly_price ?? 0);
+            $priced = $this->planPriceForBilling($plan, $billing);
             if ($plan && $priced > 0) {
                 $this->paybill->startCheckout(
                     $org,
@@ -767,12 +769,31 @@ class PlatformPaybillController extends Controller
             'months' => 'required|integer|min:1|max:36',
         ]);
         $plan = $this->findSelfServePlan((int) $data['plan_id']);
-        $priced = $billing === 'yearly' ? (float) ($plan->yearly_price ?? 0) : (float) ($plan->monthly_price ?? 0);
+        $priced = $this->planPriceForBilling($plan, $billing);
         if (! $plan || $priced <= 0) {
-            return response()->json(['message' => $billing === 'yearly' ? 'Choose an active yearly plan.' : 'Choose an active monthly plan.'], 422);
+            $period = $billing === 'installment' ? 'installment' : ($billing === 'yearly' ? 'yearly' : 'monthly');
+
+            return response()->json(['message' => 'Choose an active '.$period.' plan.'], 422);
         }
 
         return $plan;
+    }
+
+    protected function planPriceForBilling(?PlatformPlan $plan, string $billing): float
+    {
+        if (! $plan) {
+            return 0;
+        }
+
+        if ($billing === 'installment') {
+            return strtolower((string) $plan->yearly_billing) === 'installments'
+                ? (float) ($plan->installment_amount ?? 0)
+                : 0;
+        }
+
+        return $billing === 'yearly'
+            ? (float) ($plan->yearly_price ?? 0)
+            : (float) ($plan->monthly_price ?? 0);
     }
 
     protected function findSelfServePlan(int $planId): ?PlatformPlan

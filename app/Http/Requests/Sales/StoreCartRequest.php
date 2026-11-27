@@ -25,7 +25,7 @@ class StoreCartRequest extends FormRequest
             'float_session_id' => 'nullable|integer|min:1',
             'route_id' => TenantRouteRules::nullable($orgId),
             'lines' => 'sometimes|array|min:1',
-            'lines.*.product_code' => 'required_with:lines|string|max:64',
+            'lines.*.product_code' => 'required_with:lines|string|max:200',
             'lines.*.quantity' => 'required_with:lines|numeric|gt:0',
             'lines.*.unit_price' => 'nullable|numeric|min:0',
             'lines.*.display_unit_price' => 'nullable|numeric|min:0',

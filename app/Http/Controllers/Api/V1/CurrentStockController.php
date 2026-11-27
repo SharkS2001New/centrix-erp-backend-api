@@ -6,11 +6,15 @@ use App\Http\Controllers\Controller;
 use App\Models\Branch;
 use App\Models\CurrentStock;
 use App\Services\Auth\UserAccessService;
+use App\Services\Inventory\SalesRepStockAllocationService;
 use Illuminate\Http\Request;
 
 class CurrentStockController extends Controller
 {
-    public function __construct(protected UserAccessService $access) {}
+    public function __construct(
+        protected UserAccessService $access,
+        protected SalesRepStockAllocationService $repStock,
+    ) {}
 
     public function index(Request $request)
     {
@@ -27,7 +31,25 @@ class CurrentStockController extends Controller
 
         $perPage = min((int) $request->input('per_page', 25), 200);
 
-        return response()->json($query->paginate($perPage));
+        $page = $query->paginate($perPage);
+        $user = $request->user();
+        if ($user && $this->repStock->enabledFor($user)) {
+            $codes = $page->getCollection()->pluck('product_code')->map(fn ($code) => (string) $code)->all();
+            $branchIds = $page->getCollection()->pluck('branch_id')->map(fn ($id) => (int) $id)->unique();
+            $balances = [];
+            foreach ($branchIds as $branchId) {
+                $balances[$branchId] = $this->repStock->catalogBalances($user, $branchId, $codes);
+            }
+            $page->setCollection($page->getCollection()->map(function (CurrentStock $row) use ($user, $balances) {
+                return $this->repStock->presentCurrentStock(
+                    $row,
+                    $balances[(int) $row->branch_id][(string) $row->product_code] ?? [],
+                    $user,
+                );
+            }));
+        }
+
+        return response()->json($page);
     }
 
     public function show(string $productCode, Request $request)
@@ -44,6 +66,16 @@ class CurrentStockController extends Controller
             ->where('product_code', $productCode)
             ->where('branch_id', $branchId)
             ->firstOrFail();
+
+        if ($this->repStock->enabledFor($user)) {
+            $balances = $this->repStock->catalogBalances($user, $branchId, [$productCode]);
+
+            return response()->json($this->repStock->presentCurrentStock(
+                $row,
+                $balances[$productCode] ?? [],
+                $user,
+            ));
+        }
 
         return response()->json($row);
     }

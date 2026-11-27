@@ -162,6 +162,8 @@ class OrganizationLicenseService
             'plan_name' => $sub->plan?->name ?: $sub->contract?->title,
             'plan_id' => $sub->plan_id,
             'billing_cycle' => $this->billingCycle($sub),
+            'yearly_billing' => $sub->plan?->yearly_billing,
+            'renewal_interval_months' => $this->renewalIntervalMonths($sub),
             'renewal_amount' => $this->renewalAmount($sub),
             'currency' => $sub->currency ?: $sub->plan?->currency ?: 'KES',
             'subscription_id' => $sub->id,
@@ -626,7 +628,11 @@ class OrganizationLicenseService
         $attrs = [
             'plan_id' => $plan?->id,
             'status' => $status,
-            'seat_count' => (int) ($payload['seat_count'] ?? $fromPlan['seat_count'] ?? 1),
+            'seat_count' => max(
+                (int) ($payload['seat_count'] ?? $fromPlan['seat_count'] ?? 1),
+                (int) ($plan?->minimum_seat_count ?? 1),
+                strtolower(trim((string) $plan?->name)) === 'shop starter' ? 10 : 1,
+            ),
             'current_period_start' => $start,
             'current_period_end' => $end,
             'is_trial' => $isTrial,
@@ -687,7 +693,12 @@ class OrganizationLicenseService
      */
     public function commercialTermsFromPlan(\App\Models\PlatformPlan $plan): array
     {
-        $seats = max(1, (int) ($plan->seat_limit ?? 1));
+        $seats = max(
+            1,
+            (int) ($plan->seat_limit ?? 1),
+            (int) ($plan->minimum_seat_count ?? 1),
+            strtolower(trim((string) $plan->name)) === 'shop starter' ? 10 : 1,
+        );
         $yearly = in_array(strtolower((string) $plan->interval), ['annual', 'yearly'], true);
         if (! $yearly) {
             $amount = (float) ($plan->monthly_price ?? $plan->renewal_price ?? $plan->price ?? 0);
@@ -703,6 +714,17 @@ class OrganizationLicenseService
 
         $yearAmount = (float) ($plan->yearly_price ?? $plan->price ?? 0);
         $mode = strtolower((string) ($plan->yearly_billing ?? 'one_time'));
+        if ($mode === 'installments') {
+            $amount = (float) ($plan->installment_amount ?? 0);
+
+            return [
+                'billing_cycle' => 'yearly',
+                'first_payment_price' => $amount,
+                'renewal_price' => $amount,
+                'amount' => $amount,
+                'seat_count' => $seats,
+            ];
+        }
         if ($mode === 'subscription') {
             return [
                 'billing_cycle' => 'yearly',
@@ -713,7 +735,9 @@ class OrganizationLicenseService
             ];
         }
 
-        $renewal = (float) ($plan->renewal_price ?? $yearAmount);
+        $renewal = ($plan->renewal_enabled ?? true)
+            ? (float) ($plan->renewal_price ?? $yearAmount)
+            : 0.0;
 
         return [
             'billing_cycle' => 'yearly',
@@ -756,6 +780,17 @@ class OrganizationLicenseService
             return null;
         }
 
+        $plan = $subscription->plan;
+        $yearlyMode = strtolower((string) ($plan?->yearly_billing ?? ''));
+        if ($yearlyMode === 'one_time' && ($plan?->renewal_enabled ?? true) === false) {
+            return null;
+        }
+        if ($yearlyMode === 'installments') {
+            $amount = (float) ($plan?->installment_amount ?? 0);
+
+            return $amount > 0 ? round($amount, 2) : null;
+        }
+
         $saved = (float) ($subscription->renewal_price ?? 0);
         if ($saved > 0) {
             return round($saved, 2);
@@ -768,6 +803,19 @@ class OrganizationLicenseService
         $yearly = (float) ($subscription->plan?->yearly_price ?? 0);
 
         return $yearly > 0 ? round($yearly, 2) : null;
+    }
+
+    public function renewalIntervalMonths(?PlatformSubscription $subscription): int
+    {
+        if (! $subscription) {
+            return 1;
+        }
+
+        if (strtolower((string) $subscription->plan?->yearly_billing) === 'installments') {
+            return max(1, (int) ($subscription->plan?->installment_interval_months ?? 1));
+        }
+
+        return $this->billingCycle($subscription) === 'yearly' ? 12 : 1;
     }
 
     /** Next period end from start + plan interval (yearly/annual → +1 calendar year). */

@@ -11,6 +11,7 @@ class PlatformPlan extends Model
     protected $fillable = [
         'name', 'code', 'industry', 'description', 'interval', 'yearly_billing', 'license_basis',
         'price', 'first_payment_price', 'renewal_price',
+        'installment_interval_months', 'installment_amount', 'renewal_enabled', 'minimum_seat_count',
         'monthly_price', 'yearly_price', 'token_pack_price', 'token_pack_days',
         'currency',
         'seat_limit', 'workspace_keys', 'module_keys', 'section_keys', 'feature_keys', 'feature_details',
@@ -24,6 +25,10 @@ class PlatformPlan extends Model
         'price' => 'decimal:2',
         'first_payment_price' => 'decimal:2',
         'renewal_price' => 'decimal:2',
+        'installment_interval_months' => 'integer',
+        'installment_amount' => 'decimal:2',
+        'renewal_enabled' => 'boolean',
+        'minimum_seat_count' => 'integer',
         'monthly_price' => 'decimal:2',
         'yearly_price' => 'decimal:2',
         'token_pack_price' => 'decimal:2',

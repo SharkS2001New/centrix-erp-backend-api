@@ -30,11 +30,13 @@ class CheckoutRequest extends FormRequest
                 }),
             ],
             'customer_name_override' => 'nullable|string|max:500',
+            'customer_phone' => 'nullable|string|max:50',
             'customer_kra_pin' => 'nullable|string|max:45',
             'float_session_id' => 'nullable|integer',
             'sales_workspace' => 'nullable|in:pos,backoffice,centrix_as_mobile',
             'payment_method_code' => 'nullable|string|max:45',
             'is_credit_sale' => 'nullable|boolean',
+            'allow_partial_payment' => 'nullable|boolean',
             // Empty / omitted is valid for unpaid credit / save-only checkouts.
             'payment_splits' => 'nullable|array',
             'payment_splits.*.method_code' => 'required|string|max:45',
@@ -50,7 +52,7 @@ class CheckoutRequest extends FormRequest
             'client_sale_uuid' => 'nullable|string|max:64',
             // Offline outbox: replay lines if the sticky till cart was wiped before checkout.
             'lines' => 'nullable|array',
-            'lines.*.product_code' => 'required_with:lines|string|max:64',
+            'lines.*.product_code' => 'required_with:lines|string|max:200',
             'lines.*.quantity' => 'required_with:lines|numeric|gt:0',
             'lines.*.unit_price' => 'nullable|numeric|min:0',
             'lines.*.display_unit_price' => 'nullable|numeric|min:0',

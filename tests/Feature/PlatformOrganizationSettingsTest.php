@@ -285,6 +285,8 @@ class PlatformOrganizationSettingsTest extends TestCase
                 'as_mobile_home_cards' => [
                     'products' => false,
                     'reports' => false,
+                    'returns' => false,
+                    'debtors' => false,
                 ],
                 'as_mobile_auto_generate_product_code' => false,
                 'as_mobile_show_images' => true,
@@ -295,6 +297,8 @@ class PlatformOrganizationSettingsTest extends TestCase
             ->assertJsonPath('sales_platform.enable_mobile_orders', true)
             ->assertJsonPath('sales_platform.as_mobile_home_cards.products', false)
             ->assertJsonPath('sales_platform.as_mobile_home_cards.reports', false)
+            ->assertJsonPath('sales_platform.as_mobile_home_cards.returns', false)
+            ->assertJsonPath('sales_platform.as_mobile_home_cards.debtors', false)
             ->assertJsonPath('sales_platform.as_mobile_auto_generate_product_code', false)
             ->assertJsonPath('sales_platform.as_mobile_show_images', true)
             ->assertJsonPath('sales_platform.require_product_images', true)
@@ -304,6 +308,8 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->assertTrue((bool) ($org->module_settings['sales']['as_mobile_show_images'] ?? false));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['products'] ?? true));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['reports'] ?? true));
+        $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['returns'] ?? true));
+        $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['debtors'] ?? true));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_auto_generate_product_code'] ?? true));
         $this->assertTrue((bool) ($org->module_settings['sales']['require_product_images'] ?? false));
         $this->assertSame(

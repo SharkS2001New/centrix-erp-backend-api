@@ -132,6 +132,7 @@ use App\Http\Controllers\Api\V1\RouteScheduleController;
 use App\Http\Controllers\Api\V1\SaleController;
 use App\Http\Controllers\Api\V1\SaleItemController;
 use App\Http\Controllers\Api\V1\SalePaymentController;
+use App\Http\Controllers\Api\V1\SalesRepStockAllocationController;
 use App\Http\Controllers\Api\V1\StockReceiptController;
 use App\Http\Controllers\Api\V1\ExpiringBatchController;
 use App\Http\Controllers\Api\V1\StockReservationController;
@@ -1746,6 +1747,18 @@ Route::prefix('v1')->group(function () {
 
         // After specific sales/* routes above so names like mobile-loading-sheets are not
         // captured by sales/{sale}. Allow sales.pos so external POS can list held parks.
+        Route::middleware([
+            'erp.module:sales.backend,sales.pos,sales.mobile',
+            'erp.permission:inventory.view|inventory.manage|sales.create|pos.checkout.create|centrix_as_mobile.app.access',
+        ])->prefix('sales/rep-stock-allocations')->group(function () {
+            Route::get('/', [SalesRepStockAllocationController::class, 'index']);
+            Route::get('movements', [SalesRepStockAllocationController::class, 'movements']);
+            Route::post('/', [SalesRepStockAllocationController::class, 'store'])
+                ->middleware('erp.permission:inventory.manage');
+            Route::post('{allocationId}/release', [SalesRepStockAllocationController::class, 'release'])
+                ->middleware('erp.permission:inventory.manage');
+        });
+
         Route::middleware(['erp.module:sales.backend,sales.pos,hospitality.bar_pos'])->group(function () {
             Route::apiResource('sales', SaleController::class)
                 ->middlewareFor(

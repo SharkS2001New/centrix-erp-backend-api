@@ -119,6 +119,10 @@ class MobileAppModuleAccessTest extends TestCase
             'as_mobile_home_cards' => [
                 'products' => false,
                 'reports' => false,
+                'returns' => false,
+                'debtors' => false,
+                'receive_stock' => false,
+                'stock_take' => false,
             ],
         ]);
         $org->forceFill([
@@ -139,6 +143,10 @@ class MobileAppModuleAccessTest extends TestCase
         $this->assertIsArray($cards);
         $this->assertFalse($cards['products']['accessible']);
         $this->assertFalse($cards['reports']['accessible']);
+        $this->assertFalse($cards['returns']['accessible']);
+        $this->assertFalse($cards['debtors']['accessible']);
+        $this->assertFalse($cards['receive_stock']['accessible']);
+        $this->assertFalse($cards['stock_take']['accessible']);
         $this->assertTrue($home['menu_items']['accessible']);
         $this->assertTrue($home['hotel_bar_pos']['accessible']);
         $this->assertTrue($home['past_checks']['accessible']);

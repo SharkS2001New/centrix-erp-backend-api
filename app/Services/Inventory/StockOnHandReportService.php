@@ -2,6 +2,7 @@
 
 namespace App\Services\Inventory;
 
+use App\Models\User;
 use App\Services\Catalog\ProductCatalogFilterService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -11,6 +12,7 @@ class StockOnHandReportService
     public function __construct(
         protected StockValuationService $valuation,
         protected BranchStockService $branchStock,
+        protected SalesRepStockAllocationService $repStock,
     ) {}
 
     /**
@@ -21,7 +23,12 @@ class StockOnHandReportService
      *                              unauthorized branch would cross tenants.
      * @return array<string, mixed>
      */
-    public function paginate(Request $request, int $organizationId, ?int $branchId): array
+    public function paginate(
+        Request $request,
+        int $organizationId,
+        ?int $branchId,
+        ?User $user = null,
+    ): array
     {
         $perPage = min((int) $request->input('per_page', 25), 200);
 
@@ -43,15 +50,24 @@ class StockOnHandReportService
             ];
         }
 
-        // Physical on-hand (ledger). Screen columns show available (= on-hand − reserved).
-        $shopOnHandSql = 'COALESCE(cs.shop_quantity, 0)';
-        $storeOnHandSql = 'COALESCE(cs.store_quantity, 0)';
+        $repStockEnabled = $user !== null && $this->repStock->enabledFor($user);
+        $organizationAdmin = $repStockEnabled && $this->repStock->isOrganizationAdmin($user);
+
+        // Admin rows retain branch on-hand; rep rows are limited to allocated stock.
+        $shopOnHandSql = $repStockEnabled && ! $organizationAdmin
+            ? 'COALESCE(rep_alloc.allocated_shop, 0)'
+            : 'COALESCE(cs.shop_quantity, 0)';
+        $storeOnHandSql = $repStockEnabled && ! $organizationAdmin
+            ? 'COALESCE(rep_alloc.allocated_store, 0)'
+            : 'COALESCE(cs.store_quantity, 0)';
         $onHandTotalSql = "({$shopOnHandSql} + {$storeOnHandSql})";
 
-        // Cost must use the same qty the UI shows (available). Otherwise fully reserved
-        // lines show 0 available with a non-zero stock cost.
-        $shopAvailableSql = "GREATEST(0, {$shopOnHandSql} - COALESCE(rsrv.reserved_shop, 0))";
-        $storeAvailableSql = "GREATEST(0, {$storeOnHandSql} - COALESCE(rsrv.reserved_store, 0))";
+        $shopAvailableSql = $organizationAdmin
+            ? "GREATEST(0, {$shopOnHandSql} - COALESCE(rep_alloc.allocated_shop, 0) - COALESCE(rsrv.reserved_shop, 0))"
+            : "GREATEST(0, {$shopOnHandSql} - COALESCE(rsrv.reserved_shop, 0))";
+        $storeAvailableSql = $organizationAdmin
+            ? "GREATEST(0, {$storeOnHandSql} - COALESCE(rep_alloc.allocated_store, 0) - COALESCE(rsrv.reserved_store, 0))"
+            : "GREATEST(0, {$storeOnHandSql} - COALESCE(rsrv.reserved_store, 0))";
         $availableTotalSql = "({$shopAvailableSql} + {$storeAvailableSql})";
 
         $unitCostSql = $this->valuation->effectiveUnitCostExpression('p', 'br', 'lrc');
@@ -59,20 +75,52 @@ class StockOnHandReportService
         $storeCostValueSql = $this->valuation->stockCostValueSql($storeAvailableSql, 'p', 'br', 'u', 'lrc');
         $totalCostValueSql = $this->valuation->stockCostValueSql($availableTotalSql, 'p', 'br', 'u', 'lrc');
 
-        $reservedSub = DB::table('stock_reservations')
-            ->whereNull('released_at')
+        $reservedSub = DB::table('stock_reservations as sr')
+            ->whereNull('sr.released_at')
             ->where(function ($query) {
-                $query->whereNull('expires_at')
-                    ->orWhere('expires_at', '>', now());
+                $query->whereNull('sr.expires_at')
+                    ->orWhere('sr.expires_at', '>', now());
             })
-            ->whereIn('branch_id', $branchIds)
-            ->groupBy('branch_id', 'product_code')
+            ->whereIn('sr.branch_id', $branchIds);
+        if ($repStockEnabled && ! $organizationAdmin) {
+            $reservedSub->where('sr.reserved_by', $user->id);
+        } elseif ($organizationAdmin) {
+            $reservedSub
+                ->join('users as reservation_users', 'reservation_users.id', '=', 'sr.reserved_by')
+                ->where(function ($query) {
+                    $query->where('reservation_users.is_admin', true)
+                        ->orWhereNotExists(function ($allocation) {
+                            $allocation->selectRaw('1')
+                                ->from('sales_rep_stock_allocations as held_stock')
+                                ->whereColumn('held_stock.user_id', 'sr.reserved_by')
+                                ->whereColumn('held_stock.branch_id', 'sr.branch_id')
+                                ->whereRaw('BINARY held_stock.product_code = BINARY sr.product_code')
+                                ->whereRaw('BINARY held_stock.stock_location = BINARY sr.stock_location')
+                                ->where('held_stock.remaining_quantity', '>', 0);
+                        });
+                });
+        }
+        $reservedSub
+            ->groupBy('sr.branch_id', 'sr.product_code')
             ->select([
-                'branch_id',
-                'product_code',
-                DB::raw("SUM(CASE WHEN stock_location = 'shop' THEN quantity ELSE 0 END) as reserved_shop"),
-                DB::raw("SUM(CASE WHEN stock_location = 'store' THEN quantity ELSE 0 END) as reserved_store"),
+                'sr.branch_id',
+                'sr.product_code',
+                DB::raw("SUM(CASE WHEN sr.stock_location = 'shop' THEN sr.quantity ELSE 0 END) as reserved_shop"),
+                DB::raw("SUM(CASE WHEN sr.stock_location = 'store' THEN sr.quantity ELSE 0 END) as reserved_store"),
             ]);
+
+        $allocationSub = $repStockEnabled
+            ? DB::table('sales_rep_stock_allocations')
+                ->whereIn('branch_id', $branchIds)
+                ->when(! $organizationAdmin, fn ($query) => $query->where('user_id', $user->id))
+                ->groupBy('branch_id', 'product_code')
+                ->select([
+                    'branch_id',
+                    'product_code',
+                    DB::raw("SUM(CASE WHEN stock_location = 'shop' THEN remaining_quantity ELSE 0 END) as allocated_shop"),
+                    DB::raw("SUM(CASE WHEN stock_location = 'store' THEN remaining_quantity ELSE 0 END) as allocated_store"),
+                ])
+            : null;
 
         $query = DB::table('products as p')
             ->join('uoms as u', 'u.id', '=', 'p.unit_id')
@@ -85,8 +133,14 @@ class StockOnHandReportService
                     ->on('cs.branch_id', '=', 'br.id');
             })
             ->leftJoinSub($reservedSub, 'rsrv', function ($join) {
-                $join->on('rsrv.product_code', '=', 'p.product_code')
+                $join->whereRaw('BINARY rsrv.product_code = BINARY p.product_code')
                     ->on('rsrv.branch_id', '=', 'br.id');
+            })
+            ->when($allocationSub !== null, function ($query) use ($allocationSub) {
+                $query->leftJoinSub($allocationSub, 'rep_alloc', function ($join) {
+                    $join->whereRaw('BINARY rep_alloc.product_code = BINARY p.product_code')
+                        ->on('rep_alloc.branch_id', '=', 'br.id');
+                });
             })
             ->leftJoin('retail_package_settings as rps', 'rps.product_code', '=', 'p.product_code')
             ->where('p.organization_id', $organizationId)
@@ -113,6 +167,10 @@ class StockOnHandReportService
                 DB::raw("{$shopOnHandSql} as shop_quantity"),
                 DB::raw("{$storeOnHandSql} as store_quantity"),
                 DB::raw("{$onHandTotalSql} as total_base_units"),
+                DB::raw('COALESCE(rsrv.reserved_shop, 0) as reserved_shop_quantity'),
+                DB::raw('COALESCE(rsrv.reserved_store, 0) as reserved_store_quantity'),
+                DB::raw(($organizationAdmin ? 'COALESCE(rep_alloc.allocated_shop, 0)' : '0').' as rep_allocated_shop'),
+                DB::raw(($organizationAdmin ? 'COALESCE(rep_alloc.allocated_store, 0)' : '0').' as rep_allocated_store'),
                 DB::raw("{$shopCostValueSql} as shop_cost_value"),
                 DB::raw("{$storeCostValueSql} as store_cost_value"),
                 DB::raw("{$totalCostValueSql} as total_cost_value"),
@@ -213,6 +271,21 @@ class StockOnHandReportService
         }
         $payload = $paginator->toArray();
         $payload['data'] = $this->branchStock->attachAvailabilityToRows($payload['data'] ?? []);
+        if ($repStockEnabled) {
+            $payload['data'] = array_map(function (array $row) use ($organizationAdmin): array {
+                $shop = (float) ($row['shop_quantity'] ?? 0);
+                $store = (float) ($row['store_quantity'] ?? 0);
+                $reservedShop = (float) ($row['reserved_shop_quantity'] ?? 0);
+                $reservedStore = (float) ($row['reserved_store_quantity'] ?? 0);
+                $allocatedShop = (float) ($row['rep_allocated_shop'] ?? 0);
+                $allocatedStore = (float) ($row['rep_allocated_store'] ?? 0);
+                $row['available_shop_quantity'] = max(0, $shop - $reservedShop - ($organizationAdmin ? $allocatedShop : 0));
+                $row['available_store_quantity'] = max(0, $store - $reservedStore - ($organizationAdmin ? $allocatedStore : 0));
+                $row['available_total_units'] = $row['available_shop_quantity'] + $row['available_store_quantity'];
+
+                return $row;
+            }, $payload['data']);
+        }
         if ($summary !== null) {
             $payload['summary'] = $summary;
         }

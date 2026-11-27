@@ -1181,7 +1181,12 @@ class ReportController extends Controller
         }
 
         return response()->json(
-            app(StockOnHandReportService::class)->paginate($request, $orgId, $this->authorizedStockBranchId($request)),
+            app(StockOnHandReportService::class)->paginate(
+                $request,
+                $orgId,
+                $this->authorizedStockBranchId($request),
+                $request->user(),
+            ),
         );
     }
 
@@ -1192,8 +1197,15 @@ class ReportController extends Controller
             return response()->json(['data' => [], 'total' => 0]);
         }
 
+        $user = $request->user();
+        $repStock = app(\App\Services\Inventory\SalesRepStockAllocationService::class);
+        $branchId = $this->authorizedStockBranchId($request);
+        if ($user && $repStock->enabledFor($user) && ! $repStock->isOrganizationAdmin($user)) {
+            return response()->json($repStock->lowStockReport($user, $request, $orgId, $branchId));
+        }
+
         return response()->json(
-            app(LowStockReportService::class)->paginate($request, $orgId, $this->authorizedStockBranchId($request)),
+            app(LowStockReportService::class)->paginate($request, $orgId, $branchId),
         );
     }
 

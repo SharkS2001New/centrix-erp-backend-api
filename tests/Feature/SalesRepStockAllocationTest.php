@@ -1,0 +1,245 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\CurrentStock;
+use App\Models\Product;
+use App\Models\Sale;
+use App\Models\User;
+use App\Services\Sales\SaleInventoryRestorer;
+use Laravel\Sanctum\Sanctum;
+use Illuminate\Support\Facades\Hash;
+use Tests\Concerns\RefreshesErpDatabase;
+use Tests\TestCase;
+
+class SalesRepStockAllocationTest extends TestCase
+{
+    use RefreshesErpDatabase;
+
+    protected User $admin;
+    protected User $rep;
+    protected Product $product;
+    protected int $branchId;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->admin = User::query()->where('username', 'admin')->firstOrFail();
+        $this->branchId = (int) $this->admin->branch_id;
+        $this->product = Product::query()->where('manage_stock', true)->firstOrFail();
+
+        $organization = $this->admin->organization;
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['sales_rep_stock_enabled'] = true;
+        $organization->update(['module_settings' => $settings]);
+
+        CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->branchId)
+            ->update(['shop_quantity' => 20, 'store_quantity' => 20]);
+
+        $this->rep = User::query()->create([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'role_id' => $this->admin->role_id,
+            'username' => 'rep_stock_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Stock Rep',
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'is_mobile_user' => true,
+            'is_active' => true,
+        ]);
+        Sanctum::actingAs($this->admin);
+    }
+
+    public function test_admin_allocates_shop_stock_and_rep_catalog_only_exposes_own_balance(): void
+    {
+        $allocation = $this->allocate(5);
+
+        $this->getJson('/api/v1/sales/rep-stock-allocations/movements?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+        ]))
+            ->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonPath('data.0.movement_type', 'allocation')
+            ->assertJsonPath('data.0.user_id', $this->rep->id)
+            ->assertJsonPath('data.0.created_by', $this->admin->id)
+            ->assertJsonPath('data.0.quantity_change', 5);
+
+        $adminStockRow = $this->getJson('/api/v1/reports/stock-on-hand?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+        ]))->assertOk()->json('data.0');
+        $this->assertEquals(20, (float) ($adminStockRow['shop_quantity'] ?? 0));
+        $this->assertEquals(5, (float) ($adminStockRow['rep_allocated_shop'] ?? 0));
+        $this->assertEquals(15, (float) ($adminStockRow['available_shop_quantity'] ?? 0));
+
+        $allBranchesProduct = $this->getJson('/api/v1/products?'.http_build_query([
+            'all_branches' => 1,
+            'product_codes' => $this->product->product_code,
+        ]))->assertOk()->json('data.0');
+        $this->assertArrayNotHasKey('branch_stock', $allBranchesProduct);
+
+        Sanctum::actingAs($this->rep);
+        $this->getJson('/api/v1/sales/rep-stock-allocations?branch_id='.$this->branchId)
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $allocation['id'])
+            ->assertJsonPath('data.0.remaining_quantity', 5);
+        $this->getJson('/api/v1/sales/rep-stock-allocations/movements?branch_id='.$this->branchId)
+            ->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonPath('data.0.user_id', $this->rep->id);
+
+        $product = $this->getJson('/api/v1/products?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_codes' => $this->product->product_code,
+            'sales_stock' => 1,
+        ]))->assertOk()->json('data.0');
+
+        $this->assertEquals(5, (float) ($product['stock_in_shop'] ?? 0));
+        $this->assertEquals(5, (float) ($product['rep_stock']['shop_quantity'] ?? 0));
+        $this->assertArrayNotHasKey('branch_stock', $product);
+        $this->getJson('/api/v1/products?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_codes' => $this->product->product_code,
+            'stock_status' => 'has_stock',
+        ]))->assertOk()->assertJsonCount(1, 'data');
+        $this->getJson('/api/v1/products?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_codes' => $this->product->product_code,
+            'stock_status' => 'out_of_stock',
+        ]))->assertOk()->assertJsonCount(0, 'data');
+
+        $stockRow = $this->getJson('/api/v1/reports/stock-on-hand?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+        ]))->assertOk()->json('data.0');
+        $this->assertEquals(5, (float) ($stockRow['shop_quantity'] ?? 0));
+        $this->assertEquals(5, (float) ($stockRow['total_base_units'] ?? 0));
+
+        $this->getJson('/api/v1/reports/low-stock?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+        ]))->assertOk();
+    }
+
+    public function test_rep_sale_decrements_allocation_and_physical_stock_and_reversal_restores_both(): void
+    {
+        $this->allocate(2);
+        Sanctum::actingAs($this->rep);
+
+        $cartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->branchId,
+        ])->assertCreated()->json('id');
+
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => $this->product->product_code,
+            'quantity' => 3,
+        ])->assertStatus(422);
+
+        $cartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->branchId,
+        ])->assertCreated()->json('id');
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => $this->product->product_code,
+            'quantity' => 2,
+        ])->assertCreated();
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()->json();
+
+        $this->assertEquals(0, (float) $this->allocationBalance());
+        $this->assertEquals(18, $this->physicalShop());
+
+        app(SaleInventoryRestorer::class)->restore(
+            Sale::query()->findOrFail($sale['id']),
+            $this->admin,
+        );
+
+        $this->assertEquals(2, (float) $this->allocationBalance());
+        $this->assertEquals(20, $this->physicalShop());
+    }
+
+    public function test_admin_sales_cannot_reserve_stock_allocated_to_reps(): void
+    {
+        $this->allocate(15);
+
+        $cartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->branchId,
+        ])->assertCreated()->json('id');
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => $this->product->product_code,
+            'quantity' => 6,
+        ])->assertStatus(422);
+
+        $cartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->branchId,
+        ])->assertCreated()->json('id');
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => $this->product->product_code,
+            'quantity' => 5,
+        ])->assertCreated();
+        $sale = $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()->json();
+
+        $this->assertEquals(15, (float) $this->allocationBalance());
+        $this->assertEquals(15, $this->physicalShop());
+        $this->assertSame((int) $this->admin->id, (int) Sale::query()->findOrFail($sale['id'])->cashier_id);
+    }
+
+    public function test_allocations_remain_disabled_by_default(): void
+    {
+        $organization = $this->admin->organization;
+        $settings = $organization->module_settings ?? [];
+        unset($settings['sales']['sales_rep_stock_enabled']);
+        $organization->update(['module_settings' => $settings]);
+
+        $this->getJson('/api/v1/sales/rep-stock-allocations?branch_id='.$this->branchId)
+            ->assertNotFound();
+
+        $this->assertFalse(
+            app(\App\Services\Inventory\SalesRepStockAllocationService::class)->enabledFor($this->admin),
+        );
+    }
+
+    protected function allocate(float $quantity): array
+    {
+        return $this->postJson('/api/v1/sales/rep-stock-allocations', [
+            'branch_id' => $this->branchId,
+            'user_id' => $this->rep->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'quantity' => $quantity,
+        ])->assertCreated()->json();
+    }
+
+    protected function allocationBalance(): float
+    {
+        return (float) \App\Models\SalesRepStockAllocation::query()
+            ->where('user_id', $this->rep->id)
+            ->where('branch_id', $this->branchId)
+            ->where('product_code', $this->product->product_code)
+            ->where('stock_location', 'shop')
+            ->value('remaining_quantity');
+    }
+
+    protected function physicalShop(): float
+    {
+        return (float) CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->branchId)
+            ->value('shop_quantity');
+    }
+}

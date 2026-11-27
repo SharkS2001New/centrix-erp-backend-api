@@ -75,6 +75,15 @@ class OrganizationBillingController extends Controller
                         'yearly_billing' => $plan->yearly_billing,
                         'currency' => $plan->currency ?: 'KES',
                         'seat_limit' => $plan->seat_limit,
+                        'minimum_seat_count' => (int) ($plan->minimum_seat_count ?? 1),
+                        'installment_interval_months' => $plan->installment_interval_months,
+                        'installment_amount' => $plan->installment_amount !== null
+                            ? (float) $plan->installment_amount
+                            : null,
+                        'renewal_price' => $plan->renewal_price !== null
+                            ? (float) $plan->renewal_price
+                            : null,
+                        'renewal_enabled' => (bool) ($plan->renewal_enabled ?? true),
                         'license_basis' => $plan->license_basis,
                         'features' => collect(is_array($plan->feature_details) ? $plan->feature_details : [])
                             ->map(function ($row) {
@@ -230,6 +239,11 @@ class OrganizationBillingController extends Controller
             'currency' => $plan->currency ?: 'KES',
             'monthly_price' => $plan->monthly_price !== null ? (float) $plan->monthly_price : null,
             'yearly_price' => $plan->yearly_price !== null ? (float) $plan->yearly_price : null,
+            'yearly_billing' => $plan->yearly_billing,
+            'renewal_price' => $plan->renewal_price !== null ? (float) $plan->renewal_price : null,
+            'renewal_enabled' => (bool) ($plan->renewal_enabled ?? true),
+            'installment_interval_months' => $plan->installment_interval_months,
+            'installment_amount' => $plan->installment_amount !== null ? (float) $plan->installment_amount : null,
             'features' => collect(is_array($plan->feature_details) ? $plan->feature_details : [])
                 ->map(fn ($row) => is_array($row) ? trim((string) ($row['label'] ?? '')) : '')
                 ->filter()

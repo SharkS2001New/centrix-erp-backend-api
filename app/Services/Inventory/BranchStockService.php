@@ -38,6 +38,10 @@ class BranchStockService
             return $requested;
         }
 
+        if ($request?->boolean('all_branches')) {
+            return null;
+        }
+
         if ($user->branch_id) {
             return (int) $user->branch_id;
         }

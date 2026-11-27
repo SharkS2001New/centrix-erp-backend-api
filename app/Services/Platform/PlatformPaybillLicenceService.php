@@ -590,6 +590,13 @@ class PlatformPaybillLicenceService
             'currency',
             'monthly_price',
             'yearly_price',
+            'yearly_billing',
+            'renewal_price',
+            'renewal_enabled',
+            'installment_interval_months',
+            'installment_amount',
+            'seat_limit',
+            'minimum_seat_count',
             'feature_details',
             'section_keys',
             'industry',
@@ -645,6 +652,17 @@ class PlatformPaybillLicenceService
                     'currency' => $plan->currency ?: 'KES',
                     'monthly_price' => $plan->monthly_price !== null ? round((float) $plan->monthly_price, 2) : null,
                     'yearly_price' => $plan->yearly_price !== null ? round((float) $plan->yearly_price, 2) : null,
+                    'yearly_billing' => $plan->yearly_billing ?: 'one_time',
+                    'renewal_price' => $plan->renewal_price !== null ? round((float) $plan->renewal_price, 2) : null,
+                    'renewal_enabled' => (bool) ($plan->renewal_enabled ?? true),
+                    'installment_interval_months' => $plan->installment_interval_months !== null
+                        ? (int) $plan->installment_interval_months
+                        : null,
+                    'installment_amount' => $plan->installment_amount !== null
+                        ? round((float) $plan->installment_amount, 2)
+                        : null,
+                    'seat_limit' => $plan->seat_limit !== null ? (int) $plan->seat_limit : null,
+                    'minimum_seat_count' => (int) ($plan->minimum_seat_count ?? 1),
                     'features' => $features,
                     'section_keys' => array_values($plan->section_keys ?? []),
                     'industry' => $plan->industry ?: 'commerce',
@@ -732,6 +750,26 @@ class PlatformPaybillLicenceService
     public function startCheckout(Organization $org, PlatformPlan $plan, int $months, ?string $phone = null, ?string $billing = null): PlatformLicenceCheckout
     {
         $this->assertPlanMatchesIndustry($org, $plan);
+
+        if ($billing === 'installment') {
+            $interval = (int) ($plan->installment_interval_months ?? 0);
+            $amount = (float) ($plan->installment_amount ?? 0);
+            if ($plan->yearly_billing !== 'installments' || $interval < 1 || $amount <= 0) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'billing' => ['This plan does not have a valid installment option.'],
+                ]);
+            }
+
+            return PlatformLicenceCheckout::query()->create([
+                'organization_id' => $org->id,
+                'plan_id' => $plan->id,
+                'months' => $interval,
+                'amount' => round($amount, 2),
+                'discount_percent' => 0,
+                'phone_number' => $phone,
+                'status' => 'pending',
+            ]);
+        }
 
         if ($billing === 'yearly' && (float) ($plan->yearly_price ?? 0) > 0) {
             return PlatformLicenceCheckout::query()->create([
@@ -892,10 +930,14 @@ class PlatformPaybillLicenceService
             ]);
         }
 
+        $installment = strtolower((string) $subscription->plan?->yearly_billing) === 'installments';
+
         return PlatformLicenceCheckout::query()->create([
             'organization_id' => $org->id,
             'plan_id' => $subscription->plan_id,
-            'months' => $licenses->billingCycle($subscription) === 'yearly' ? 12 : 1,
+            'months' => $installment
+                ? max(1, (int) ($subscription->plan?->installment_interval_months ?? 1))
+                : ($licenses->billingCycle($subscription) === 'yearly' ? 12 : 1),
             'amount' => $amount,
             'discount_percent' => 0,
             'phone_number' => $phone,
@@ -1380,25 +1422,29 @@ class PlatformPaybillLicenceService
             ]);
         }
 
-        $yearly = in_array(strtolower((string) $plan->interval), ['annual', 'yearly'], true)
+        $annualPlan = in_array(strtolower((string) $plan->interval), ['annual', 'yearly'], true);
+        $installment = $annualPlan && strtolower((string) $plan->yearly_billing) === 'installments';
+        $yearly = $annualPlan
             || (int) $checkout->months >= 12;
-        $renewal = $yearly ? (float) ($plan->yearly_price ?: $checkout->amount) : (float) ($plan->monthly_price ?: $checkout->amount);
-        $days = $yearly ? 365 : max(1, (int) $checkout->months) * 30;
-        $keptRenewal = (float) ($subscription->renewal_price ?? 0);
-        $renewingSameAmount = $keptRenewal > 0 && abs($keptRenewal - (float) $checkout->amount) <= 1;
+        $terms = app(OrganizationLicenseService::class)->commercialTermsFromPlan($plan);
+        $renewal = $terms['renewal_price'] > 0
+            ? $terms['renewal_price']
+            : ($installment ? (float) $checkout->amount : $terms['amount']);
+        $days = $installment
+            ? max(1, (int) $checkout->months) * 30
+            : ($yearly ? 365 : max(1, (int) $checkout->months) * 30);
         $subscription->plan_id = $plan->id;
         $subscription->is_trial = false;
         $subscription->status = 'active';
-        if (! $renewingSameAmount) {
-            $subscription->amount = $renewal;
-            $subscription->renewal_price = $renewal;
-        }
+        $subscription->first_payment_price = $terms['first_payment_price'];
+        $subscription->amount = $renewal;
+        $subscription->renewal_price = $renewal;
         if (\Illuminate\Support\Facades\Schema::hasColumn('platform_subscriptions', 'billing_cycle')) {
             $subscription->billing_cycle = $yearly ? 'yearly' : 'monthly';
         }
         $subscription->save();
         $this->extendSubscription($subscription, [
-            'product' => $yearly ? 'yearly' : 'monthly',
+            'product' => $installment ? 'installment' : ($yearly ? 'yearly' : 'monthly'),
             'price' => (float) $checkout->amount,
             'days' => $days,
         ]);
@@ -1410,7 +1456,7 @@ class PlatformPaybillLicenceService
 
         $payment->fill([
             'status' => 'applied',
-            'product' => $yearly ? 'yearly' : 'monthly',
+            'product' => $installment ? 'installment' : ($yearly ? 'yearly' : 'monthly'),
             'days_added' => $days,
             'amount_applied' => $amount,
             'balance_after' => 0,

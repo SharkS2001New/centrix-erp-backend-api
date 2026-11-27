@@ -102,6 +102,76 @@ class SalesCartCheckoutStockTest extends TestCase
         );
     }
 
+    public function test_long_scanned_product_code_can_be_saved_in_a_pos_order(): void
+    {
+        $template = Product::query()->where('product_code', $this->productCode)->firstOrFail();
+        $code = str_pad((string) $template->id, 100, '0', STR_PAD_LEFT);
+        $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->user->branch_id,
+            'lines' => [[
+                'product_code' => str_repeat('1', 201),
+                'quantity' => 1,
+            ]],
+        ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['lines.0.product_code']);
+
+        $product = Product::query()->create([
+            'product_code' => $code,
+            'product_name' => 'Long scan code product',
+            'subcategory_id' => $template->subcategory_id,
+            'unit_id' => $template->unit_id,
+            'unit_price' => 100,
+            'vat_id' => $template->vat_id,
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'created_by' => $this->user->id,
+            'stock_in_shop' => 100,
+        ]);
+        CurrentStock::query()->updateOrInsert(
+            [
+                'product_code' => $code,
+                'branch_id' => $this->user->branch_id,
+            ],
+            [
+                'shop_quantity' => 100,
+                'store_quantity' => 0,
+            ],
+        );
+
+        $cart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->user->branch_id,
+            'lines' => [[
+                'product_code' => $product->product_code,
+                'quantity' => 1,
+            ]],
+        ])
+            ->assertCreated()
+            ->assertJsonPath('lines.0.product_code', $code)
+            ->json();
+
+        $this->deleteJson("/api/v1/sales/carts/{$cart['id']}/lines")->assertOk();
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$cart['id']}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+            'offline_order' => true,
+            'client_sale_uuid' => 'long-scan-code-'.uniqid(),
+            'lines' => [[
+                'product_code' => $code,
+                'quantity' => 1,
+            ]],
+        ])->assertCreated()->json();
+
+        $this->assertSame($code, $sale['items'][0]['product_code'] ?? null);
+        $this->assertDatabaseHas('sale_items', [
+            'sale_id' => $sale['id'],
+            'product_code' => $code,
+        ]);
+    }
+
     public function test_create_cart_with_lines_cannot_bypass_disabled_order_discount(): void
     {
         $org = \App\Models\Organization::findOrFail($this->user->organization_id);

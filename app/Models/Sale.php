@@ -142,6 +142,24 @@ class Sale extends Model
         return 'Walk-in';
     }
 
+    public function customerDisplayPhone(): string
+    {
+        $meta = is_array($this->fulfillment_meta) ? $this->fulfillment_meta : [];
+        $override = trim((string) ($meta['customer_phone_override'] ?? ''));
+        if ($override !== '') {
+            return $override;
+        }
+
+        if ($this->relationLoaded('customer')) {
+            $related = trim((string) ($this->customer?->phone_number ?? ''));
+            if ($related !== '') {
+                return $related;
+            }
+        }
+
+        return trim((string) ($this->customer()?->first()?->phone_number ?? ''));
+    }
+
     public function scopeCentrixMetrics($query)
     {
         return CentrixSalesScope::excludeLegacyMaterialized($query);

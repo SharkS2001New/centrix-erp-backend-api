@@ -416,7 +416,7 @@ class CartOperationsController extends Controller
         $allowEmptyLines = (int) ($cart->superseded_sale_id ?? 0) > 0;
         $data = $request->validate([
             'lines' => $allowEmptyLines ? 'present|array' : 'required|array|min:1',
-            'lines.*.product_code' => 'required|string|max:64',
+            'lines.*.product_code' => 'required|string|max:200',
             'lines.*.quantity' => 'required|numeric|gt:0',
             'lines.*.unit_price' => 'nullable|numeric|min:0',
             'lines.*.display_unit_price' => 'nullable|numeric|min:0',

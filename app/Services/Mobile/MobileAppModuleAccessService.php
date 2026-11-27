@@ -135,16 +135,28 @@ class MobileAppModuleAccessService
                     : (string) ($guestModule['disabled_message'] ?? 'Customers are disabled for this organization.'),
                 userDisabledMessage: 'Your account is not authorized for CentrixAsMobile modules.',
             );
+        $debtors = $this->modulePayload(
+            orgEnabled: (bool) ($sales['org_enabled'] ?? false) && $shopDebtorsEnabled,
+            userAllowed: (bool) ($sales['user_allowed'] ?? false),
+            orgDisabledMessage: ! $shopDebtorsEnabled
+                ? 'Shop debtors are disabled for this organization.'
+                : 'Sales are disabled for this organization.',
+            userDisabledMessage: 'Your account is not authorized for CentrixAsMobile modules.',
+        );
         $definitions = [
             'products' => [$homeModules['menu_items'] ?? [], 'Products'],
             'suppliers' => [$homeModules['vendors'] ?? [], 'Suppliers'],
             'orders' => [$homeModules['orders'] ?? [], 'Orders'],
+            'debtors' => [$debtors, 'Debtors'],
             'sales' => [$sales, 'Sales'],
             'stock' => [$homeModules['kitchen_stock'] ?? [], 'Stock'],
             'purchases' => [$homeModules['receiving'] ?? [], 'Purchases'],
+            'receive_stock' => [$homeModules['receiving'] ?? [], 'Receive Stock'],
             'reprint' => [$homeModules['past_checks'] ?? [], 'Past sales'],
+            'returns' => [$homeModules['past_checks'] ?? [], 'Returns'],
             'expenses' => [$homeModules['expenses'] ?? [], 'Expenses'],
             'reconciliation' => [$homeModules['stock_count'] ?? [], 'Stock reconciliation'],
+            'stock_take' => [$homeModules['stock_count'] ?? [], 'Stock take'],
             'customers' => [$guestModule, 'Customers'],
             'reports' => [$homeModules['reports'] ?? [], 'Reports'],
             'repayment' => [$repayment, 'Repayments'],

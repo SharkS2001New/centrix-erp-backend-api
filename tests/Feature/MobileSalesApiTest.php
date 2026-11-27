@@ -2193,6 +2193,195 @@ class MobileSalesApiTest extends TestCase
 
     }
 
+    public function test_manager_can_view_and_collect_payment_for_another_cashiers_order(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        app(\App\Services\Auth\UserMobileOrderScopeService::class)
+            ->syncAssignedRoutes($admin, []);
+        $organization = $admin->organization()->firstOrFail();
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'allow_credit_pay_now' => true,
+            'mobile_checkout_mode' => 'payment',
+        ]);
+        $organization->update(['module_settings' => $settings]);
+
+        $cashier = $this->makeMobileUser([
+            'username' => 'manager_scope_cashier_'.uniqid(),
+        ]);
+        $viewer = $this->makeMobileUser([
+            'username' => 'manager_scope_viewer_'.uniqid(),
+            'assigned_route_id' => $cashier->assigned_route_id,
+        ]);
+        $template = Sale::query()->where('channel', 'mobile')->firstOrFail();
+        $sale = Sale::create([
+            'order_num' => random_int(99000, 99999),
+            'branch_id' => $template->branch_id,
+            'organization_id' => $organization->id,
+            'channel' => 'mobile',
+            'cashier_id' => $cashier->id,
+            'customer_num' => $template->customer_num,
+            'route_id' => $cashier->assigned_route_id,
+            'status' => 'unpaid',
+            'total_vat' => 0,
+            'order_total' => 1000,
+            'payment_status' => 'unpaid',
+            'amount_paid' => 0,
+            'is_credit_sale' => 1,
+            'stock_balanced' => 1,
+        ]);
+        $method = \App\Models\PaymentMethod::query()
+            ->where('organization_id', $organization->id)
+            ->where('is_active', 1)
+            ->firstOrFail();
+        $query = '?all_channels=1&all_cashiers=1';
+        $cashierToken = $this->loginMobile($viewer);
+
+        $this->withToken($cashierToken)
+            ->getJson("/api/v1/mobile/orders/{$sale->id}{$query}")
+            ->assertNotFound();
+        $this->withToken($cashierToken)
+            ->postJson("/api/v1/mobile/orders/{$sale->id}/payments", [
+                'payment_method_id' => $method->id,
+                'amount' => 400,
+                'all_channels' => true,
+                'all_cashiers' => true,
+            ])
+            ->assertNotFound();
+
+        $managerToken = $admin->createToken('MANAGER_ORDER_SCOPE_TEST', ['*']);
+        $managerToken->accessToken->forceFill([
+            'organization_id' => $organization->id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+        $this->withToken($managerToken->plainTextToken)
+            ->getJson("/api/v1/mobile/orders/{$sale->id}{$query}")
+            ->assertOk()
+            ->assertJsonPath('balance_due', 1000);
+        $this->withToken($managerToken->plainTextToken)
+            ->postJson("/api/v1/mobile/orders/{$sale->id}/payments", [
+                'payment_method_id' => $method->id,
+                'amount' => 400,
+                'all_channels' => true,
+                'all_cashiers' => true,
+            ])
+            ->assertOk()
+            ->assertJsonPath('amount_paid', 400)
+            ->assertJsonPath('balance_due', 600)
+            ->assertJsonPath('payment_status', 'partial');
+    }
+
+    public function test_centrix_as_mobile_can_checkout_pos_sale_with_partial_payment(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = $admin->organization()->firstOrFail();
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'allow_credit_pay_now' => true,
+            'enable_shop_debtors' => true,
+            'enable_credit_payment' => true,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+
+        $role = \App\Models\Role::query()->create([
+            'role_name' => 'AS Partial Checkout '.uniqid(),
+            'organization_id' => $organization->id,
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        $permissionIds = DB::table('permissions')
+            ->whereIn('permission_code', [
+                'centrix_as_mobile.app.access',
+                'pos.checkout.create',
+            ])
+            ->pluck('id')
+            ->all();
+        $this->assertCount(2, $permissionIds);
+        foreach ($permissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => (int) $permissionId,
+            ]);
+        }
+
+        $operator = $this->makeMobileUser([
+            'username' => 'as_partial_checkout_'.uniqid(),
+            'role_id' => $role->id,
+            'is_admin' => false,
+            'access_scope' => 'org',
+            'assigned_route_id' => null,
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+        $issued = $operator->createToken('AS_PARTIAL_CHECKOUT_TEST', ['*']);
+        $issued->accessToken->forceFill([
+            'organization_id' => $organization->id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+
+        $product = \App\Models\Product::firstOrFail();
+        $customer = \App\Models\Customer::query()
+            ->where('organization_id', $organization->id)
+            ->whereNull('deleted_at')
+            ->firstOrFail();
+        $customer->update([
+            'customer_type' => 'regular',
+            'credit_limit' => 100000,
+        ]);
+
+        $cart = $this->withToken($issued->plainTextToken)
+            ->postJson('/api/v1/sales/carts', [
+                'channel' => 'pos',
+                'order_source' => 'pos',
+                'branch_id' => $operator->branch_id,
+            ])
+            ->assertCreated()
+            ->json();
+        $this->withToken($issued->plainTextToken)
+            ->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+                'product_code' => $product->product_code,
+                'quantity' => 1,
+                'unit_price' => 3000,
+                'on_wholesale_retail' => 0,
+            ])
+            ->assertCreated();
+        \App\Models\CartLine::query()
+            ->where('cart_id', $cart['id'])
+            ->update(['amount' => 3000, 'product_vat' => 0]);
+
+        $sale = $this->withToken($issued->plainTextToken)
+            ->postJson("/api/v1/sales/carts/{$cart['id']}/checkout", [
+                'status' => 'completed',
+                'customer_num' => $customer->customer_num,
+                'customer_phone' => '+254712345678',
+                'payment_method_code' => 'CASH',
+                'payment_splits' => [
+                    ['method_code' => 'CASH', 'amount' => 2000],
+                ],
+                'pay_now' => 2000,
+                'amount_tendered' => 2000,
+                'till_amount_due' => 2000,
+                'is_credit_sale' => true,
+                'allow_partial_payment' => true,
+                'sales_workspace' => 'centrix_as_mobile',
+            ])
+            ->assertCreated()
+            ->assertJsonPath('order_total', 3000)
+            ->assertJsonPath('amount_paid', '2000.00')
+            ->assertJsonPath('payment_status', 'partial')
+            ->assertJsonPath('customer_phone', '+254712345678')
+            ->json();
+
+        $this->assertDatabaseHas('sales', [
+            'id' => $sale['id'],
+            'is_credit_sale' => 1,
+            'amount_paid' => 2000,
+        ]);
+        $this->assertSame(
+            '+254712345678',
+            data_get(\App\Models\Sale::findOrFail($sale['id'])->fulfillment_meta, 'customer_phone_override'),
+        );
+    }
+
     public function test_field_mobile_cannot_collect_payment_for_pos_order(): void
     {
         $rep = $this->makeMobileUser([

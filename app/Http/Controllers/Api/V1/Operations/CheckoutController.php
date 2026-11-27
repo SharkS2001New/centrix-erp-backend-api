@@ -22,6 +22,7 @@ use App\Models\SalePayment;
 use App\Models\TemporaryCart;
 use App\Models\User;
 use App\Services\Auth\UserMobileOrderScopeService;
+use App\Services\Auth\UserLoginChannelService;
 use App\Services\Erp\CapabilityGate;
 use App\Services\Erp\ErpContext;
 use App\Services\Erp\FloatSessionValidator;
@@ -240,6 +241,7 @@ class CheckoutController extends Controller
                 'amount_paid' => round((float) $sale->amount_paid, 2),
                 'customer_num' => $sale->customer_num !== null ? (int) $sale->customer_num : null,
                 'customer_name_override' => $sale->customer_name_override,
+                'customer_phone' => $sale->customerDisplayPhone(),
                 'same_day_customer_append' => ! empty($fulfillmentMeta['same_day_customer_append']),
                 // Field mobile: order is saved now; KRA runs afterResponse (not in this payload).
                 'kra_pending' => $pendingKra,
@@ -268,6 +270,7 @@ class CheckoutController extends Controller
         }
 
         $payload = array_merge($sale->toArray(), [
+            'customer_phone' => $sale->customerDisplayPhone(),
             'status_name' => $statusName,
         ], $kraSkipMeta !== [] ? $kraSkipMeta : $this->kraSkipMetaFromSale($sale));
 
@@ -684,6 +687,41 @@ class CheckoutController extends Controller
             $amountTendered = max(0, round((float) ($input['amount_tendered'] ?? 0), 2));
             $tillAmountDue = max(0, round((float) ($input['till_amount_due'] ?? 0), 2));
             $tillTender = max($payNow, $amountTendered, round($payNow + $orderChange, 2));
+            $allowPartialPayment = filter_var(
+                $input['allow_partial_payment'] ?? false,
+                FILTER_VALIDATE_BOOLEAN,
+            );
+            if ($allowPartialPayment) {
+                $loginChannel = strtolower(trim((string) ($user->currentAccessToken()?->login_channel ?? '')));
+                $partialCustomer = $customerNum
+                    ? Customer::query()
+                        ->where('organization_id', $user->organization_id)
+                        ->where('customer_num', (int) $customerNum)
+                        ->whereNull('deleted_at')
+                        ->whereIn('customer_type', ['regular', 'debtor'])
+                        ->exists()
+                    : false;
+                if (
+                    $loginChannel !== UserLoginChannelService::CENTRIX_AS_MOBILE
+                    || (string) $cart->channel !== 'pos'
+                    || (string) ($input['sales_workspace'] ?? '') !== 'centrix_as_mobile'
+                    || ! filter_var($salesSettings['allow_credit_pay_now'] ?? false, FILTER_VALIDATE_BOOLEAN)
+                    || ! filter_var($salesSettings['enable_shop_debtors'] ?? true, FILTER_VALIDATE_BOOLEAN)
+                    || ! filter_var($salesSettings['enable_credit_payment'] ?? true, FILTER_VALIDATE_BOOLEAN)
+                    || ! $partialCustomer
+                ) {
+                    throw new InvalidArgumentException(
+                        'Partial POS payments require Centrix AS Mobile, an enabled debtors/credit setup, and a saved credit customer.',
+                    );
+                }
+                if ($tillTender <= 0.01 || $cashDue <= 0.01 || $tillTender + 0.01 >= $cashDue) {
+                    throw new InvalidArgumentException(
+                        'Enter a payment greater than zero and less than the remaining amount due.',
+                    );
+                }
+                $isCredit = true;
+                $input['is_credit_sale'] = true;
+            }
 
             $adjustmentRows = $this->normalizeCheckoutPaymentAdjustments($input['payment_adjustments'] ?? null);
             // Previous-order edit (not same-day append): rebuild net tenders from the
@@ -697,6 +735,7 @@ class CheckoutController extends Controller
             // never book A/R from a stale is_credit_sale flag.
             if (
                 $isCredit
+                && ! $allowPartialPayment
                 && empty($input['save_only'])
                 && in_array((string) $cart->channel, ['pos', 'backend'], true)
                 && ! $isPreviousOrderEditSettlement
@@ -796,6 +835,14 @@ class CheckoutController extends Controller
                 $pointsRedeemed = 0.0;
                 $mpesaOnCart = 0.0;
                 $amountPaid = $appendPriorPaid;
+            } elseif (
+                $isCredit
+                && $allowPartialPayment
+                && in_array((string) $cart->channel, ['pos', 'backend'], true)
+                && ! $isPreviousOrderEditSettlement
+            ) {
+                $payNow = min($tillTender, $cashDue);
+                $amountPaid = $appendPriorPaid + $payNow + $voucherPayment + $pointsPayment + $mpesaOnCart;
             } elseif (
                 $isCredit
                 && empty($input['save_only'])
@@ -906,7 +953,6 @@ class CheckoutController extends Controller
 
             $workflow = OrderWorkflowService::forGate($gate);
             $channelWorkflow = $workflow->forChannel($cart->channel);
-            $allowPartialPayment = false;
             $paymentMethodCode = (string) ($input['payment_method_code'] ?? 'CASH');
             if (
                 ! $isCredit
@@ -1070,6 +1116,10 @@ class CheckoutController extends Controller
             }
 
             $fulfillmentMeta = $locationMeta !== [] ? ['location_check' => $locationMeta] : [];
+            $customerPhone = trim((string) ($input['customer_phone'] ?? ''));
+            if ($customerPhone !== '') {
+                $fulfillmentMeta['customer_phone_override'] = $customerPhone;
+            }
             if ($prepared['meta'] !== null) {
                 $fulfillmentMeta['route_markup'] = $prepared['meta'];
             }
@@ -1141,7 +1191,6 @@ class CheckoutController extends Controller
                 'fulfillment_meta' => $fulfillmentMeta !== [] ? $fulfillmentMeta : null,
                 '__lock_pos_ticket' => ! empty($posOrderFields['__lock_pos_ticket']),
             ], (int) $user->organization_id);
-
             if ($workflow->isTerminalStatus($orderStatus, (string) $cart->channel)) {
                 $clientCompleted = $this->resolveOfflineClientCompletedAt($input);
                 if ($clientCompleted !== null) {

@@ -84,6 +84,97 @@ class PlatformPaybillLicenceTest extends TestCase
         $this->assertSame($subscription->plan_id, $checkout->plan_id);
     }
 
+    public function test_yearly_one_time_checkout_charges_annual_price_and_keeps_agreed_renewal(): void
+    {
+        [$org, $plan] = $this->seedLicensedOrg('ANNUALONCE', '0712000120', '2026-09-01');
+        $plan->update([
+            'interval' => 'annual',
+            'yearly_billing' => 'one_time',
+            'yearly_price' => 24000,
+            'renewal_price' => 5000,
+            'renewal_enabled' => true,
+        ]);
+        $this->configurePaybill();
+
+        $service = app(PlatformPaybillLicenceService::class);
+        $checkout = $service->startCheckout($org, $plan, 12, null, 'yearly');
+        $this->assertSame(12, (int) $checkout->months);
+        $this->assertSame(24000.0, (float) $checkout->amount);
+
+        $payment = $service->acceptC2b($this->payload('ANNUAL-ONCE-1', 24000, 'ANNUALONCE'));
+        $subscription = PlatformSubscription::query()->where('organization_id', $org->id)->firstOrFail();
+
+        $this->assertSame('applied', $payment->status);
+        $this->assertSame('yearly', $payment->product);
+        $this->assertSame(24000.0, (float) $subscription->first_payment_price);
+        $this->assertSame(5000.0, (float) $subscription->renewal_price);
+
+        $renewal = $service->startRenewalCheckout($org);
+        $this->assertSame(12, (int) $renewal->months);
+        $this->assertSame(5000.0, (float) $renewal->amount);
+    }
+
+    public function test_installment_checkout_charges_per_interval_and_grants_only_that_period(): void
+    {
+        [$org, $plan] = $this->seedLicensedOrg('INSTALLMENT', '0712000121', '2026-09-01');
+        $plan->update([
+            'self_serve' => true,
+            'interval' => 'annual',
+            'yearly_billing' => 'installments',
+            'yearly_price' => 30000,
+            'installment_interval_months' => 2,
+            'installment_amount' => 5000,
+        ]);
+        $this->configurePaybill();
+
+        $service = app(PlatformPaybillLicenceService::class);
+        Sanctum::actingAs($this->userForOrg($org));
+        $this->postJson('/api/v1/erp/organization/licence/checkout', [
+            'plan_id' => $plan->id,
+            'months' => 2,
+            'billing' => 'installment',
+        ])->assertCreated()
+            ->assertJsonPath('checkout.amount', 5000)
+            ->assertJsonPath('checkout.months', 2);
+
+        $checkout = $service->startCheckout($org, $plan, 12, null, 'installment');
+        $this->assertSame(2, (int) $checkout->months);
+        $this->assertSame(5000.0, (float) $checkout->amount);
+
+        $payment = $service->acceptC2b($this->payload('INSTALLMENT-1', 5000, 'INSTALLMENT'));
+        $subscription = PlatformSubscription::query()->where('organization_id', $org->id)->firstOrFail();
+
+        $this->assertSame('applied', $payment->status);
+        $this->assertSame('installment', $payment->product);
+        $this->assertSame(60, (int) $payment->days_added);
+        $this->assertSame(5000.0, (float) $subscription->renewal_price);
+
+        $renewal = $service->startRenewalCheckout($org);
+        $this->assertSame(2, (int) $renewal->months);
+        $this->assertSame(5000.0, (float) $renewal->amount);
+    }
+
+    public function test_shop_starter_enforces_ten_seat_minimum_when_assigning_subscription(): void
+    {
+        [$org, $plan] = $this->seedLicensedOrg('STARTER', '0712000122', '2026-09-01');
+        $plan->update([
+            'name' => 'Shop Starter',
+            'seat_limit' => 1,
+            'minimum_seat_count' => 10,
+        ]);
+
+        $subscription = app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->createOrUpdateForOrganization($org, [
+                'plan_id' => $plan->id,
+                'status' => 'active',
+                'seat_count' => 1,
+                'current_period_start' => '2026-10-08',
+                'current_period_end' => '2027-10-07',
+            ]);
+
+        $this->assertSame(10, (int) $subscription->seat_count);
+    }
+
     public function test_expired_trial_remains_identified_as_a_trial_in_the_license_payload(): void
     {
         [$org] = $this->seedLicensedOrg('TRIAL', '0712000115', '2026-09-01');

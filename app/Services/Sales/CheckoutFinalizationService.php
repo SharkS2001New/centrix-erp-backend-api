@@ -272,7 +272,6 @@ class CheckoutFinalizationService
         $items = ($sale->items ?? SaleItem::query()->where('sale_id', $sale->id)->get())
             ->sortBy(fn (SaleItem $item) => (string) $item->product_code)
             ->values();
-
         DB::transaction(function () use (
             $sale,
             $user,

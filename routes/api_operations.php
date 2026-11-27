@@ -201,6 +201,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('orders/{saleId}/request-cancellation', [OrderWorkflowController::class, 'requestCancellation']);
     });
 
+
     Route::middleware('erp.permission:sales.manage')->prefix('sales')->group(function () {
         Route::get('orders/{saleId}/load-weight-status', [OrderWorkflowController::class, 'loadWeightStatus']);
         Route::post('orders/{saleId}/product-weights', [OrderWorkflowController::class, 'updateOrderProductWeights']);

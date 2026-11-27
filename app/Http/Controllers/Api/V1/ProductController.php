@@ -14,6 +14,7 @@ use App\Services\Catalog\CatalogPricingBroadcastService;
 use App\Services\Inventory\BranchStockService;
 use App\Services\Inventory\OpeningStockService;
 use App\Services\Inventory\SaleStockLocationResolver;
+use App\Services\Inventory\SalesRepStockAllocationService;
 use App\Services\Inventory\StockLocationResolver;
 use App\Services\Erp\ErpContext;
 use App\Services\Sales\MobileProductListSettings;
@@ -40,6 +41,7 @@ class ProductController extends BaseResourceController
         protected BranchStockService $branchStock,
         protected OpeningStockService $openingStock,
         protected ErpContext $erp,
+        protected SalesRepStockAllocationService $repStock,
     ) {}
 
     protected function modelClass(): string
@@ -87,9 +89,11 @@ class ProductController extends BaseResourceController
             return $data;
         }
 
-        $branchId = $this->branchStock->resolveBranchIdOptional($request->user(), $request);
+        $user = $request->user();
+        $branchId = $this->branchStock->resolveBranchIdOptional($user, $request);
         if ($branchId !== null) {
             $data = $this->branchStock->overlayPayload($data, $branchId);
+            $data = $this->applyRepStockCatalogItem($data, $request, $branchId);
             if ($this->shouldUseSalesConsumerStock($request)) {
                 $data = $this->branchStock->applySalesConsumerStock(
                     $data,
@@ -97,6 +101,10 @@ class ProductController extends BaseResourceController
                     $this->salesConsumerStockSplitEnabled($request),
                 );
             }
+        } elseif ($user
+            && $this->repStock->enabledFor($user)
+            && ! $this->repStock->isOrganizationAdmin($user)) {
+            $data = $this->applyRepStockCatalogItem($data, $request, null);
         }
 
         return $data;
@@ -296,6 +304,9 @@ class ProductController extends BaseResourceController
         }
 
         $branchIdForFilter = $this->branchStock->resolveBranchIdOptional($user, $request);
+        $repScopedStock = $user
+            && $this->repStock->enabledFor($user)
+            && ! $this->repStock->isOrganizationAdmin($user);
 
         if ($stockStatus = (string) $request->input('stock_status', '')) {
             $stockLocation = strtolower(trim((string) $request->input('stock_location', '')));
@@ -305,16 +316,37 @@ class ProductController extends BaseResourceController
                     $this->erp->gateForUser($user)->moduleSettings('sales'),
                 );
             }
-            $this->branchStock->applyStockStatusFilter($query, $stockStatus, $branchIdForFilter, $location);
+            if ($repScopedStock && $user) {
+                $this->repStock->applyCatalogStockStatusFilter(
+                    $query,
+                    $user,
+                    $branchIdForFilter,
+                    $location,
+                    $stockStatus,
+                );
+            } else {
+                $this->branchStock->applyStockStatusFilter($query, $stockStatus, $branchIdForFilter, $location);
+            }
         } elseif ($this->shouldFilterMobileInStock($request) && $user) {
             $gate = $this->erp->gateForUser($user);
-            $this->branchStock->applyConsumerAvailableStockFilter(
-                $query,
-                $branchIdForFilter,
-                'mobile',
-                $gate->moduleSettings('inventory'),
-                $gate->moduleSettings('sales'),
-            );
+            if ($repScopedStock && $user) {
+                $this->repStock->applyConsumerStockFilter(
+                    $query,
+                    $user,
+                    $branchIdForFilter,
+                    'mobile',
+                    $gate->moduleSettings('inventory'),
+                    $gate->moduleSettings('sales'),
+                );
+            } else {
+                $this->branchStock->applyConsumerAvailableStockFilter(
+                    $query,
+                    $branchIdForFilter,
+                    'mobile',
+                    $gate->moduleSettings('inventory'),
+                    $gate->moduleSettings('sales'),
+                );
+            }
         }
 
         $searchTerm = trim((string) $request->input('q', ''));
@@ -436,6 +468,9 @@ class ProductController extends BaseResourceController
             : $paginatorQuery->paginate($perPage);
 
         $branchId = $this->branchStock->resolveBranchIdOptional($user, $request);
+        $repScopedStock = $user
+            && $this->repStock->enabledFor($user)
+            && ! $this->repStock->isOrganizationAdmin($user);
         $branchIds = $paginator->getCollection()
             ->pluck('branch_id')
             ->merge($branchId === null ? [] : [$branchId])
@@ -473,6 +508,7 @@ class ProductController extends BaseResourceController
                 $branchId,
                 releaseExpired: false,
             );
+            $presented = $this->applyRepStockCatalogCollection($presented, $request, $branchId);
             if ($this->shouldUseSalesConsumerStock($request)) {
                 $saleLocation = $this->salesConsumerStockLocation($request);
                 $splitShopStore = $this->salesConsumerStockSplitEnabled($request);
@@ -484,6 +520,7 @@ class ProductController extends BaseResourceController
                     ),
                 );
             }
+
         }
 
         // Embed UOM / VAT / retail pack helpers on sales-channel lean lists so mobile
@@ -516,6 +553,59 @@ class ProductController extends BaseResourceController
         }
 
         return response()->json($paginator);
+    }
+
+    /**
+     * Overlay per-rep balances or admin allocation totals without changing the branch ledger.
+     *
+     * @param  Collection<int, array<string, mixed>>  $items
+     * @return Collection<int, array<string, mixed>>
+     */
+    protected function applyRepStockCatalogCollection(
+        Collection $items,
+        Request $request,
+        ?int $branchId,
+    ): Collection {
+        $user = $request->user();
+        if (! $user || ! $this->repStock->enabledFor($user)) {
+            return $items;
+        }
+
+        $balances = $this->repStock->catalogBalances(
+            $user,
+            $branchId,
+            $items->pluck('product_code')->map(fn ($code) => (string) $code)->all(),
+        );
+
+        return $items->map(fn (array $item) => $this->repStock->applyCatalogBalance(
+            $item,
+            $balances[(string) ($item['product_code'] ?? '')] ?? [],
+            $user,
+            $branchId,
+        ));
+    }
+
+    /** @param  array<string, mixed>  $item
+     *  @return array<string, mixed>
+     */
+    protected function applyRepStockCatalogItem(
+        array $item,
+        Request $request,
+        ?int $branchId,
+    ): array {
+        $user = $request->user();
+        if (! $user || ! $this->repStock->enabledFor($user) || ! filled($item['product_code'] ?? null)) {
+            return $item;
+        }
+
+        $balances = $this->repStock->catalogBalances($user, $branchId, [(string) $item['product_code']]);
+
+        return $this->repStock->applyCatalogBalance(
+            $item,
+            $balances[(string) $item['product_code']] ?? [],
+            $user,
+            $branchId,
+        );
     }
 
     /**
@@ -633,11 +723,19 @@ class ProductController extends BaseResourceController
         $total = (clone $query)->count();
 
         $outQuery = clone $query;
-        $this->branchStock->applyStockStatusFilter($outQuery, 'out_of_stock', $branchId, $location);
+        if ($repScopedStock && $user) {
+            $this->repStock->applyCatalogStockStatusFilter($outQuery, $user, $branchId, $location, 'out_of_stock');
+        } else {
+            $this->branchStock->applyStockStatusFilter($outQuery, 'out_of_stock', $branchId, $location);
+        }
         $outOfStock = $outQuery->count();
 
         $lowQuery = clone $query;
-        $this->branchStock->applyStockStatusFilter($lowQuery, 'low_stock', $branchId, $location);
+        if ($repScopedStock && $user) {
+            $this->repStock->applyCatalogStockStatusFilter($lowQuery, $user, $branchId, $location, 'low_stock');
+        } else {
+            $this->branchStock->applyStockStatusFilter($lowQuery, 'low_stock', $branchId, $location);
+        }
         $lowStock = $lowQuery->count();
 
         return response()->json([

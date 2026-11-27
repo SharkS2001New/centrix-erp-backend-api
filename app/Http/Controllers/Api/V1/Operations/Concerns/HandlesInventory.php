@@ -101,6 +101,53 @@ trait HandlesInventory
 
             $organizationId = (int) ($data['organization_id']
                 ?? OrganizationIdResolver::requireForBranch($branchId));
+            $referenceType = (string) ($data['reference_type'] ?? '');
+            $referenceId = (int) ($data['reference_id'] ?? 0);
+            $repStock = app(\App\Services\Inventory\SalesRepStockAllocationService::class);
+            $sale = $referenceId > 0 && in_array($referenceType, ['sale', 'sale_line_edit', 'dispatch_trip'], true)
+                ? Sale::query()->find($referenceId)
+                : null;
+            $seller = $sale ? $this->stockOwnerForLedger($sale, $data, $organizationId) : null;
+
+            if ($change < 0 && $seller && $sale) {
+                $repStock->assertCanConsume(
+                    $seller,
+                    $branchId,
+                    $productCode,
+                    (string) $location,
+                    abs($change),
+                    (int) $sale->id,
+                );
+                $repStock->consume(
+                    $seller,
+                    $branchId,
+                    $productCode,
+                    (string) $location,
+                    abs($change),
+                    (int) $sale->id,
+                    (int) ($data['created_by'] ?? 0),
+                );
+            } elseif ($change > 0 && $referenceType === 'sale_line_edit' && $seller && $sale) {
+                $repStock->restoreSaleQuantity(
+                    $seller,
+                    $branchId,
+                    $productCode,
+                    (string) $location,
+                    $change,
+                    (int) $sale->id,
+                    (int) ($data['created_by'] ?? 0),
+                );
+            }
+
+            if ($change < 0) {
+                $repStock->assertPhysicalStockCoversAllocations(
+                    $organizationId,
+                    $branchId,
+                    $productCode,
+                    (string) $location,
+                    $after,
+                );
+            }
 
             $txn = InventoryTransaction::create([
                 'organization_id' => $organizationId,
@@ -140,6 +187,26 @@ trait HandlesInventory
     protected function syncProductStockTotals(string $productCode, int $branchId): void
     {
         app(ProductStockDenormService::class)->syncFromCurrentStock($productCode, $branchId);
+    }
+
+    /** @param  array<string, mixed>  $data */
+    protected function stockOwnerForLedger(Sale $sale, array $data, int $organizationId): ?User
+    {
+        $cashierId = (int) ($sale->cashier_id ?? 0);
+        if ($cashierId > 0) {
+            $cashier = User::query()
+                ->where('organization_id', $organizationId)
+                ->find($cashierId);
+            if ($cashier) {
+                return $cashier;
+            }
+        }
+
+        $creatorId = (int) ($data['created_by'] ?? 0);
+
+        return $creatorId > 0
+            ? User::query()->where('organization_id', $organizationId)->find($creatorId)
+            : null;
     }
 
     /**
@@ -248,6 +315,8 @@ trait HandlesInventory
             ], $allowBelowStock);
         }
 
+        app(\App\Services\Inventory\SalesRepStockAllocationService::class)
+            ->restoreSaleConsumption((int) $sale->id, (int) $user->id);
         $sale->stock_balanced = 0;
     }
 
@@ -350,6 +419,12 @@ trait HandlesInventory
                         "Cannot reserve {$quantity}; available {$available}."
                     );
                 }
+            }
+
+            $seller = User::query()->find($userId);
+            if ($seller) {
+                app(\App\Services\Inventory\SalesRepStockAllocationService::class)
+                    ->assertCanReserve($seller, $branchId, $productCode, $location, $quantity, $saleId);
             }
 
             return StockReservation::create([
@@ -961,6 +1036,7 @@ trait HandlesInventory
         $inventorySettings = $gate->moduleSettings('inventory');
         $salesSettings = $gate->moduleSettings('sales');
         $allowBelowStock = $this->organizationAllowsBelowStock($user->organization_id);
+        $stockOwnerId = (int) ($sale->cashier_id ?: $user->id);
         $items = $sale->items ?? SaleItem::query()->where('sale_id', $sale->id)->get();
 
         foreach ($items as $item) {
@@ -985,7 +1061,7 @@ trait HandlesInventory
                 (string) $item->product_code,
                 (float) $item->quantity,
                 $location,
-                (int) $user->id,
+                $stockOwnerId,
                 null,
                 $allowBelowStock,
                 null,

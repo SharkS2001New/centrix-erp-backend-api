@@ -404,6 +404,17 @@ class MobileSalesService
                             ]);
                     });
             });
+        } elseif ($paymentStatusFilter === 'partial') {
+            $query->where(function (Builder $paymentQuery): void {
+                $paymentQuery
+                    ->whereIn('sales.payment_status', ['partial', 'partially_paid'])
+                    ->orWhere(function (Builder $legacyQuery): void {
+                        $legacyQuery
+                            ->whereNull('sales.payment_status')
+                            ->whereRaw('COALESCE(sales.amount_paid, 0) > 0.01')
+                            ->whereRaw('COALESCE(sales.amount_paid, 0) < sales.order_total - 0.01');
+                    });
+            });
         } elseif ($paymentStatusFilter === 'paid') {
             $query->where(function (Builder $paymentQuery): void {
                 $paymentQuery
@@ -692,14 +703,23 @@ class MobileSalesService
     }
 
     /** @return array<string, mixed> */
-    public function showOrder(User $user, int $saleId, bool $allChannels = false): array
+    public function showOrder(
+        User $user,
+        int $saleId,
+        bool $allChannels = false,
+        bool $allCashiers = false,
+    ): array
     {
         if ($allChannels && ! $this->mobileScope->canUseAllChannels($user)) {
             $allChannels = false;
         }
+        $allCashiers = $this->shouldIncludeAllCashierOrders($user, [
+            'all_channels' => $allChannels,
+            'all_cashiers' => $allCashiers,
+        ]);
 
         // Header only first — immutable detail cache can skip the items/product graph.
-        $sale = $this->mobileSalesQuery($user, $allChannels)->findOrFail($saleId);
+        $sale = $this->mobileSalesQuery($user, $allChannels, $allCashiers)->findOrFail($saleId);
 
         $cache = app(CompletedSalesCacheService::class);
         if ($cache->isImmutableSale($sale)) {
@@ -1230,6 +1250,7 @@ class MobileSalesService
             'order_no' => (int) $sale->order_num,
             'customer_num' => $sale->customer_num ? (int) $sale->customer_num : null,
             'customer_name' => $sale->customerDisplayName(),
+            'customer_phone' => $sale->customerDisplayPhone(),
             'orderTotals' => round((float) $sale->order_total, 2),
             'order_discount' => round((float) ($sale->order_discount ?? 0), 2),
             'total_discount' => $presentation->totalDiscount($sale),
@@ -1341,12 +1362,17 @@ class MobileSalesService
         int $saleId,
         array $items,
         bool $allChannels = false,
+        bool $allCashiers = false,
     ): array {
         if ($allChannels && ! $this->mobileScope->canUseAllChannels($user)) {
             $allChannels = false;
         }
+        $allCashiers = $this->shouldIncludeAllCashierOrders($user, [
+            'all_channels' => $allChannels,
+            'all_cashiers' => $allCashiers,
+        ]);
 
-        $sale = $this->mobileSalesQuery($user, $allChannels)->findOrFail($saleId);
+        $sale = $this->mobileSalesQuery($user, $allChannels, $allCashiers)->findOrFail($saleId);
 
         if ((string) $sale->status !== 'editable') {
             throw ValidationException::withMessages([
@@ -1362,7 +1388,7 @@ class MobileSalesService
             $gate,
         );
 
-        return $this->showOrder($user, (int) $updated->id, $allChannels);
+        return $this->showOrder($user, (int) $updated->id, $allChannels, $allCashiers);
     }
 
     /** @return array{can_cancel: bool, can_direct_cancel: bool, can_request_cancellation: bool} */
@@ -1514,12 +1540,22 @@ class MobileSalesService
      *
      * @param  array{payment_method_id: int, amount: float|int|string, reference_number?: ?string}  $data
      */
-    public function collectOrderPayment(User $user, int $saleId, array $data, bool $allChannels = false): Sale
+    public function collectOrderPayment(
+        User $user,
+        int $saleId,
+        array $data,
+        bool $allChannels = false,
+        bool $allCashiers = false,
+    ): Sale
     {
         if ($allChannels && ! $this->mobileScope->canUseAllChannels($user)) {
             $allChannels = false;
         }
-        $sale = $this->mobileSalesQuery($user, $allChannels)->findOrFail($saleId);
+        $allCashiers = $this->shouldIncludeAllCashierOrders($user, [
+            'all_channels' => $allChannels,
+            'all_cashiers' => $allCashiers,
+        ]);
+        $sale = $this->mobileSalesQuery($user, $allChannels, $allCashiers)->findOrFail($saleId);
 
         $gate = $this->erp->gateForUser($user);
         $workflow = OrderWorkflowService::forGate($gate);
