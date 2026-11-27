@@ -123,6 +123,18 @@ class CustomerReturnTest extends TestCase
         $sale->refresh();
         $this->assertSame(300.0, (float) $sale->order_total);
         $this->assertSame(300.0, (float) $sale->amount_paid);
+
+        $this->postJson("/api/v1/customer-returns/{$returnId}/reject", [
+            'reason' => 'Reversing approved return',
+        ])->assertOk()->assertJsonPath('status', 'rejected');
+
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $product->product_code,
+            'transaction_type' => 'RETURN',
+            'reference_type' => 'customer_return_reversal',
+            'reference_id' => $returnId,
+            'quantity_change' => -2,
+        ]);
     }
 
     public function test_full_return_cancels_the_related_sale(): void
