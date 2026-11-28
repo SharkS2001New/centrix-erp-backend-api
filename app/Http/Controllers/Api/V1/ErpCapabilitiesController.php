@@ -194,7 +194,7 @@ class ErpCapabilitiesController extends Controller
             : null;
         $payload['allow_org_provisioning'] = (bool) $user->is_super_admin
             && config('erp.allow_org_provisioning');
-        $payload['password_expiry'] = app(PasswordExpiryService::class)->statusForUser($user);
+        $payload['password_expiry'] = app(PasswordExpiryService::class)->statusForUser($user, $org);
         $licenses = app(OrganizationLicenseService::class);
         $license = $licenses->resolveForOrganization($org);
         $payload['license'] = is_array($license) && $org

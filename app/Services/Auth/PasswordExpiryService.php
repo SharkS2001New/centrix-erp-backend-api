@@ -2,18 +2,29 @@
 
 namespace App\Services\Auth;
 
+use App\Models\Organization;
 use App\Models\User;
 use Carbon\CarbonInterface;
 use Illuminate\Validation\ValidationException;
 
 class PasswordExpiryService
 {
-    /** @return array<string, mixed> */
-    public function statusForUser(User $user): array
+    /**
+     * @param  Organization|null  $organization  Already-loaded org for this user, to
+     *   skip a redundant Organization::find on hot paths (e.g. capabilities). When
+     *   provided it must be the user's own organization; when null the org is resolved
+     *   by id exactly as before.
+     * @return array<string, mixed>
+     */
+    public function statusForUser(User $user, ?Organization $organization = null): array
     {
-        $settings = SecuritySettingsResolver::forOrganizationId(
-            $user->organization_id ? (int) $user->organization_id : null,
-        );
+        $settings = $organization !== null
+            && $user->organization_id !== null
+            && (int) $organization->id === (int) $user->organization_id
+                ? SecuritySettingsResolver::forOrganization($organization)
+                : SecuritySettingsResolver::forOrganizationId(
+                    $user->organization_id ? (int) $user->organization_id : null,
+                );
 
         $enabled = (bool) ($settings['password_expiry_enabled'] ?? false);
         $maxSkips = max(0, (int) ($settings['password_expiry_max_skips'] ?? 2));
