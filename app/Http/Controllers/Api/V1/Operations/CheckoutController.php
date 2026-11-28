@@ -440,6 +440,8 @@ class CheckoutController extends Controller
         return \App\Support\DeadlockSafe::transaction(function () use ($cart, $user, $gate, $input, $salesSettings, $canHydrateOfflineLines, $offlineLines) {
             $txTiming = [
                 'stock_path' => 'none',
+                'lock_ms' => 0,
+                'setup_ms' => 0,
                 'items_ms' => 0,
                 'stock_ms' => 0,
                 'payments_ms' => 0,
@@ -452,13 +454,22 @@ class CheckoutController extends Controller
 
             // Hold the cart row for the whole checkout so concurrent DELETE /lines
             // waits instead of deadlocking on cart_lines / stock_reservations.
+            // lock_ms isolates time blocked acquiring this row from the rest of the
+            // transaction, so the "Slow checkout" log shows whether contention on the
+            // cart row (vs query work) drives the otherwise-unaccounted tx time.
+            $lockStarted = microtime(true);
             $lockedCart = TemporaryCart::query()->whereKey($cart->id)->lockForUpdate()->first();
+            $txTiming['lock_ms'] = (int) round((microtime(true) - $lockStarted) * 1000);
             if (! $lockedCart) {
                 throw new InvalidArgumentException(
                     'Cart not found. It may have already been checked out — reopen the order to continue editing.',
                 );
             }
             $cart = $lockedCart;
+            // Mark the start of the setup prefix (line hydration, access checks, number
+            // allocation, sale row build) that runs before the items INSERT; setup_ms is
+            // closed when the items phase begins.
+            $setupStarted = microtime(true);
 
             $lines = CartLine::where('cart_id', $cart->id)->get();
             if ($lines->isEmpty() && $canHydrateOfflineLines) {
@@ -1219,6 +1230,13 @@ class CheckoutController extends Controller
             // Ledger posting is deferred after the HTTP response. Keep soft holds so
             // available stock stays blocked (same as cart reservations) until then.
             $pendingStockDeduct = $shouldDeductNow;
+
+            // Close the setup prefix (everything from the cart lock to here) so the log
+            // separates pre-items setup work from the timed items/stock/payments phases.
+            // Note: setup_ms is a wall-clock span that CONTAINS append_ms (prior-sale tender
+            // copy runs within it), so do not add setup_ms and append_ms together — append_ms
+            // is a nested breakdown of part of setup_ms.
+            $txTiming['setup_ms'] = (int) round((microtime(true) - $setupStarted) * 1000);
 
             $itemsStarted = microtime(true);
             $saleItemRows = [];

@@ -11,6 +11,7 @@ use App\Services\Background\BackgroundTaskService;
 use App\Services\Cache\CompletedSalesCacheService;
 use App\Services\Erp\ErpContext;
 use App\Services\Auth\UserAccessService;
+use App\Services\Kra\KraAgentBridge;
 use App\Services\Kra\KraDeviceService;
 use App\Services\Kra\KraFiscalPolicy;
 use App\Services\Kra\KraTraderInvoiceAllocator;
@@ -63,7 +64,14 @@ class KraOperationsController extends Controller
 
         try {
             $testFinance = array_merge($finance, ['enable_kra_device' => true, 'enable_kra_agent' => true]);
-            $result = KraDeviceService::fromSettings($testFinance, $orgId)->checkHealth();
+            // Status polling must not park a PHP worker for the full 8s default when the
+            // device/agent is slow or unreachable — a slow probe showed up as ~8s latency
+            // with the node otherwise idle. Use a short 3s probe budget; a device that
+            // cannot answer within it is reported unreachable for this poll (reachable:false),
+            // which refreshes on the next poll. Admin "Test connection" keeps its own longer
+            // wait, so this only tightens the lightweight status screen.
+            $result = KraDeviceService::fromSettings($testFinance, $orgId)
+                ->checkHealth(KraAgentBridge::CHECKOUT_HEALTH_WAIT_SECONDS);
             $status['reachable'] = (bool) ($result['reachable'] ?? false);
             $status['via_agent'] = (bool) ($result['via_agent'] ?? false);
             $status['health_url'] = $result['url'] ?? null;
