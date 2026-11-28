@@ -80,6 +80,24 @@ class PermissionCatalog
     private ?array $allIds = null;
 
     /**
+     * Count of DB-backed point lookups served by byCode() before the bulk catalog
+     * was primed. Once this crosses PRIME_AFTER_POINT_LOOKUPS, byCode() primes the
+     * whole catalog (one SELECT *) instead of continuing to issue per-code queries.
+     * Permission-heavy routes (checkout, order transition, capabilities) check many
+     * distinct codes, so this collapses a long tail of point lookups into one query,
+     * while narrow routes stay on indexed point lookups and never prime.
+     */
+    private int $pointLookupCount = 0;
+
+    /**
+     * Breakeven threshold. On production a bulk SELECT * (538 rows) averaged ~45ms
+     * while each point lookup averaged ~27ms, so priming pays off after ~2 lookups;
+     * a small margin above that keeps genuinely narrow routes (1-3 checks) on point
+     * lookups and only primes routes that check several distinct permissions.
+     */
+    private const PRIME_AFTER_POINT_LOOKUPS = 4;
+
+    /**
      * Clear memoized state. Call after writing to the permissions table within
      * the same process so later reads see the just-written rows.
      */
@@ -91,6 +109,7 @@ class PermissionCatalog
         $this->modelByCode = [];
         $this->idsByModule = null;
         $this->allIds = null;
+        $this->pointLookupCount = 0;
     }
 
     /** @return Collection<int, Permission> keyed by id */
@@ -173,22 +192,52 @@ class PermissionCatalog
             return $cached === false ? null : $cached;
         }
 
+        // When the bulk catalog is primed but this normalized key is absent, the code
+        // may still exist under the DB's case- AND accent-insensitive collation
+        // (utf8mb4_0900_ai_ci), which normalizeCode()'s strtolower() does not fully
+        // reproduce. Fall back to a collation-correct SQL point lookup so a primed-map
+        // miss can never deny a permission the by-id path would grant.
         if ($this->permissions !== null) {
-            // Bulk catalog primed and this code was absent.
-            $this->modelByCode[$key] = false;
-            $this->idByCode[$key] = false;
-
-            return null;
+            return $this->pointLookupByCode($permissionCode, $key);
         }
 
-        // Narrow point lookup — avoid priming the whole catalog.
+        // A route that checks several distinct permissions is cheaper to serve from a
+        // single primed SELECT * than from a growing tail of per-code point lookups.
+        // Once enough uncached codes have been looked up, prime the whole catalog and
+        // serve this (and every later) lookup from memory — falling back to a
+        // collation-correct point lookup if the normalized key is absent from the map.
+        if ($this->pointLookupCount >= self::PRIME_AFTER_POINT_LOOKUPS) {
+            $this->all();
+
+            if (array_key_exists($key, $this->modelByCode)) {
+                $cached = $this->modelByCode[$key];
+
+                return $cached === false ? null : $cached;
+            }
+
+            return $this->pointLookupByCode($permissionCode, $key);
+        }
+
+        $this->pointLookupCount++;
+
+        return $this->pointLookupByCode($permissionCode, $key);
+    }
+
+    /**
+     * Indexed `WHERE permission_code = ?` lookup under the DB collation, memoized by
+     * the normalized key. This is the single authority for a code's existence: the
+     * collation is case- and accent-insensitive, so it matches rows the PHP-normalized
+     * map may miss. Caches both positive and negative results.
+     */
+    private function pointLookupByCode(string $permissionCode, string $normalizedKey): ?Permission
+    {
         $permission = Permission::query()
             ->where('permission_code', $permissionCode)
             ->first();
 
         if ($permission === null) {
-            $this->modelByCode[$key] = false;
-            $this->idByCode[$key] = false;
+            $this->modelByCode[$normalizedKey] = false;
+            $this->idByCode[$normalizedKey] = false;
 
             return null;
         }
@@ -198,17 +247,19 @@ class PermissionCatalog
         // collation. Point-lookup maps are keyed by the normalized form so later
         // lookups with different casing still hit the cache.
         $canonical = (string) $permission->permission_code;
-        $this->modelByCode[$key] = $permission;
-        $this->idByCode[$key] = (int) $permission->id;
+        $this->modelByCode[$normalizedKey] = $permission;
+        $this->idByCode[$normalizedKey] = (int) $permission->id;
         $this->codeById[(int) $permission->id] = $canonical;
 
         return $permission;
     }
 
     /**
-     * Normalize a permission code for byte-exact PHP array keying under MySQL's
-     * utf8mb4_0900_ai_ci (case- and accent-insensitive) collation. Permission
-     * codes are ASCII-only lowercase by convention; strtolower is enough.
+     * Normalize a permission code for PHP array keying. strtolower() folds ASCII case
+     * (enough for the ASCII-lowercase codes used by convention) but does NOT reproduce
+     * the DB's accent-insensitive utf8mb4_0900_ai_ci matching. byCode() therefore treats
+     * the SQL point lookup as the authority on existence and falls back to it whenever a
+     * normalized-key miss could still match a row under the collation.
      */
     private function normalizeCode(string $code): string
     {
