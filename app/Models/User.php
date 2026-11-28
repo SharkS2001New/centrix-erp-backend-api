@@ -17,7 +17,7 @@ class User extends Authenticatable
     protected $fillable = [
         'organization_id', 'branch_id', 'hospitality_outlet_id', 'role_id', 'username', 'email', 'email_verified_at', 'password',
         'full_name', 'is_admin', 'is_super_admin', 'platform_permissions', 'access_scope', 'is_mobile_user', 'login_channels',
-        'mobile_order_scope', 'assigned_route_id', 'is_active', 'must_change_password', 'password_expiry_skip_count',
+        'mobile_order_scope', 'assigned_route_id', 'is_active', 'must_change_password', 'must_change_pin', 'password_expiry_skip_count',
         'password_changed_at', 'last_login',
         'two_factor_enabled', 'two_factor_method', 'two_factor_secret', 'two_factor_confirmed_at',
         'deleted_by', 'deleted_at',
@@ -29,6 +29,7 @@ class User extends Authenticatable
         'platform_permissions' => 'array',
         'is_active' => 'boolean',
         'must_change_password' => 'boolean',
+        'must_change_pin' => 'boolean',
         'is_mobile_user' => 'boolean',
         'two_factor_enabled' => 'boolean',
         'email_verified_at' => 'datetime',

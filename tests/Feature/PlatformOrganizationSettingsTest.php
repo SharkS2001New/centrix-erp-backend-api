@@ -309,8 +309,14 @@ class PlatformOrganizationSettingsTest extends TestCase
             'admin_password' => 'password123',
             'admin_full_name' => 'AS Mobile Admin',
         ])->assertCreated();
-
         $orgId = (int) $create->json('organization.id');
+        $this->getJson("/api/v1/admin/organizations/{$orgId}")
+            ->assertOk()
+            ->assertJsonPath('sales_platform.as_mobile_legacy_pos_mode', false)
+            ->assertJsonPath('sales_platform.as_mobile_allow_org_switch', false);
+        $this->getJson('/api/v1/auth/organization-preview?company_code=ASMOBIMG')
+            ->assertOk()
+            ->assertJsonPath('as_mobile_allow_org_switch', false);
 
         $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
             'sales_platform' => [
@@ -322,6 +328,8 @@ class PlatformOrganizationSettingsTest extends TestCase
                     'debtors' => false,
                 ],
                 'as_mobile_auto_generate_product_code' => false,
+                'as_mobile_legacy_pos_mode' => true,
+                'as_mobile_allow_org_switch' => true,
                 'as_mobile_show_images' => true,
                 'require_product_images' => true,
                 'as_mobile_post_login_screen' => 'operations_dashboard',
@@ -333,6 +341,8 @@ class PlatformOrganizationSettingsTest extends TestCase
             ->assertJsonPath('sales_platform.as_mobile_home_cards.returns', false)
             ->assertJsonPath('sales_platform.as_mobile_home_cards.debtors', false)
             ->assertJsonPath('sales_platform.as_mobile_auto_generate_product_code', false)
+            ->assertJsonPath('sales_platform.as_mobile_legacy_pos_mode', true)
+            ->assertJsonPath('sales_platform.as_mobile_allow_org_switch', true)
             ->assertJsonPath('sales_platform.as_mobile_show_images', true)
             ->assertJsonPath('sales_platform.require_product_images', true)
             ->assertJsonPath('sales_platform.as_mobile_post_login_screen', 'operations_dashboard');
@@ -344,6 +354,8 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['returns'] ?? true));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['debtors'] ?? true));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_auto_generate_product_code'] ?? true));
+        $this->assertTrue((bool) ($org->module_settings['sales']['as_mobile_legacy_pos_mode'] ?? false));
+        $this->assertTrue((bool) ($org->module_settings['sales']['as_mobile_allow_org_switch'] ?? false));
         $this->assertTrue((bool) ($org->module_settings['sales']['require_product_images'] ?? false));
         $this->assertSame(
             'operations_dashboard',
@@ -358,19 +370,27 @@ class PlatformOrganizationSettingsTest extends TestCase
         );
         $this->getJson('/api/v1/erp/capabilities')
             ->assertOk()
-            ->assertJsonPath('as_mobile_auto_generate_product_code', false);
+            ->assertJsonPath('as_mobile_auto_generate_product_code', false)
+            ->assertJsonPath('module_settings.sales.as_mobile_legacy_pos_mode', true);
 
         Sanctum::actingAs(User::where('username', 'superadmin')->firstOrFail());
         $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
             'sales_platform' => [
                 'as_mobile_show_images' => false,
+                'as_mobile_legacy_pos_mode' => false,
+                'as_mobile_allow_org_switch' => false,
                 'require_product_images' => false,
                 'as_mobile_post_login_screen' => 'module_home',
             ],
         ])->assertOk()
             ->assertJsonPath('sales_platform.as_mobile_show_images', false)
+            ->assertJsonPath('sales_platform.as_mobile_legacy_pos_mode', false)
+            ->assertJsonPath('sales_platform.as_mobile_allow_org_switch', false)
             ->assertJsonPath('sales_platform.require_product_images', false)
             ->assertJsonPath('sales_platform.as_mobile_post_login_screen', 'module_home');
+        $this->getJson('/api/v1/auth/organization-preview?company_code=ASMOBIMG')
+            ->assertOk()
+            ->assertJsonPath('as_mobile_allow_org_switch', false);
     }
 
     public function test_switching_setup_type_with_apply_defaults_resets_applications_and_operational_defaults(): void

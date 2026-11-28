@@ -155,6 +155,7 @@ class ErpSettingsController extends Controller
             'blind_till_close',
             'default_submit_kra',
             'order_document_type',
+            'show_invoice_receipt_title',
             'invoice_valid_days',
             'receipt_copies',
             'show_branch_on_receipt',

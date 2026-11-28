@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Organization;
+use App\Models\Role;
 use App\Models\User;
 use Illuminate\Support\Facades\Hash;
 use Laravel\Sanctum\Sanctum;
@@ -201,9 +202,43 @@ class UserLoginChannelTest extends TestCase
             'force_logout' => true,
         ])
             ->assertOk()
-            ->assertJsonStructure(['token', 'user', 'organization']);
+            ->assertJsonStructure(['token', 'user', 'organization'])
+            ->assertJsonPath('user.must_change_pin', true);
 
         $this->assertNotEmpty($login->json('token'));
+    }
+
+    public function test_centrix_as_mobile_login_requires_role_app_permission(): void
+    {
+        $org = Organization::where('company_code', 'DEMO')->firstOrFail();
+        $org->forceFill([
+            'deployment_profile' => 'hotel_bar',
+            'enabled_modules' => config('erp.profiles.hotel_bar.modules'),
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+
+        $role = Role::query()->create([
+            'role_name' => 'AS App Access Missing '.uniqid(),
+            'scope' => 'branch',
+            'is_active' => true,
+        ]);
+        $user = $this->makeUser([
+            'role_id' => $role->id,
+            'login_channels' => ['centrix_as_mobile'],
+            'is_admin' => false,
+        ]);
+
+        $this->postJson('/api/v1/auth/login', [
+            'company_code' => 'DEMO',
+            'username' => $user->username,
+            'password' => 'password',
+            'client_id' => 'AS_MOBILE_NO_ROLE_ACCESS',
+            'login_channel' => 'centrix_as_mobile',
+            'force_logout' => true,
+        ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['login_channel']);
     }
 
     public function test_centrix_as_mobile_only_user_cannot_login_via_backoffice(): void
@@ -351,6 +386,7 @@ class UserLoginChannelTest extends TestCase
         ])->assertOk();
 
         $this->assertSame('centrix_as_mobile', $login->json('login_channel'));
+        $this->assertTrue((bool) $login->json('user.must_change_pin'));
     }
 
     public function test_legacy_field_mobile_channel_still_allows_centrix_as_mobile_login(): void

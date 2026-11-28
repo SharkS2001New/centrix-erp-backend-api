@@ -51,6 +51,7 @@ class UserController extends BaseResourceController
         $rules['assigned_route_ids'] = 'sometimes|array';
         $rules['assigned_route_ids.*'] = app(RouteAccessService::class)->validationEach($request->user(), $request);
         $rules['must_change_password'] = 'sometimes|boolean';
+        $rules['must_change_pin'] = 'sometimes|boolean';
         $rules['login_pin'] = 'sometimes|nullable|string|max:12';
         $rules['clear_login_pin'] = 'sometimes|boolean';
         $data = $request->validate($rules);
@@ -74,6 +75,11 @@ class UserController extends BaseResourceController
             $data['login_channels'],
             isset($data['role_id']) ? (int) $data['role_id'] : null,
             (bool) ($data['is_admin'] ?? false),
+        );
+        $this->assertPinChangeChannelAvailable(
+            $organization,
+            $data['login_channels'],
+            (bool) ($data['must_change_pin'] ?? false),
         );
         $data = $this->normalizeLoginChannels($data);
         $data = app(UserMobileOrderScopeService::class)->normalizeUserAttributes($data);
@@ -137,6 +143,7 @@ class UserController extends BaseResourceController
         $rules['assigned_route_ids'] = 'sometimes|array';
         $rules['assigned_route_ids.*'] = app(RouteAccessService::class)->validationEach($request->user(), $request);
         $rules['must_change_password'] = 'sometimes|boolean';
+        $rules['must_change_pin'] = 'sometimes|boolean';
         $rules['login_pin'] = 'sometimes|nullable|string|max:12';
         $rules['clear_login_pin'] = 'sometimes|boolean';
         $data = $request->validate($rules);
@@ -162,6 +169,13 @@ class UserController extends BaseResourceController
                 (bool) ($data['is_admin'] ?? $model->is_admin),
             );
             $data = $this->normalizeLoginChannels($data);
+        }
+        if (array_key_exists('must_change_pin', $data) && $data['must_change_pin']) {
+            $organization = Organization::findOrFail((int) $model->organization_id);
+            $channels = array_key_exists('login_channels', $data)
+                ? $data['login_channels']
+                : app(UserLoginChannelService::class)->channelsFor($model);
+            $this->assertPinChangeChannelAvailable($organization, $channels, true);
         }
         if (array_key_exists('role_id', $data) && ! array_key_exists('login_channels', $data)) {
             app(UserMobileLoginValidator::class)->assertMobileChannelAllowedForUser(
@@ -530,7 +544,13 @@ class UserController extends BaseResourceController
         }
 
         $pins = app(\App\Services\Auth\PinLoginService::class);
-        $pins->assertHospitalityPinFeatures($user);
+        $channels = app(UserLoginChannelService::class)->channelsFor($user);
+        $pins->assertPinFeaturesAvailable(
+            $user,
+            in_array(UserLoginChannelService::CENTRIX_AS_MOBILE, $channels, true)
+                ? UserLoginChannelService::CENTRIX_AS_MOBILE
+                : null,
+        );
         if ($request->boolean('clear_login_pin')) {
             $pins->assignPin($user, null);
 
@@ -544,6 +564,25 @@ class UserController extends BaseResourceController
             return;
         }
         $pins->assignPin($user, (string) $pin);
+    }
+
+    /**
+     * @param  list<string>  $channels
+     */
+    protected function assertPinChangeChannelAvailable(
+        Organization $organization,
+        array $channels,
+        bool $required,
+    ): void {
+        if (! $required
+            || \App\Services\Erp\IndustryRegistry::isHospitality($organization->deployment_profile)
+            || in_array(UserLoginChannelService::CENTRIX_AS_MOBILE, $channels, true)) {
+            return;
+        }
+
+        throw ValidationException::withMessages([
+            'must_change_pin' => ['PIN change on first login requires Hotel & Hospitality or Centrix AS Mobile access.'],
+        ]);
     }
 
     protected function presentUser(User $user, ?PasswordExpiryService $expiryService = null): User

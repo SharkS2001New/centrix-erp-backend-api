@@ -54,6 +54,33 @@ class UserMobileLoginValidator
         $this->assertUserHasMobileModuleAccess($user, $gate);
     }
 
+    public function assertCanLoginViaCentrixAsMobile(User $user): void
+    {
+        $organization = $user->organization ?? Organization::query()->find($user->organization_id);
+        if (! $organization) {
+            throw ValidationException::withMessages([
+                'login_channel' => ['Organization not found for this account.'],
+            ]);
+        }
+
+        $gate = app(CapabilityGate::class)->forOrganization($organization);
+        if (! $gate->centrixAsMobileEnabled()) {
+            throw ValidationException::withMessages([
+                'login_channel' => ['Centrix AS Mobile is not enabled for this organization.'],
+            ]);
+        }
+
+        if (app(UserPermissionService::class)->hasPermission($user, 'centrix_as_mobile.app.access', $gate)) {
+            return;
+        }
+
+        throw ValidationException::withMessages([
+            'login_channel' => [
+                'This account is not allowed to sign in via Centrix AS Mobile. Grant Centrix AS Mobile access in Roles & permissions for this user\'s role.',
+            ],
+        ]);
+    }
+
     protected function assertUserHasMobileModuleAccess(User $user, CapabilityGate $gate): void
     {
         $modules = $this->mobileApp->capabilitiesForUser($user, $gate);

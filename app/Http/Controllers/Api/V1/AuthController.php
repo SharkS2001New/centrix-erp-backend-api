@@ -120,6 +120,11 @@ class AuthController extends Controller
             'org_name' => $organization->org_name,
             'deployment_profile' => $profile !== '' ? $profile : null,
             'industry' => $industry,
+            'as_mobile_allow_org_switch' => (bool) data_get(
+                $organization->module_settings,
+                'sales.as_mobile_allow_org_switch',
+                false,
+            ),
         ]);
     }
 
@@ -674,6 +679,37 @@ class AuthController extends Controller
         return $this->respondAfterPasswordChange($user);
     }
 
+    public function setRequiredPin(Request $request)
+    {
+        $data = $request->validate([
+            'pin' => 'required|string|max:12',
+            'pin_confirmation' => 'required|string|max:12',
+        ]);
+
+        $user = $request->user();
+        if (! $user->must_change_pin) {
+            throw ValidationException::withMessages([
+                'pin' => ['PIN change is not required for this account.'],
+            ]);
+        }
+
+        $pins = app(PinLoginService::class);
+        if ($pins->normalize($data['pin']) !== $pins->normalize($data['pin_confirmation'])) {
+            throw ValidationException::withMessages([
+                'pin_confirmation' => ['PIN confirmation does not match.'],
+            ]);
+        }
+        $pins->assertPinFeaturesAvailable($user, $this->requestLoginChannel($request));
+        $pins->assignPin($user, $data['pin']);
+        $user->forceFill(['must_change_pin' => false])->save();
+
+        return response()->json([
+            'has_login_pin' => true,
+            'must_change_pin' => false,
+            'message' => 'Screen PIN saved.',
+        ]);
+    }
+
     public function resetPassword(Request $request)
     {
         $data = $request->validate([
@@ -835,7 +871,7 @@ class AuthController extends Controller
 
         $user = $request->user();
         $pins = app(PinLoginService::class);
-        $pins->assertHospitalityPinFeatures($user);
+        $pins->assertPinFeaturesAvailable($user, $this->requestLoginChannel($request));
         if ($pins->normalize($data['pin']) !== $pins->normalize($data['pin_confirmation'])) {
             throw ValidationException::withMessages([
                 'pin_confirmation' => ['PIN confirmation does not match.'],
@@ -847,6 +883,7 @@ class AuthController extends Controller
 
         return response()->json([
             'has_login_pin' => true,
+            'must_change_pin' => (bool) $user->must_change_pin,
             'message' => 'Screen PIN saved.',
         ]);
     }
@@ -860,7 +897,7 @@ class AuthController extends Controller
 
         $user = $request->user();
         $pins = app(PinLoginService::class);
-        $pins->assertHospitalityPinFeatures($user);
+        $pins->assertPinFeaturesAvailable($user, $this->requestLoginChannel($request));
         $this->assertCanChangeOwnPin($user, $data, $pins);
         $pins->assignPin($user, null);
 
@@ -896,6 +933,14 @@ class AuthController extends Controller
                 ? ['Enter your current password or PIN to change this PIN.']
                 : ['Enter your password to set a screen PIN.'],
         ]);
+    }
+
+    protected function requestLoginChannel(Request $request): ?string
+    {
+        $token = $request->user()?->currentAccessToken();
+        $channel = is_object($token) ? ($token->login_channel ?? null) : null;
+
+        return is_string($channel) && $channel !== '' ? $channel : null;
     }
 
     public function passkeyUnlockOptions(Request $request)

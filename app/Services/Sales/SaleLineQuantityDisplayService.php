@@ -79,10 +79,18 @@ class SaleLineQuantityDisplayService
         // Whole KES: matches Sales & Orders / Edit Order (no decimals).
         $gross = $lineAmount + max(0.0, $discountGiven);
         if ($gross > 0.0001) {
+            if ((bool) $product->sell_by_amount) {
+                return round($gross / $entryQty, 4);
+            }
+
             return (float) (int) round($gross / $entryQty);
         }
 
         if ($storedDisplayUnitPrice !== null && $storedDisplayUnitPrice > 0) {
+            if ((bool) $product->sell_by_amount) {
+                return round($storedDisplayUnitPrice, 4);
+            }
+
             return (float) (int) round($storedDisplayUnitPrice);
         }
 
@@ -94,6 +102,10 @@ class SaleLineQuantityDisplayService
         $perBase = $sellingPricePerBase;
         if ($perBase === null || $perBase < 0) {
             return 0.0;
+        }
+
+        if ((bool) $product->sell_by_amount) {
+            return round($perBase * ($baseQty / $entryQty), 4);
         }
 
         return (float) (int) round($perBase * ($baseQty / $entryQty));

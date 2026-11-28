@@ -274,6 +274,7 @@ Route::prefix('v1')->group(function () {
         Route::get('auth/platform-admin-current-password', [AuthController::class, 'platformAdminCurrentPassword']);
         Route::post('auth/skip-password-expiry', [AuthController::class, 'skipPasswordExpiry']);
         Route::post('auth/set-required-password', [AuthController::class, 'setRequiredPassword']);
+        Route::post('auth/set-required-pin', [AuthController::class, 'setRequiredPin']);
         Route::post('auth/verify-password', [AuthController::class, 'verifyPassword']);
         Route::get('auth/pin-operators', [AuthController::class, 'pinOperators']);
         Route::post('auth/unlock-pin', [AuthController::class, 'unlockPin'])

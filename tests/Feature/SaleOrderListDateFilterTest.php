@@ -364,6 +364,46 @@ class SaleOrderListDateFilterTest extends TestCase
         $this->assertTrue($ids->contains($withinMonth->id));
     }
 
+    public function test_global_search_returns_customer_orders_outside_the_search_window(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+
+        $customerName = 'Global History '.uniqid();
+        $oldSale = Sale::query()->create([
+            'order_num' => 993399,
+            'branch_id' => $admin->branch_id,
+            'organization_id' => $admin->organization_id,
+            'channel' => 'backend',
+            'cashier_id' => $admin->id,
+            'status' => 'completed',
+            'payment_status' => 'paid',
+            'order_total' => 55,
+            'amount_paid' => 55,
+            'completed_at' => now()->subDays(180),
+            'archived' => 0,
+            'customer_name_override' => $customerName,
+        ]);
+        \Illuminate\Support\Facades\DB::table('sales')->where('id', $oldSale->id)->update([
+            'created_at' => now()->subDays(180),
+            'completed_at' => now()->subDays(180),
+        ]);
+
+        $response = $this->getJson('/api/v1/sales?'.http_build_query([
+            'q' => $customerName,
+            'global_search' => 1,
+            'per_page' => 50,
+            'date_field' => 'placed',
+        ]));
+
+        $response->assertOk()
+            ->assertJsonPath('list_scope.global_search', true)
+            ->assertJsonPath('list_scope.applied', false);
+
+        $ids = collect($response->json('data'))->pluck('id');
+        $this->assertTrue($ids->contains($oldSale->id));
+    }
+
     public function test_sales_list_exact_order_lookup_respects_explicit_date_filter(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();

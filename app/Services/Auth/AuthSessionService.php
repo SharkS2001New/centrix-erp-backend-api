@@ -71,8 +71,7 @@ class AuthSessionService
     }
 
     /**
-     * Hotel terminal PIN sign-in. Username is already bound to the device after the
-     * first password login; PIN issues a new session without a second MFA challenge.
+     * Hotel terminal and Centrix AS Mobile PIN sign-in.
      *
      * @return array{token: string, user: User, organization: \App\Models\Organization, memberships: array}
      */
@@ -100,12 +99,6 @@ class AuthSessionService
             ]);
         }
 
-        if (! IndustryRegistry::isHospitality($org->deployment_profile)) {
-            throw ValidationException::withMessages([
-                'pin' => ['PIN sign-in is only available for Hotel & Hospitality.'],
-            ]);
-        }
-
         $settings = SecuritySettingsResolver::forOrganization($org);
         if (! ($settings['enable_pin_unlock'] ?? true)) {
             throw ValidationException::withMessages([
@@ -122,6 +115,21 @@ class AuthSessionService
 
         $pins = app(PinLoginService::class);
         $effective = $account->effectiveUser();
+        $pins->assertPinFeaturesAvailable($effective, $loginChannel);
+        $this->loginChannels->assertCanLogin($effective, $loginChannel);
+        if (
+            $effective->must_change_password
+            || (app(PasswordExpiryService::class)->statusForUser($effective)['forced'] ?? false)
+        ) {
+            throw ValidationException::withMessages([
+                'pin' => ['Sign in with your password to complete the required password change.'],
+            ]);
+        }
+        if ($effective->must_change_pin) {
+            throw ValidationException::withMessages([
+                'pin' => ['Sign in with your password to change your required PIN.'],
+            ]);
+        }
         if (! $pins->userHasPin($effective)) {
             throw ValidationException::withMessages([
                 'pin' => ['This account does not have a screen PIN. Sign in with your password.'],
@@ -143,6 +151,20 @@ class AuthSessionService
         string $loginChannel,
     ): array {
         $effective = $account->effectiveUser();
+        $resolvedLoginChannel = $this->loginChannels->resolveRequestedChannel($loginChannel, $clientId);
+        if (
+            in_array($resolvedLoginChannel, [
+                UserLoginChannelService::CENTRIX_AS_MOBILE,
+                UserLoginChannelService::MOBILE,
+                UserLoginChannelService::MANAGER,
+            ], true)
+            && (SecuritySettingsResolver::forOrganization($account->organization)['enable_pin_unlock'] ?? true)
+            && ! app(PinLoginService::class)->userHasPin($effective)
+            && ! $effective->must_change_pin
+        ) {
+            $effective->forceFill(['must_change_pin' => true])->save();
+        }
+
         $twoFactor = app(TwoFactorService::class);
         if ($twoFactor->isEnabled($effective)) {
             if (
@@ -358,6 +380,7 @@ class AuthSessionService
                 'organization' => $account->organization,
                 'memberships' => $memberships,
                 'must_change_password' => (bool) $effective->must_change_password,
+                'must_change_pin' => (bool) $effective->must_change_pin,
                 'login_channel' => $loginChannel,
                 'active_workspace_id' => $activeWorkspaceId
                     ?? ($currentToken->active_workspace_id ?? null),
@@ -432,6 +455,14 @@ class AuthSessionService
             ]);
         }
 
+        if (
+            $loginChannel === UserLoginChannelService::CENTRIX_AS_MOBILE
+            && ! app(PinLoginService::class)->userHasPin($effective)
+            && (SecuritySettingsResolver::forOrganization($account->organization)['enable_pin_unlock'] ?? true)
+        ) {
+            $effective->forceFill(['must_change_pin' => true])->save();
+        }
+
         if ($forceLogout) {
             \App\Support\LocalAgentTokens::excludeFromQuery($authUser->tokens())->delete();
         } else {
@@ -483,6 +514,7 @@ class AuthSessionService
             'organization' => $account->organization,
             'memberships' => $memberships,
             'must_change_password' => (bool) $effective->must_change_password,
+            'must_change_pin' => (bool) $effective->must_change_pin,
             'login_channel' => $loginChannel,
         ], $effective);
     }
@@ -584,8 +616,10 @@ class AuthSessionService
             return;
         }
 
-        // CentrixAsMobile: Allowed login channels checkbox is the allow/block switch.
+        // CentrixAsMobile requires the app-level role permission as well as an allowed channel.
         if ($loginChannel === UserLoginChannelService::CENTRIX_AS_MOBILE) {
+            app(UserMobileLoginValidator::class)->assertCanLoginViaCentrixAsMobile($user);
+
             return;
         }
 

@@ -104,9 +104,6 @@ class MobileRouteExpenseService
             'status' => MobileRouteExpense::STATUS_PENDING,
         ]);
 
-        // Mirror into Accounting `expenses` so backoffice / ERP lists show it.
-        $this->ledgerSync->syncOnCreate($expense, $user);
-
         return $this->serialize($expense->load(['user:id,username,full_name']));
     }
 

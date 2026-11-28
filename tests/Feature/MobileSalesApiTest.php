@@ -113,6 +113,40 @@ class MobileSalesApiTest extends TestCase
             ->assertJsonStructure(['data']);
     }
 
+    public function test_mobile_orders_global_search_includes_customer_orders_outside_today(): void
+    {
+        $user = $this->makeMobileUser(['username' => 'mobile_global_search_'.uniqid()]);
+        $sale = Sale::query()->where('channel', 'mobile')->firstOrFail();
+        $customerName = 'Global Mobile History '.uniqid();
+        $oldDate = now()->subDays(180);
+        $sale->forceFill([
+            'cashier_id' => $user->id,
+            'branch_id' => $user->branch_id,
+            'route_id' => $user->assigned_route_id,
+            'customer_name_override' => $customerName,
+            'status' => 'completed',
+            'payment_status' => 'paid',
+            'archived' => 0,
+        ])->save();
+        DB::table('sales')->where('id', $sale->id)->update([
+            'created_at' => $oldDate,
+            'completed_at' => $oldDate,
+        ]);
+
+        $token = $this->loginMobile($user);
+        $query = http_build_query(['q' => $customerName, 'per_page' => 50]);
+
+        $this->withToken($token)
+            ->getJson("/api/v1/mobile/orders?{$query}")
+            ->assertOk()
+            ->assertJsonMissing(['id' => $sale->id]);
+
+        $this->withToken($token)
+            ->getJson("/api/v1/mobile/orders?{$query}&global_search=1")
+            ->assertOk()
+            ->assertJsonFragment(['id' => $sale->id]);
+    }
+
     public function test_mobile_order_list_counts_filtered_sales_once_for_pagination_and_summary(): void
     {
         $user = $this->makeMobileUser(['username' => 'mobile_speed_'.uniqid()]);
@@ -505,6 +539,46 @@ class MobileSalesApiTest extends TestCase
                 'items' => [['product_code', 'product_name', 'qty', 'unit_price', 'amount']],
             ])
             ->assertJsonPath('can_edit', true);
+    }
+
+    public function test_mobile_order_detail_formats_sell_by_amount_lines_for_receipts(): void
+    {
+        $rep = $this->makeMobileUser();
+        $sale = Sale::query()
+            ->where('channel', 'mobile')
+            ->firstOrFail();
+        $sale->update([
+            'cashier_id' => $rep->id,
+            'status' => 'paid',
+            'created_at' => now(),
+        ]);
+        $saleItem = $sale->items()->firstOrFail();
+        $product = \App\Models\Product::query()
+            ->where('product_code', $saleItem->product_code)
+            ->firstOrFail();
+        $product->forceFill([
+            'sell_on_retail' => true,
+            'sell_by_amount' => true,
+            'sell_by_amount_quantity' => 300,
+            'sell_by_amount_price' => 100,
+        ])->save();
+        $saleItem->forceFill([
+            'quantity' => 300,
+            'selling_price' => 0,
+            'display_unit_price' => 0,
+            'amount' => 120,
+            'on_wholesale_retail' => 1,
+        ])->save();
+
+        $token = $this->loginMobile($rep);
+
+        $this->withToken($token)
+            ->getJson("/api/v1/mobile/orders/{$sale->id}")
+            ->assertOk()
+            ->assertJsonPath('items.0.sell_by_amount', true)
+            ->assertJsonPath('items.0.unit_price', 0.4)
+            ->assertJsonPath('items.0.amount', 120)
+            ->assertJsonPath('items.0.qtyDisp', '300 ml');
     }
 
     public function test_mobile_checkout_without_payment_uses_save_status(): void
@@ -1919,7 +1993,7 @@ class MobileSalesApiTest extends TestCase
             ->assertJsonPath('sale_id', $sale->id);
     }
 
-    public function test_mobile_order_return_auto_approves_for_org_admin(): void
+    public function test_mobile_order_return_stays_pending_for_org_admin_using_rep_app(): void
     {
         $admin = $this->makeMobileUser([
             'username' => 'mobile_ret_admin_'.uniqid(),
@@ -1967,12 +2041,12 @@ class MobileSalesApiTest extends TestCase
                 'full_order' => true,
             ])
             ->assertCreated()
-            ->assertJsonPath('status', 'approved')
+            ->assertJsonPath('status', 'pending')
             ->assertJsonPath('sale_id', $sale->id);
 
         $this->assertDatabaseHas('customer_returns', [
             'sale_id' => $sale->id,
-            'status' => 'approved',
+            'status' => 'pending',
             'returned_by' => $admin->id,
         ]);
     }

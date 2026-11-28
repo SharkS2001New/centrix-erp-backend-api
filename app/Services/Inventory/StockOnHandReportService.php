@@ -149,7 +149,7 @@ class StockOnHandReportService
             ->where('p.organization_id', $organizationId)
             ->whereNull('p.deleted_at');
 
-        $this->valuation->joinLatestReceiptCosts($query, 'p', 'br', 'lrc');
+        $this->valuation->joinLatestReceiptCosts($query, $organizationId, 'p', 'br', 'lrc');
 
         $query
             ->when($request->filled('product_code'), fn ($q) => $q->where('p.product_code', $request->input('product_code')))

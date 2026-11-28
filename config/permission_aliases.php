@@ -440,7 +440,6 @@ return [
         'pricing_tax.vat_rates.delete',
     ],
     'mobile.access' => [
-        'centrix_as_mobile.app.access',
         'mobile_sales.dashboard.view',
         'mobile_sales.orders.view',
         'mobile_sales.orders.create',

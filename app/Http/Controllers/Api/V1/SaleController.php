@@ -113,6 +113,7 @@ class SaleController extends BaseResourceController
         }
 
         $searchQ = trim((string) $request->input('q', ''));
+        $isGlobalSearch = $searchQ !== '' && $request->boolean('global_search');
         $isExactOrderLookup = $searchQ !== '' && (
             preg_match('/^#?S0*\d+$/i', $searchQ) === 1
             || ctype_digit($searchQ)
@@ -255,9 +256,9 @@ class SaleController extends BaseResourceController
             $salesSettings['orders_list_search_days'] ?? null,
             $hotWindowDays,
         );
-        $hasRequiredDateFilter = $request->filled('required_date')
+        $hasRequiredDateFilter = ! $isGlobalSearch && ($request->filled('required_date')
             || $request->filled('required_date_from')
-            || $request->filled('required_date_to');
+            || $request->filled('required_date_to'));
 
         $deliveryFrom = null;
         $deliveryTo = null;
@@ -295,7 +296,18 @@ class SaleController extends BaseResourceController
             && ! $request->filled('to_date')
             && ! $hasRequiredDateFilter;
 
-        if ($hasRequiredDateFilter && $deliveryFrom !== null && $deliveryTo !== null) {
+        if ($isGlobalSearch) {
+            $listScope = [
+                'from' => null,
+                'to' => null,
+                'applied' => false,
+                'skipped_for_search' => true,
+                'from_archive' => true,
+                'hot_window_days' => $searchWindowDays,
+                'search_window' => false,
+                'global_search' => true,
+            ];
+        } elseif ($hasRequiredDateFilter && $deliveryFrom !== null && $deliveryTo !== null) {
             // Delivery-date filters are authoritative; still bound created_at so MySQL
             // does not scan the full sales table for the COALESCE expression.
             $createdFrom = Carbon::parse($deliveryFrom)

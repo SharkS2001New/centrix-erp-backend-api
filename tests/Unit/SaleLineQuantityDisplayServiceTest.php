@@ -168,4 +168,26 @@ class SaleLineQuantityDisplayServiceTest extends TestCase
 
         $this->assertSame('900 ml', $service->formatLineQtyDisplay(0.9004, $product, true));
     }
+
+    public function test_amount_sale_display_unit_price_keeps_fractional_rates(): void
+    {
+        $product = new Product([
+            'product_code' => 'OIL-PRICE',
+            'product_name' => 'Cooking oil',
+            'sell_by_amount' => true,
+        ]);
+        $product->setRelation('unit', new Uom([
+            'conversion_factor' => 1,
+            'small_packaging_label' => 'ml',
+        ]));
+
+        $price = (new SaleLineQuantityDisplayService())->displayUnitPrice(
+            300,
+            100,
+            $product,
+            true,
+        );
+
+        $this->assertSame(0.3333, $price);
+    }
 }

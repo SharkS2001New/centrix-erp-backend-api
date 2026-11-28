@@ -14,11 +14,12 @@ class StockValuationService
     /**
      * Derived table: latest positive receipt cost per org + product (one scan, joinable).
      */
-    public function latestReceiptCostSubquery(): Builder
+    public function latestReceiptCostSubquery(int $organizationId): Builder
     {
         return DB::table('stock_receipts as sr')
             ->joinSub(
                 DB::table('stock_receipts')
+                    ->where('organization_id', $organizationId)
                     ->whereNotNull('cost_price')
                     ->where('cost_price', '>', 0)
                     ->groupBy('organization_id', 'product_code')
@@ -46,12 +47,13 @@ class StockValuationService
      */
     public function joinLatestReceiptCosts(
         Builder $query,
+        int $organizationId,
         string $productAlias = 'p',
         string $organizationAlias = 'b',
         string $receiptAlias = 'lrc',
     ): Builder {
         return $query->leftJoinSub(
-            $this->latestReceiptCostSubquery(),
+            $this->latestReceiptCostSubquery($organizationId),
             $receiptAlias,
             function ($join) use ($productAlias, $organizationAlias, $receiptAlias) {
                 $join->on("{$receiptAlias}.product_code", '=', "{$productAlias}.product_code")
@@ -227,7 +229,7 @@ SQL;
             ->where('b.organization_id', $organizationId)
             ->whereNull('p.deleted_at');
 
-        $this->joinLatestReceiptCosts($query, 'p', 'b', 'lrc');
+        $this->joinLatestReceiptCosts($query, $organizationId, 'p', 'b', 'lrc');
 
         if ($branchId !== null) {
             $query->where('cs.branch_id', $branchId);

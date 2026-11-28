@@ -60,6 +60,26 @@ class TenantOrganizationSettingsTest extends TestCase
             ->assertJsonPath('sales.allow_credit_pay_now', true);
     }
 
+    public function test_invoice_receipt_title_is_hidden_by_default_and_can_be_enabled(): void
+    {
+        $orgAdmin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($orgAdmin);
+
+        $this->getJson('/api/v1/erp/settings/sales')
+            ->assertOk()
+            ->assertJsonPath('sales.show_invoice_receipt_title', false);
+
+        $this->patchJson('/api/v1/erp/settings/sales', [
+            'show_invoice_receipt_title' => true,
+        ])
+            ->assertOk()
+            ->assertJsonPath('sales.show_invoice_receipt_title', true);
+
+        $this->getJson('/api/v1/erp/settings/sales')
+            ->assertOk()
+            ->assertJsonPath('sales.show_invoice_receipt_title', true);
+    }
+
     public function test_customer_phone_checkout_setting_persists_and_requires_customer_name(): void
     {
         $orgAdmin = User::where('username', 'admin')->firstOrFail();

@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Organization;
 use App\Models\Permission;
 use App\Models\User;
+use App\Services\Cache\OrganizationCache;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Erp\CapabilityGate;
 use App\Services\Erp\ErpContext;
@@ -47,6 +48,40 @@ class ModuleScopedPermissionsTest extends TestCase
         $this->assertTrue($groups->contains('inventory'));
         $this->assertFalse($groups->contains('accounting'));
         $this->assertFalse($groups->contains('hr'));
+    }
+
+    public function test_centrix_as_mobile_role_permissions_are_visible_when_the_app_is_enabled(): void
+    {
+        PermissionMatrixService::ensure();
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $org = Organization::query()->findOrFail((int) $admin->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_centrix_as_mobile' => true,
+        ]);
+        $org->forceFill([
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => config('erp.profiles.small_shop.modules'),
+            'module_settings' => $settings,
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+        OrganizationCache::invalidateCapabilities((int) $org->id);
+
+        Sanctum::actingAs($admin);
+        $applications = $this->getJson('/api/v1/roles/permissions/matrix')
+            ->assertOk()
+            ->json('applications');
+        $application = collect($applications)->firstWhere('id', 'centrix_as_mobile');
+
+        $this->assertNotNull($application);
+        $group = collect($application['modules'])->firstWhere('module', 'centrix_as_mobile');
+        $features = collect($group['features'] ?? [])->pluck('key');
+        $this->assertTrue($features->contains('app'));
+        $this->assertTrue($features->contains('products_card'));
+        $this->assertTrue($features->contains('stock_card'));
+        $this->assertTrue($features->contains('reports_card'));
     }
 
     public function test_admin_capability_map_is_limited_to_enabled_modules(): void

@@ -96,4 +96,32 @@ class PackageFeatureCatalogTest extends TestCase
         $this->assertTrue($map['centrix_as_mobile.products_card.view']);
         $this->assertTrue($map['centrix_as_mobile.stock_card.view']);
     }
+
+    public function test_enabled_centrix_as_mobile_exposes_all_role_features_even_if_plan_omits_them(): void
+    {
+        $catalog = new PackageFeatureCatalog();
+        $org = new Organization();
+        $org->deployment_profile = 'small_shop';
+        $org->module_settings = [
+            'sales' => ['enable_centrix_as_mobile' => true],
+            'licence' => [
+                'features' => [
+                    'backoffice' => ['catalogue.products'],
+                ],
+            ],
+        ];
+
+        $allowed = $catalog->allowedFeatureSet($org);
+        $featureIds = $catalog->featureIdsForApplication('centrix_as_mobile', 'commerce');
+
+        foreach ($featureIds as $featureId) {
+            $this->assertArrayHasKey($featureId, $allowed);
+        }
+
+        $settings = $org->getAttribute('module_settings');
+        $settings['sales']['enable_centrix_as_mobile'] = false;
+        $org->module_settings = $settings;
+        $allowed = $catalog->allowedFeatureSet($org);
+        $this->assertArrayNotHasKey('centrix_as_mobile.app', $allowed);
+    }
 }

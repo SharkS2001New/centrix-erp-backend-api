@@ -63,6 +63,9 @@ class MobileRouteExpenseTest extends TestCase
 
         $this->assertSame('pending', $created['status']);
         $this->assertEqualsWithDelta(150.0, (float) $created['expense_amount'], 0.001);
+        $this->assertDatabaseMissing('expenses', [
+            'mobile_route_expense_id' => (int) $created['id'],
+        ]);
 
         $this->assertEqualsWithDelta(
             1000.0,
@@ -89,6 +92,10 @@ class MobileRouteExpenseTest extends TestCase
         $this->postJson('/api/v1/sales/mobile-orders/approve-expenses', [
             'expense_ids' => [$expenseId],
         ])->assertOk()->assertJsonPath('approved_count', 1);
+        $this->assertDatabaseHas('expenses', [
+            'mobile_route_expense_id' => (int) $created['id'],
+            'expense_amount' => 150,
+        ]);
 
         $this->app['auth']->forgetGuards();
         $after = $this->withToken($token)
@@ -387,9 +394,15 @@ class MobileRouteExpenseTest extends TestCase
             'pending',
             \App\Models\MobileRouteExpense::query()->findOrFail($expenseB['id'])->status,
         );
+        $this->assertDatabaseMissing('expenses', [
+            'mobile_route_expense_id' => (int) $expenseA['id'],
+        ]);
+        $this->assertDatabaseMissing('expenses', [
+            'mobile_route_expense_id' => (int) $expenseB['id'],
+        ]);
     }
 
-    public function test_mobile_expense_appears_on_erp_expenses_list_and_reject_removes_it(): void
+    public function test_mobile_expense_appears_in_erp_ledger_only_after_manager_approval(): void
     {
         $rep = $this->makeMobileUser(['full_name' => 'Ledger Sync Rep']);
         $token = $this->loginMobile($rep);
@@ -404,43 +417,36 @@ class MobileRouteExpenseTest extends TestCase
             ->assertCreated()
             ->json();
 
-        $ledger = \App\Models\Expense::query()
-            ->where('mobile_route_expense_id', (int) $created['id'])
-            ->first();
-        $this->assertNotNull($ledger);
-        $this->assertEqualsWithDelta(275.0, (float) $ledger->expense_amount, 0.001);
-        $this->assertSame('MOBILE-'.$created['id'], $ledger->invoice_no);
+        $this->assertDatabaseMissing('expenses', [
+            'mobile_route_expense_id' => (int) $created['id'],
+        ]);
 
         $admin = User::where('username', 'admin')->firstOrFail();
         $this->withoutToken();
         Sanctum::actingAs($admin);
+
+        $pending = $this->getJson('/api/v1/sales/mobile-orders/pending-expenses')
+            ->assertOk()
+            ->json('data');
+        $this->assertTrue(collect($pending)->contains(
+            fn ($row) => (int) ($row['id'] ?? 0) === (int) $created['id'],
+        ));
+        $this->postJson('/api/v1/sales/mobile-orders/approve-expenses', [
+            'expense_ids' => [(int) $created['id']],
+        ])->assertOk()->assertJsonPath('approved_count', 1);
+
+        $ledger = \App\Models\Expense::query()
+            ->where('mobile_route_expense_id', (int) $created['id'])
+            ->firstOrFail();
+        $this->assertEqualsWithDelta(275.0, (float) $ledger->expense_amount, 0.001);
+        $this->assertSame('MOBILE-'.$created['id'], $ledger->invoice_no);
 
         $list = $this->getJson('/api/v1/expenses?from_date='.$today.'&to_date='.$today.'&per_page=100')
             ->assertOk()
             ->json('data');
         $this->assertTrue(
             collect($list)->contains(fn ($row) => (int) ($row['id'] ?? 0) === (int) $ledger->id),
-            'Mobile expense should appear on GET /api/v1/expenses',
-        );
-
-        $this->postJson('/api/v1/sales/mobile-orders/reject-expenses', [
-            'expense_ids' => [(int) $created['id']],
-            'reason' => 'Duplicate claim',
-        ])->assertOk()->assertJsonPath('rejected_count', 1);
-
-        $this->assertTrue(
-            \App\Models\Expense::withTrashed()
-                ->where('mobile_route_expense_id', (int) $created['id'])
-                ->whereNotNull('deleted_at')
-                ->exists(),
-        );
-
-        $afterReject = $this->getJson('/api/v1/expenses?from_date='.$today.'&to_date='.$today.'&per_page=100')
-            ->assertOk()
-            ->json('data');
-        $this->assertFalse(
-            collect($afterReject)->contains(fn ($row) => (int) ($row['id'] ?? 0) === (int) $ledger->id),
-            'Rejected mobile expense should leave the active ERP expenses list',
+            'Approved mobile expense should appear on GET /api/v1/expenses',
         );
     }
 
@@ -459,13 +465,16 @@ class MobileRouteExpenseTest extends TestCase
             ->assertCreated()
             ->json();
 
-        $ledger = \App\Models\Expense::query()
-            ->where('mobile_route_expense_id', (int) $created['id'])
-            ->firstOrFail();
-
         $admin = User::where('username', 'admin')->firstOrFail();
         $this->withoutToken();
         Sanctum::actingAs($admin);
+        $this->postJson('/api/v1/sales/mobile-orders/approve-expenses', [
+            'expense_ids' => [(int) $created['id']],
+        ])->assertOk()->assertJsonPath('approved_count', 1);
+
+        $ledger = \App\Models\Expense::query()
+            ->where('mobile_route_expense_id', (int) $created['id'])
+            ->firstOrFail();
 
         $this->deleteJson('/api/v1/expenses/'.$ledger->id)->assertNoContent();
 

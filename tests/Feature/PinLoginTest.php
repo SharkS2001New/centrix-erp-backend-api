@@ -115,6 +115,42 @@ class PinLoginTest extends TestCase
         $this->assertTrue(app(PinLoginService::class)->userHasPin($user->fresh()));
     }
 
+    public function test_user_can_complete_required_pin_change(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        $this->makeOrganizationHospitality((int) $user->organization_id);
+        $user->forceFill(['must_change_pin' => true])->save();
+        Sanctum::actingAs($user);
+
+        $this->postJson('/api/v1/auth/set-required-pin', [
+            'pin' => '6655',
+            'pin_confirmation' => '6655',
+        ])
+            ->assertOk()
+            ->assertJsonPath('must_change_pin', false)
+            ->assertJsonPath('has_login_pin', true);
+
+        $this->assertFalse((bool) $user->fresh()->must_change_pin);
+        $this->assertTrue(app(PinLoginService::class)->userHasPin($user->fresh()));
+    }
+
+    public function test_pin_login_requires_password_change_when_flagged(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        $this->makeOrganizationHospitality((int) $user->organization_id);
+        app(PinLoginService::class)->assignPin($user, '2580');
+        $user->forceFill(['must_change_password' => true])->save();
+
+        $this->postJson('/api/v1/auth/pin-login', [
+            'company_code' => 'DEMO',
+            'username' => 'admin',
+            'pin' => '2580',
+            'client_id' => 'HOTEL_PIN_WEB',
+        ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['pin']);
+    }
+
     public function test_public_pin_login_issues_session_for_hospitality_user(): void
     {
         $user = User::where('username', 'admin')->firstOrFail();
@@ -134,6 +170,145 @@ class PinLoginTest extends TestCase
         $this->assertSame((int) $user->id, (int) ($res['user']['id'] ?? 0));
         $this->assertTrue((bool) ($res['user']['has_login_pin'] ?? false));
         $this->assertArrayNotHasKey('login_pin', $res['user'] ?? []);
+    }
+
+    public function test_public_pin_login_supports_centrix_as_mobile_for_retail_users(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::findOrFail($user->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_mobile_orders' => true,
+            'enable_centrix_as_mobile' => true,
+        ]);
+        $modules = config('erp.profiles.small_shop.modules');
+        $modules['sales.mobile'] = true;
+        $organization->forceFill([
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => $modules,
+            'module_settings' => $settings,
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $organization->id);
+        $this->ensureActiveSubscription((int) $organization->id);
+        $user->forceFill([
+            'login_channels' => ['backoffice', 'centrix_as_mobile'],
+        ])->save();
+        app(PinLoginService::class)->assignPin($user, '2580');
+
+        $res = $this->postJson('/api/v1/auth/pin-login', [
+            'company_code' => 'DEMO',
+            'username' => 'admin',
+            'pin' => '2580',
+            'client_id' => 'AS_MOBILE_PIN',
+            'login_channel' => 'centrix_as_mobile',
+        ])
+            ->assertOk()
+            ->json();
+
+        $this->assertSame('centrix_as_mobile', $res['login_channel'] ?? null);
+        $this->assertSame((int) $user->id, (int) ($res['user']['id'] ?? 0));
+    }
+
+    public function test_mobile_and_manager_channels_support_pin_login_and_required_pin_setup(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::findOrFail($user->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_mobile_orders' => true,
+            'enable_centrix_as_mobile' => true,
+        ]);
+        $modules = config('erp.profiles.small_shop.modules');
+        $modules['sales.mobile'] = true;
+        $organization->forceFill([
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => $modules,
+            'module_settings' => $settings,
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $organization->id);
+        $this->ensureActiveSubscription((int) $organization->id);
+        $user->forceFill([
+            'login_channels' => ['backoffice', 'mobile', 'manager'],
+            'login_pin' => null,
+            'must_change_pin' => false,
+            'must_change_password' => false,
+            'password_changed_at' => now(),
+        ])->save();
+        app(PinLoginService::class)->assignPin($user, '2580');
+
+        foreach (['mobile', 'manager'] as $channel) {
+            $clientId = strtoupper($channel).'_PIN_TEST';
+            $this->postJson('/api/v1/auth/pin-login', [
+                'company_code' => 'DEMO',
+                'username' => 'admin',
+                'pin' => '2580',
+                'client_id' => $clientId,
+                'login_channel' => $channel,
+                'force_logout' => true,
+            ])
+                ->assertOk()
+                ->assertJsonPath('login_channel', $channel);
+        }
+
+        $user->forceFill(['login_pin' => null])->save();
+        foreach (['mobile', 'manager'] as $channel) {
+            $this->postJson('/api/v1/auth/login', [
+                'company_code' => 'DEMO',
+                'username' => 'admin',
+                'password' => 'password',
+                'client_id' => strtoupper($channel).'_REQUIRED_PIN_TEST',
+                'login_channel' => $channel,
+                'force_logout' => true,
+            ])
+                ->assertOk()
+                ->assertJsonPath('must_change_pin', true)
+                ->assertJsonPath('user.must_change_pin', true);
+
+            $user->forceFill(['must_change_pin' => false])->save();
+        }
+    }
+
+    public function test_password_login_requires_pin_setup_when_mobile_user_has_no_pin(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::findOrFail($user->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_mobile_orders' => true,
+            'enable_centrix_as_mobile' => true,
+        ]);
+        $modules = config('erp.profiles.small_shop.modules');
+        $modules['sales.mobile'] = true;
+        $organization->forceFill([
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => $modules,
+            'module_settings' => $settings,
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $organization->id);
+        $this->ensureActiveSubscription((int) $organization->id);
+        $user->forceFill([
+            'login_channels' => ['backoffice', 'centrix_as_mobile'],
+            'login_pin' => null,
+            'must_change_pin' => false,
+            'must_change_password' => false,
+            'password_changed_at' => now(),
+        ])->save();
+
+        $this->postJson('/api/v1/auth/login', [
+            'company_code' => 'DEMO',
+            'username' => 'admin',
+            'password' => 'password',
+            'client_id' => 'AS_MOBILE_FIRST_PIN',
+            'login_channel' => 'centrix_as_mobile',
+        ])
+            ->assertOk()
+            ->assertJsonPath('must_change_pin', true)
+            ->assertJsonPath('user.must_change_pin', true);
+
+        $this->assertTrue((bool) $user->fresh()->must_change_pin);
     }
 
     public function test_public_pin_login_rejects_wrong_pin(): void

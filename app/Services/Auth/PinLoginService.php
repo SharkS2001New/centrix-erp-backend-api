@@ -50,15 +50,35 @@ class PinLoginService
 
     public function assertHospitalityPinFeatures(?User $user): void
     {
+        $this->assertPinFeaturesAvailable($user);
+    }
+
+    public function assertPinFeaturesAvailable(?User $user, ?string $loginChannel = null): void
+    {
         $org = $user?->organization;
         if (! $org && $user?->organization_id) {
             $org = Organization::query()->find($user->organization_id);
         }
-        if (! $org || ! IndustryRegistry::isHospitality($org->deployment_profile)) {
+        if ($org && IndustryRegistry::isHospitality($org->deployment_profile)) {
+            return;
+        }
+        if (in_array($loginChannel, [
+            UserLoginChannelService::CENTRIX_AS_MOBILE,
+            UserLoginChannelService::MOBILE,
+            UserLoginChannelService::MANAGER,
+        ], true)) {
+            return;
+        }
+
+        if (! $org) {
             throw ValidationException::withMessages([
                 'pin' => ['PIN sign-in is only available for Hotel & Hospitality.'],
             ]);
         }
+
+        throw ValidationException::withMessages([
+            'pin' => ['PIN sign-in is only available for Hotel & Hospitality and Centrix mobile apps.'],
+        ]);
     }
 
     public function userHasPin(User $user): bool

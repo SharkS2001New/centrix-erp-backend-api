@@ -16,8 +16,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Mirror mobile field expenses into the shared Accounting `expenses` table
- * so they appear on GET /api/v1/expenses like till / backoffice expenses.
+ * Mirror approved mobile route expenses into Accounting `expenses`.
  */
 class MobileRouteExpenseLedgerSync
 {
@@ -29,14 +28,6 @@ class MobileRouteExpenseLedgerSync
         protected ReferenceJournalReversalService $reversals,
         protected ErpContext $erp,
     ) {}
-
-    public function syncOnCreate(MobileRouteExpense $routeExpense, User $actor): Expense
-    {
-        $expense = $this->upsertLedgerExpense($routeExpense);
-        $this->postJournal($expense, $actor);
-
-        return $expense;
-    }
 
     public function syncOnApprove(MobileRouteExpense $routeExpense, User $actor): Expense
     {

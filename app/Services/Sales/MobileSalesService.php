@@ -381,12 +381,15 @@ class MobileSalesService
         $workflowStatus = in_array($statusFilter, $knownStatuses, true) ? $statusFilter : null;
 
         $search = trim((string) ($filters['q'] ?? ''));
+        $globalSearch = $search !== ''
+            && filter_var($filters['global_search'] ?? false, FILTER_VALIDATE_BOOLEAN);
         $isExactOrderLookup = $search !== '' && ctype_digit($search);
         $hasExplicitDates = filled($filters['from_date'] ?? null) || filled($filters['to_date'] ?? null);
 
         // Date window: always when dates are sent (Sales by date / Today).
         // Default browse without status → today. Approval queues without dates stay unscoped.
-        if (! $isExactOrderLookup &&
+        if (! $globalSearch &&
+            ! $isExactOrderLookup &&
             ($hasExplicitDates || ($workflowStatus === null && ! $allStatuses))) {
             $this->applyCreatedAtDayRange($query, $from, $to);
         }
@@ -449,7 +452,8 @@ class MobileSalesService
         }
 
         $perPage = min(max((int) ($filters['per_page'] ?? 25), 1), 200);
-        $dateScoped = ! $isExactOrderLookup &&
+        $dateScoped = ! $globalSearch &&
+            ! $isExactOrderLookup &&
             ($hasExplicitDates || ($workflowStatus === null && ! $allStatuses));
         $summaryQuery = clone $query;
         $requestedPage = max(1, (int) ($filters['page'] ?? 1));
@@ -731,7 +735,7 @@ class MobileSalesService
         }
 
         $sale->load([
-            'items.product:product_code,product_name,unit_id,organization_id,sell_on_retail,image_path',
+            'items.product:product_code,product_name,unit_id,organization_id,sell_on_retail,sell_by_amount,image_path',
             'items.product.unit:id,conversion_factor,full_name,measure_name,small_packaging_label,middle_packaging_label,middle_factor,uses_small_packaging,uom_type',
             'cashier:id,username',
             'customer:customer_num,customer_name,organization_id',
@@ -857,45 +861,61 @@ class MobileSalesService
         }
 
         return $sale->items->map(function ($item) use ($returnMetaByItemId) {
-                    $product = $item->product;
-                    $isRetail = (bool) $item->on_wholesale_retail;
-                    $display = app(SaleLineQuantityDisplayService::class);
-                    $qtyDisp = $product
-                        ? $display->formatLineQtyDisplay(
-                            (float) $item->quantity,
-                            $product,
-                            $isRetail,
-                            $item->uom,
-                        )
-                        : trim((float) $item->quantity.' '.($item->uom ?? ''));
+            $product = $item->product;
+            $isRetail = (bool) $item->on_wholesale_retail;
+            $display = app(SaleLineQuantityDisplayService::class);
+            $quantity = (float) $item->quantity;
+            $sellingPrice = (float) $item->selling_price;
+            $lineAmount = (float) $item->amount;
             $discountGiven = round((float) ($item->discount_given ?? 0), 2);
-                    $displayUnitPrice = $product
-                        ? $display->displayUnitPrice(
-                            (float) $item->quantity,
-                            (float) $item->amount,
-                            $product,
-                            $isRetail,
-                    $discountGiven,
-                    (float) $item->selling_price,
-                        )
-                        : (float) $item->selling_price;
-            $displayAmount = $product
-                ? $display->displayLineAmount(
-                    (float) $item->quantity,
-                    (float) $item->amount,
+            $storedDisplayUnitPrice = $item->display_unit_price !== null
+                ? (float) $item->display_unit_price
+                : null;
+            $qtyDisp = $product
+                ? $display->formatLineQtyDisplay(
+                    $quantity,
+                    $product,
+                    $isRetail,
+                    $item->uom,
+                )
+                : trim($quantity.' '.($item->uom ?? ''));
+            $displayUnitPrice = $product
+                ? $display->displayUnitPrice(
+                    $quantity,
+                    $lineAmount,
                     $product,
                     $isRetail,
                     $discountGiven,
-                    (float) $item->selling_price,
+                    $sellingPrice,
+                    $storedDisplayUnitPrice,
                 )
-                : (float) $item->amount;
+                : $sellingPrice;
+            $displayAmount = $product
+                ? $display->displayLineAmount(
+                    $quantity,
+                    $lineAmount,
+                    $product,
+                    $isRetail,
+                    $discountGiven,
+                    $sellingPrice,
+                )
+                : $lineAmount;
+
+            if (
+                $product
+                && (bool) $product->sell_by_amount
+                && $displayAmount <= 0.0001
+                && $displayUnitPrice > 0
+            ) {
+                $entryQty = $display->entryQtyFromBase($quantity, $product, $isRetail);
+                $displayAmount = round($displayUnitPrice * $entryQty, 2);
+            }
 
             $meta = $returnMetaByItemId[(int) $item->id] ?? null;
-            $qty = (float) $item->quantity;
             // Prefer remaining returnable qty; fall back to sold qty for older clients.
             $maxReturnQty = $meta !== null
-                ? (float) ($meta['max_return_qty'] ?? $qty)
-                : $qty;
+                ? (float) ($meta['max_return_qty'] ?? $quantity)
+                : $quantity;
             $alreadyReturned = $meta !== null
                 ? (float) ($meta['already_returned'] ?? 0)
                 : 0.0;
@@ -906,19 +926,20 @@ class MobileSalesService
                 ? (($unit->uses_small_packaging ?? true) !== false)
                 : true;
 
-                    return [
-                        'sale_item_id' => (int) $item->id,
-                        'product_code' => $item->product_code,
-                        'product_name' => $product?->product_name ?? $item->product_code,
-                'qty' => $qty,
-                        'qtyDisp' => $qtyDisp,
-                        'uom' => $item->uom,
-                        'unit_price' => $displayUnitPrice,
-                        'unit_price_per_base' => (float) $item->selling_price,
+            return [
+                'sale_item_id' => (int) $item->id,
+                'product_code' => $item->product_code,
+                'product_name' => $product?->product_name ?? $item->product_code,
+                'qty' => $quantity,
+                'qtyDisp' => $qtyDisp,
+                'uom' => $item->uom,
+                'unit_price' => $displayUnitPrice,
+                'unit_price_per_base' => $sellingPrice,
                 'discount_given' => $discountGiven,
-                        'product_vat' => (float) $item->product_vat,
+                'product_vat' => (float) $item->product_vat,
                 'amount' => $displayAmount,
-                        'sell_on_retail' => (int) $item->on_wholesale_retail,
+                'sell_by_amount' => (bool) ($product?->sell_by_amount ?? false),
+                'sell_on_retail' => (int) $item->on_wholesale_retail,
                 'product_sell_on_retail' => (int) ($product?->sell_on_retail ?? 0),
                 // Public disk / R2 URL from Product::image_url (Platform media settings).
                 'image_url' => $product?->image_url,
@@ -1520,9 +1541,12 @@ class MobileSalesService
             ]);
         }
 
-        // Managers / org admins: create + approve in one step (no second approval hop).
-        // Cashiers without approve rights stay pending for the normal workflow.
-        $autoApprove = app(CustomerReturnApprovalService::class)->canApprove($user);
+        $token = $user->currentAccessToken();
+        $loginChannel = is_object($token) ? ($token->login_channel ?? null) : null;
+        // A rep's mobile session always submits a request for manager approval,
+        // even when the account also has manager permissions.
+        $autoApprove = $loginChannel !== 'mobile'
+            && app(CustomerReturnApprovalService::class)->canApprove($user);
 
         return app(CustomerReturnService::class)->create($user, [
             'sale_id' => $sale->id,

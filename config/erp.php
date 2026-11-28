@@ -298,6 +298,7 @@ return [
             'enable_mobile_orders_payments_card',
             'enable_mobile_orders_expenses_card',
             'enable_centrix_as_mobile',
+            'as_mobile_allow_org_switch',
             'sales_rep_stock_enabled',
             'show_product_code_on_receipt',
             'as_mobile_home_cards',
@@ -305,6 +306,7 @@ return [
             'as_mobile_show_images',
             'require_product_images',
             'as_mobile_ask_quantity_on_add',
+            'as_mobile_legacy_pos_mode',
             'as_mobile_post_login_screen',
             'stock_deduct_on',
             'require_pos_till_float',
@@ -627,6 +629,7 @@ return [
             // Centrix AS Mobile (outlet shop app). Off only when Platform disables it for the org.
             'sales_rep_stock_enabled' => false,
             'enable_centrix_as_mobile' => true,
+            'as_mobile_allow_org_switch' => false,
             'as_mobile_home_cards' => [
                 'products' => true,
                 'suppliers' => true,
@@ -653,6 +656,7 @@ return [
             'require_product_images' => false,
             // When true, AS mobile POS/Orders Add opens a quantity popup; off (default) adds qty 1 directly.
             'as_mobile_ask_quantity_on_add' => false,
+            'as_mobile_legacy_pos_mode' => false,
             'as_mobile_post_login_screen' => 'module_home',
             'mobile_enable_checkout_location_verification' => false,
             'mobile_allow_offline_orders' => false,
@@ -681,6 +685,7 @@ return [
             'append_same_day_customer_orders' => false,
             'default_submit_kra' => true,
             'order_document_type' => 'receipt',
+            'show_invoice_receipt_title' => false,
             'invoice_valid_days' => 7,
             'invoice_print_delivery_terms' => "Order valid for the period shown above.\nNo goods shall be received without an invoice or delivery note.\nPlease quote invoice number on all delivery notes.\nKindly attach a copy of this invoice to delivery notes.\nNo oversupply will be accepted.\nEnsure KRA PIN is captured on all supplier invoices.\nGoods must comply with applicable KEBS standards.\nVAT amount will not be paid on invoices without ETR receipt.\nPayment terms as agreed with the customer.",
             'invoice_print_footer_lines' => "No Oversupply will be accepted.\nThis invoice is not valid unless sent directly or signed by an authorised signatory of {organization}.\nOrder only valid for {days} days from above date.\nWe will only receive products with K.E.B.S mark / certificate\nTake note: VAT amount will not be paid on invoices without ETR receipt",

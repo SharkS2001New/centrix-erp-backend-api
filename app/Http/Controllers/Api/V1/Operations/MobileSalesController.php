@@ -121,6 +121,7 @@ class MobileSalesController extends Controller
             'all_channels' => 'nullable|boolean',
             'all_cashiers' => 'nullable|boolean',
             'unpaid_first' => 'nullable|boolean',
+            'global_search' => 'nullable|boolean',
         ]);
 
         if (array_key_exists('all_channels', $filters)) {
@@ -188,7 +189,7 @@ class MobileSalesController extends Controller
         );
     }
 
-    /** POST /mobile/orders/{saleId}/returns — create return; auto-approves for managers/org admins. */
+    /** POST /mobile/orders/{saleId}/returns — submit a return for manager approval. */
     public function storeReturn(Request $request, int $saleId)
     {
         $data = $request->validate([
