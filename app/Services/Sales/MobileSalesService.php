@@ -368,6 +368,10 @@ class MobileSalesService
         $query = $this->mobileSalesQuery($user, $allChannels, $allCashiers)
             ->select($this->orderListColumns())
             ->with(['customer:customer_num,customer_name,organization_id']);
+        $cashierId = $allCashiers ? max(0, (int) ($filters['cashier_id'] ?? 0)) : 0;
+        if ($cashierId > 0) {
+            $query->where('sales.cashier_id', $cashierId);
+        }
         $this->access->applyBranchListFilter($query, $user, request(), 'sales.branch_id');
 
         $statusFilter = strtolower(trim((string) ($filters['status'] ?? '')));
@@ -492,6 +496,8 @@ class MobileSalesService
                 $dateScoped && $search === '',
                 $orderCount,
                 $grossTotal,
+                $allCashiers,
+                $cashierId > 0 ? $cashierId : null,
             );
         }
         $gate = $this->erp->gateForUser($user);
@@ -580,13 +586,23 @@ class MobileSalesService
         bool $deductExpenses,
         int $orderCount,
         ?float $precomputedGrossTotal = null,
+        bool $allCashiers = false,
+        ?int $cashierId = null,
     ): array {
         $grossTotal = $precomputedGrossTotal !== null
             ? round($precomputedGrossTotal, 2)
             : round((float) (clone $query)->sum('sales.order_total'), 2);
-        $expenseTotal = $deductExpenses
-            ? $this->routeExpenses()->approvedTotalForUserBetween($user, $from, $to)
-            : 0.0;
+        $expenseTotal = 0.0;
+        if ($deductExpenses) {
+            $expenseTotal = $allCashiers
+                ? $this->routeExpenses()->approvedTotalForManagerBetween(
+                    $user,
+                    $from,
+                    $to,
+                    ['cashier_id' => $cashierId],
+                )
+                : $this->routeExpenses()->approvedTotalForUserBetween($user, $from, $to);
+        }
 
         $summary = [
             'order_count' => $orderCount,
@@ -1209,6 +1225,11 @@ class MobileSalesService
 
     protected function canViewAllCashierOrders(User $user): bool
     {
+        $loginChannel = strtolower((string) $user->currentAccessToken()?->login_channel);
+        if (in_array($loginChannel, UserLoginChannelService::shopMobileChannels(), true)) {
+            return (bool) ($user->is_admin || $user->is_super_admin);
+        }
+
         if ($user->is_admin || $user->is_super_admin) {
             return true;
         }

@@ -1,13 +1,17 @@
 <?php
+
 namespace App\Http\Controllers\Api\V1;
 
 use App\Models\Expense;
+use App\Models\ExpenseGroup;
 use App\Services\Accounting\ExpenseApprovalService;
 use App\Services\Accounting\ExpenseJournalService;
 use App\Services\Accounting\ReferenceJournalReversalService;
 use App\Services\Erp\ErpContext;
+use App\Support\OrganizationIdResolver;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 class ExpenseController extends BaseResourceController
 {
@@ -122,6 +126,18 @@ class ExpenseController extends BaseResourceController
 
         // Same org/branch checks as the approval path — never allow posting to another tenant's branch.
         app(ExpenseApprovalService::class)->validateCreateDataForUser($user, $data);
+        $organizationId = (int) OrganizationIdResolver::requireForBranch(
+            (int) $data['branch_id'],
+        );
+        $expenseGroupIsActive = ExpenseGroup::query()
+            ->where('organization_id', $organizationId)
+            ->whereKey((int) $data['expense_group_id'])
+            ->exists();
+        if (! $expenseGroupIsActive) {
+            throw ValidationException::withMessages([
+                'expense_group_id' => 'Select an active expense category for this organization.',
+            ]);
+        }
 
         if (! app(ExpenseApprovalService::class)->canApprove($user)) {
             $actionRequest = app(ExpenseApprovalService::class)->requestCreate($user, $data);
@@ -134,9 +150,7 @@ class ExpenseController extends BaseResourceController
         }
 
         $data['recorded_by'] = $user->id;
-        $data['organization_id'] = (int) (
-            \App\Support\OrganizationIdResolver::requireForBranch((int) $data['branch_id'])
-        );
+        $data['organization_id'] = $organizationId;
         $expense = Expense::create($data);
 
         $gate = $this->erp->gateForUser($user);

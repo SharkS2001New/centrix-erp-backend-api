@@ -359,6 +359,7 @@ class TillOperationsController extends Controller
         $rows = DB::table('expense_groups')
             ->select('id', 'group_name')
             ->where('organization_id', $orgId)
+            ->whereNull('deleted_at')
             ->orderBy('group_name')
             ->get();
 
@@ -426,6 +427,7 @@ class TillOperationsController extends Controller
         $expenseGroupExists = DB::table('expense_groups')
             ->where('id', $data['expense_group_id'])
             ->where('organization_id', $organizationId)
+            ->whereNull('deleted_at')
             ->exists();
         if (! $expenseGroupExists) {
             throw new InvalidArgumentException('Expense category not found for this organization.');

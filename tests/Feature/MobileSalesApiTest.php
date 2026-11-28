@@ -1761,6 +1761,132 @@ class MobileSalesApiTest extends TestCase
         ], $overrides));
     }
 
+    public function test_mobile_sales_cashier_filter_is_available_only_to_admins(): void
+    {
+        $rep = $this->makeMobileUser([
+            'username' => 'mobile_filter_rep_'.uniqid(),
+        ]);
+        $otherRep = $this->makeMobileUser([
+            'username' => 'mobile_filter_other_'.uniqid(),
+        ]);
+        $admin = $this->makeMobileUser([
+            'username' => 'mobile_filter_admin_'.uniqid(),
+            'is_admin' => true,
+            'assigned_route_id' => null,
+        ]);
+        $routeScope = app(\App\Services\Auth\UserMobileOrderScopeService::class);
+        $routeScope->syncAssignedRoutes($admin, []);
+
+        $template = Sale::query()->where('channel', 'mobile')->firstOrFail();
+        $repSale = $this->createMobileReportSale($template, $rep, 100);
+        $otherSale = $this->createMobileReportSale($template, $otherRep, 200);
+        $from = now()->toDateString();
+        $adminToken = $this->loginMobile($admin);
+
+        $adminRows = $this->withToken($adminToken)
+            ->getJson('/api/v1/mobile/orders?'.http_build_query([
+                'from_date' => $from,
+                'to_date' => $from,
+                'all_channels' => 1,
+                'all_cashiers' => 1,
+                'cashier_id' => $otherRep->id,
+            ]))
+            ->assertOk()
+            ->json('data');
+        $adminOrderIds = collect($adminRows)->pluck('id')->map(fn ($id) => (int) $id);
+        $this->assertTrue($adminOrderIds->contains($otherSale->id));
+        $this->assertFalse($adminOrderIds->contains($repSale->id));
+
+        $this->app['auth']->forgetGuards();
+        $repToken = $this->flushHeaders()->loginMobile($rep);
+        $this->app['auth']->forgetGuards();
+        $repRows = $this->flushHeaders()->withToken($repToken)
+            ->getJson('/api/v1/mobile/orders?'.http_build_query([
+                'from_date' => $from,
+                'to_date' => $from,
+                'all_channels' => 1,
+                'all_cashiers' => 1,
+                'cashier_id' => $otherRep->id,
+            ]))
+            ->assertOk()
+            ->json('data');
+        $repOrderIds = collect($repRows)->pluck('id')->map(fn ($id) => (int) $id);
+        $this->assertTrue($repOrderIds->contains($repSale->id));
+        $this->assertFalse($repOrderIds->contains($otherSale->id));
+    }
+
+    public function test_mobile_eod_and_cashier_lookup_are_scoped_for_non_admins(): void
+    {
+        $rep = $this->makeMobileUser([
+            'username' => 'mobile_eod_rep_'.uniqid(),
+            'assigned_route_id' => null,
+        ]);
+        $otherRep = $this->makeMobileUser([
+            'username' => 'mobile_eod_other_'.uniqid(),
+            'assigned_route_id' => null,
+        ]);
+        $admin = $this->makeMobileUser([
+            'username' => 'mobile_eod_admin_'.uniqid(),
+            'is_admin' => true,
+            'assigned_route_id' => null,
+        ]);
+        $routeScope = app(\App\Services\Auth\UserMobileOrderScopeService::class);
+        $routeScope->syncAssignedRoutes($rep, []);
+        $routeScope->syncAssignedRoutes($otherRep, []);
+        $routeScope->syncAssignedRoutes($admin, []);
+
+        $today = now()->toDateString();
+        $repToken = $this->loginMobile($rep);
+
+        $this->withToken($repToken)
+            ->getJson('/api/v1/mobile/eod-report?'.http_build_query([
+                'sale_date' => $today,
+                'cashier_id' => $otherRep->id,
+            ]))
+            ->assertOk()
+            ->assertJsonPath('cashier_id', $rep->id);
+
+        $cashiers = $this->withToken($repToken)
+            ->getJson('/api/v1/mobile/filter-cashiers')
+            ->assertOk()
+            ->json('data');
+        $this->assertNotContains(
+            $otherRep->id,
+            collect($cashiers)->pluck('id')->map(fn ($id) => (int) $id)->all(),
+        );
+
+        $this->app['auth']->forgetGuards();
+        $adminToken = $this->flushHeaders()->loginMobile($admin);
+        $this->app['auth']->forgetGuards();
+        $this->flushHeaders()->withToken($adminToken)
+            ->getJson('/api/v1/mobile/eod-report?'.http_build_query([
+                'sale_date' => $today,
+                'cashier_id' => $otherRep->id,
+            ]))
+            ->assertOk()
+            ->assertJsonPath('cashier_id', $otherRep->id);
+    }
+
+    protected function createMobileReportSale(Sale $template, User $cashier, float $total): Sale
+    {
+        return Sale::create([
+            'order_num' => random_int(980000, 989999),
+            'branch_id' => $template->branch_id,
+            'organization_id' => $template->organization_id,
+            'channel' => 'mobile',
+            'cashier_id' => $cashier->id,
+            'customer_num' => $template->customer_num,
+            'route_id' => $cashier->assigned_route_id ?? $template->route_id,
+            'status' => 'completed',
+            'payment_status' => 'paid',
+            'amount_paid' => $total,
+            'total_vat' => 0,
+            'order_total' => $total,
+            'created_at' => now(),
+            'completed_at' => now(),
+        ]);
+    }
+
     public function test_mobile_orders_list_includes_line_discount_in_total_discount(): void
     {
         $rep = $this->makeMobileUser(['username' => 'mobile_disc_'.uniqid()]);

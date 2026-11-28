@@ -1132,7 +1132,8 @@ CREATE TABLE returns (
 DROP TABLE IF EXISTS expense_groups;
 CREATE TABLE expense_groups (
     id         INT           PRIMARY KEY AUTO_INCREMENT,
-    group_name VARCHAR(200)  UNIQUE NOT NULL
+    group_name VARCHAR(200)  UNIQUE NOT NULL,
+    deleted_at DATETIME      NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 DROP TABLE IF EXISTS expenses;

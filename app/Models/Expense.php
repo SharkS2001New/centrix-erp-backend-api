@@ -1,8 +1,9 @@
 <?php
+
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Expense extends Model
@@ -44,7 +45,7 @@ class Expense extends Model
 
     public function expenseGroup()
     {
-        return $this->belongsTo(ExpenseGroup::class, 'expense_group_id');
+        return $this->belongsTo(ExpenseGroup::class, 'expense_group_id')->withTrashed();
     }
 
     public function dispatchTrip()

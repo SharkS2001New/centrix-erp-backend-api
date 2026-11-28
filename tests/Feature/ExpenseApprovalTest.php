@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Models\Expense;
+use App\Models\ExpenseGroup;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Erp\PermissionMatrixService;
@@ -88,6 +90,53 @@ class ExpenseApprovalTest extends TestCase
             'description' => 'Direct office expense',
             'expense_amount' => 120,
         ]);
+    }
+
+    public function test_archived_expense_category_is_hidden_and_preserves_expense_history(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $categoryName = 'Archived expense category '.uniqid();
+        $category = ExpenseGroup::create([
+            'organization_id' => $admin->organization_id,
+            'group_name' => $categoryName,
+        ]);
+        $expense = Expense::create([
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $admin->branch_id,
+            'expense_group_id' => $category->id,
+            'description' => 'Historical expense',
+            'expense_amount' => 80,
+            'expense_date' => now()->toDateString(),
+            'recorded_by' => $admin->id,
+            'payment_method_id' => 1,
+        ]);
+        Sanctum::actingAs($admin);
+
+        $this->deleteJson("/api/v1/expense-groups/{$category->id}")
+            ->assertNoContent();
+
+        $this->getJson('/api/v1/expense-groups?per_page=200')
+            ->assertOk()
+            ->assertJsonMissing(['group_name' => $categoryName]);
+        $this->assertDatabaseHas('expense_groups', [
+            'id' => $category->id,
+        ]);
+        $this->assertNotNull($category->fresh()->deleted_at);
+        $this->assertSame(
+            $categoryName,
+            $expense->fresh()->expenseGroup->group_name,
+        );
+
+        $this->postJson('/api/v1/expenses', [
+            'branch_id' => $admin->branch_id,
+            'expense_group_id' => $category->id,
+            'description' => 'Expense with archived category',
+            'expense_amount' => 50,
+            'expense_date' => now()->toDateString(),
+            'payment_method_id' => 1,
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['expense_group_id']);
     }
 
     public function test_accounting_manager_can_approve_pending_expense_action_request(): void

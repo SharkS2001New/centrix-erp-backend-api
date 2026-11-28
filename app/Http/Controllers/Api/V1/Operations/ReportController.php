@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Services\Sales\CreditNoteService;
 use App\Services\Accounting\CustomerInvoiceService;
 use App\Services\Auth\UserAccessService;
+use App\Services\Auth\UserLoginChannelService;
 use App\Services\Cache\OrganizationCache;
 use App\Services\Catalog\ProductCatalogFilterService;
 use App\Services\Catalog\ProductPriceSheetService;
@@ -67,6 +68,10 @@ class ReportController extends Controller
             ->where('organization_id', $orgId);
 
         CentrixAgentServiceUser::excludeFromQuery($query);
+
+        if ($this->isMobileRequest($request) && ! $this->canViewOtherCashiers($user)) {
+            $query->where('id', $user->id);
+        }
 
         if (! $access->isOrgWide($user)) {
             $branchId = $access->branchId($user);
@@ -1675,6 +1680,10 @@ class ReportController extends Controller
         if ($cashierId <= 0) {
             $cashierId = null;
         }
+        $user = $request->user();
+        if ($this->isMobileRequest($request) && ! $this->canViewOtherCashiers($user)) {
+            $cashierId = (int) $user->id;
+        }
         $floatSessionId = isset($data['float_session_id']) ? (int) $data['float_session_id'] : null;
         if ($floatSessionId <= 0) {
             $floatSessionId = null;
@@ -2491,6 +2500,18 @@ class ReportController extends Controller
             'net_position' => $netPosition,
             'daily_breakdown' => $dailyBreakdown,
         ]);
+    }
+
+    protected function isMobileRequest(Request $request): bool
+    {
+        $channel = strtolower((string) $request->user()?->currentAccessToken()?->login_channel);
+
+        return in_array($channel, UserLoginChannelService::shopMobileChannels(), true);
+    }
+
+    protected function canViewOtherCashiers(?User $user): bool
+    {
+        return (bool) ($user?->is_admin || $user?->is_super_admin);
     }
 
     public function arAging(Request $request)

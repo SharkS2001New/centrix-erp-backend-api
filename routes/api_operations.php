@@ -103,6 +103,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('reconciliation', [MobileSalesController::class, 'reconciliation']);
         Route::get('orders', [MobileSalesController::class, 'index']);
         Route::get('orders/{saleId}', [MobileSalesController::class, 'show']);
+        Route::get('eod-report', [ReportController::class, 'eodReport']);
+        Route::get('filter-cashiers', [ReportController::class, 'filterCashiers']);
         Route::post('orders/{saleId}/payments', [MobileSalesController::class, 'storePayment'])
             ->middleware('erp.permission:sales.create|centrix_as_mobile.app.access|sales.collect_payment.create|payments.manage');
         Route::post('orders/{saleId}/returns', [MobileSalesController::class, 'storeReturn'])
