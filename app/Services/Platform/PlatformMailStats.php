@@ -27,10 +27,47 @@ class PlatformMailStats
      */
     public static function summarize(): array
     {
-        $twoFactor = self::countsForKind(self::KIND_TWO_FACTOR);
-        $verification = self::countsForKind(self::KIND_EMAIL_VERIFICATION);
-        $renewals = self::countsForKind(self::KIND_RENEWAL_REMINDER);
-        $renewalTests = self::countsForKind(self::KIND_RENEWAL_REMINDER_TEST);
+        // One grouped scan over the sent/outbound base instead of 12 separate counts
+        // (3 windows × 4 kinds). Conditional sums over two cutoffs reproduce the exact
+        // per-kind all_time / last_7_days / last_30_days figures.
+        $sevenDaysAgo = Carbon::now()->subDays(7);
+        $thirtyDaysAgo = Carbon::now()->subDays(30);
+
+        $kinds = [
+            self::KIND_TWO_FACTOR,
+            self::KIND_EMAIL_VERIFICATION,
+            self::KIND_RENEWAL_REMINDER,
+            self::KIND_RENEWAL_REMINDER_TEST,
+        ];
+
+        $kindExpr = self::kindExpressionSql();
+
+        $rows = PlatformMailMessage::query()
+            ->where('folder', 'sent')
+            ->where('direction', 'outbound')
+            ->whereIn('meta->kind', $kinds)
+            ->groupByRaw($kindExpr)
+            ->selectRaw($kindExpr.' as mail_kind')
+            ->selectRaw('COUNT(*) as all_time')
+            ->selectRaw('SUM(CASE WHEN sent_at >= ? THEN 1 ELSE 0 END) as last_7_days', [$sevenDaysAgo])
+            ->selectRaw('SUM(CASE WHEN sent_at >= ? THEN 1 ELSE 0 END) as last_30_days', [$thirtyDaysAgo])
+            ->get()
+            ->keyBy('mail_kind');
+
+        $forKind = static function (string $kind) use ($rows): array {
+            $row = $rows->get($kind);
+
+            return [
+                'all_time' => (int) ($row->all_time ?? 0),
+                'last_7_days' => (int) ($row->last_7_days ?? 0),
+                'last_30_days' => (int) ($row->last_30_days ?? 0),
+            ];
+        };
+
+        $twoFactor = $forKind(self::KIND_TWO_FACTOR);
+        $verification = $forKind(self::KIND_EMAIL_VERIFICATION);
+        $renewals = $forKind(self::KIND_RENEWAL_REMINDER);
+        $renewalTests = $forKind(self::KIND_RENEWAL_REMINDER_TEST);
 
         return [
             'two_factor' => $twoFactor,
@@ -43,6 +80,16 @@ class PlatformMailStats
             'renewal_reminders' => $renewals,
             'renewal_reminder_tests' => $renewalTests,
         ];
+    }
+
+    /**
+     * SQL expression that extracts the `kind` string from the JSON `meta` column,
+     * matching the `meta->kind` accessor used by the per-kind filters so grouping
+     * lines up with the predicate.
+     */
+    protected static function kindExpressionSql(): string
+    {
+        return 'JSON_UNQUOTE(JSON_EXTRACT(`meta`, \'$."kind"\'))';
     }
 
     /**

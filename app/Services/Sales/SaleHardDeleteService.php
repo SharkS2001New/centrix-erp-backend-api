@@ -37,11 +37,13 @@ class SaleHardDeleteService
             );
         }
 
-        DB::transaction(function () use ($sale, $saleId, $actor) {
+        $organizationId = $sale->organization_id !== null ? (int) $sale->organization_id : null;
+
+        DB::transaction(function () use ($sale, $saleId, $organizationId, $actor) {
             $this->deleteKraResponses($saleId);
             $this->deleteCustomerInvoices($saleId);
             $this->deleteReturnsAndCreditNotes($saleId);
-            $this->deleteJournals($saleId);
+            $this->deleteJournals($saleId, $organizationId);
             $this->deleteActionRequests($saleId);
             $this->clearSoftLinks($saleId);
 
@@ -120,15 +122,21 @@ class SaleHardDeleteService
         }
     }
 
-    protected function deleteJournals(int $saleId): void
+    protected function deleteJournals(int $saleId, ?int $organizationId = null): void
     {
         if (! Schema::hasTable('journal_entries')) {
             return;
         }
 
+        // idx_journal_entries_reference leads with organization_id. Scoping the lookup
+        // to the sale's organization turns an index skip scan into a range seek while
+        // returning the same rows — a sale's journal entries always carry the sale's
+        // organization_id. Legacy rows with a null organization_id are rare; when the
+        // sale itself has no organization we fall back to the unscoped lookup.
         $entryIds = JournalEntry::query()
             ->where('reference_type', 'sale')
             ->where('reference_id', $saleId)
+            ->when($organizationId !== null, fn ($q) => $q->where('organization_id', $organizationId))
             ->pluck('id')
             ->all();
 

@@ -1798,13 +1798,25 @@ class ReportController extends Controller
         $kcb = (float) ($agg->kcb_collected ?? 0);
         $bank = $equity + $kcb;
 
+        // sale_date is validated as |date (not a strict format), so a caller may pass a
+        // value carrying a time or non-canonical form. Equality on the DATE column is only
+        // row-identical to the previous whereDate() when the supplied value is already the
+        // canonical Y-m-d string; otherwise fall back to whereDate() to preserve behaviour.
+        $dailyDateIsCanonical = ! $isMonthly && $date === $periodStartDate;
+        $applyDailyDate = function ($query) use ($isMonthly, $dailyDateIsCanonical, $periodStartDate, $periodEndDate, $date): void {
+            if ($isMonthly) {
+                $query->whereBetween('tfs.session_date', [$periodStartDate, $periodEndDate]);
+            } elseif ($dailyDateIsCanonical) {
+                // Equality keeps idx_session_date usable; DATE(session_date) forces a scan.
+                $query->where('tfs.session_date', '=', $periodStartDate);
+            } else {
+                $query->whereDate('tfs.session_date', $date);
+            }
+        };
+
         $sessionQ = DB::table('till_float_sessions as tfs');
         $this->applyBranchTenantScope($sessionQ, $orgId, $branchId, 'tfs.branch_id');
-        if ($isMonthly) {
-            $sessionQ->whereBetween('tfs.session_date', [$periodStartDate, $periodEndDate]);
-        } else {
-            $sessionQ->whereDate('tfs.session_date', $date);
-        }
+        $applyDailyDate($sessionQ);
         if ($cashierId) {
             $sessionQ->where('tfs.cashier_id', $cashierId);
         }
@@ -1824,6 +1836,25 @@ class ReportController extends Controller
             'tfs.cash_movements',
             'tfs.float_breakdown',
         )->get()->all();
+        // Builds a subquery selecting exactly the session ids the row-list query
+        // (tillRowsQuery) can emit — scoped by branch/date/cashier but NOT by
+        // $floatSessionId, because that query intentionally returns every session's maths
+        // for the UI to filter. The per-session child aggregates below are left-joined on
+        // tfs.id, so constraining them to this set returns identical join results while
+        // letting the float_session_id index replace a table-wide GROUP BY scan. Using a
+        // SQL subquery (not a PHP id list) keeps a single read-consistent query, so a
+        // session created between reads cannot be emitted with zeroed child figures.
+        $visibleSessionIdsSub = function () use ($orgId, $branchId, $cashierId, $applyDailyDate) {
+            $sub = DB::table('till_float_sessions as tfs');
+            $this->applyBranchTenantScope($sub, $orgId, $branchId, 'tfs.branch_id');
+            $applyDailyDate($sub);
+            if ($cashierId) {
+                $sub->where('tfs.cashier_id', $cashierId);
+            }
+
+            return $sub->select('tfs.id');
+        };
+
         $cashMovementTotals = $this->sumSessionCashMovements($sessionRows);
         $cashMovementsIn = $cashMovementTotals['in'];
         $cashMovementsOut = $cashMovementTotals['out'];
@@ -1868,6 +1899,7 @@ class ReportController extends Controller
         $sessionExpenseBySessionSub = DB::table('expenses')
             ->whereNotNull('float_session_id')
             ->whereNull('deleted_at')
+            ->whereIn('float_session_id', $visibleSessionIdsSub())
             ->select('float_session_id')
             ->selectRaw('COALESCE(SUM(expense_amount), 0) as expenses_total')
             ->groupBy('float_session_id');
@@ -1875,7 +1907,8 @@ class ReportController extends Controller
         // Legacy DBTTL per session — credit / invoice collections taken on the session.
         $paidDebtorsBySessionSub = DB::table('sale_payments as sp')
             ->join('sales as s', 's.id', '=', 'sp.sale_id')
-            ->whereNotNull('sp.float_session_id');
+            ->whereNotNull('sp.float_session_id')
+            ->whereIn('sp.float_session_id', $visibleSessionIdsSub());
         $tillMetrics->applyDebtorCollectionFilter($paidDebtorsBySessionSub);
         $paidDebtorsBySessionSub = $paidDebtorsBySessionSub
             ->select('sp.float_session_id')
@@ -1892,11 +1925,7 @@ class ReportController extends Controller
         // Intentionally do not filter by float_session_id here — return every session's maths
         // so the UI can list/filter them. Summary totals remain session-scoped above.
         $this->applyBranchTenantScope($tillRowsQuery, $orgId, $branchId, 'tfs.branch_id');
-        if ($isMonthly) {
-            $tillRowsQuery->whereBetween('tfs.session_date', [$periodStartDate, $periodEndDate]);
-        } else {
-            $tillRowsQuery->whereDate('tfs.session_date', $date);
-        }
+        $applyDailyDate($tillRowsQuery);
         $tillRows = $tillRowsQuery
             ->orderBy('tfs.opened_at')
             ->orderBy('tfs.id')
