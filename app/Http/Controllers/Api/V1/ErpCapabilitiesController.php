@@ -167,6 +167,7 @@ class ErpCapabilitiesController extends Controller
 
         $gate = $this->erp->gateForUser($user);
         $org = $gate->organization();
+        $payload['business_category'] = $org?->business_category ?? 'other';
 
         // Lightweight fields that may change without busting the org capabilities cache.
         // Permissions stay on the cached payload — role/module changes call invalidateCapabilities().

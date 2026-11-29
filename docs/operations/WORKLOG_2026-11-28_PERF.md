@@ -92,3 +92,23 @@ could have flipped a grant to a deny) and fixed before merge.
    `ops/prune-fact-gather-fix` is also open.
 4. Reconcile `MYSQL_SLOW_QUERY_LOG.md` runbook (it documents a 1s threshold and a
    different path than the deployed 0.5s `/var/log/mysql/slow.log`).
+
+## 2026-11-29 — Mixture sale display and stock validation
+
+- Grouped mixture components into one display-only line across mobile receipts and
+  order views, web sale/order views and printouts, customer order history, and
+  offline POS restore/sync paths. Persisted sale-item components remain intact for
+  stock, returns, and accounting.
+- Verified the backend's existing component-level stock flow with
+  `tests/Feature/ProductMixturesCartTest.php`: reservations and `POS_SALE` ledger
+  movements retain component quantities (3 and 0.3), `stock_balanced` is set, and
+  shop stock falls from 100 to 97 / 99.7. No inventory aggregation was introduced.
+- Validation: the full mixture feature file passed (5 tests, 34 assertions);
+  mobile receipt tests passed (7 tests) and targeted `flutter analyze` reported no
+  issues; web mixture/print/offline tests passed (40 tests), and ESLint reported no
+  errors (31 existing hook-dependency warnings in the large POS screen).
+- The stock regression initially exposed strict decimal-string comparisons in the
+  test; assertions now compare fractional DB values with a small numeric tolerance.
+  Tests ran against the configured test DB only. No production data was queried or
+  changed, and no commit or deployment was made.
+- Open: before committing any code, follow the repository's oracle-validation gate.

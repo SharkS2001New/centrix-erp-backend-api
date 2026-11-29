@@ -49,7 +49,7 @@ class OrganizationProvisionController extends Controller
         $organizations = Organization::query()
             ->where('company_code', '!=', $platformCode)
             ->orderBy('org_name')
-            ->get(['id', 'company_code', 'org_name', 'org_email', 'business_type', 'deployment_profile', 'registration_source', 'is_active', 'created_at', 'enabled_modules']);
+            ->get(['id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'deployment_profile', 'registration_source', 'is_active', 'created_at', 'enabled_modules']);
         $setupLabels = collect(app(SetupProfileMenuService::class)->all())->keyBy('key');
 
         $data = $organizations->map(function (Organization $org) use ($setupLabels) {
@@ -63,7 +63,7 @@ class OrganizationProvisionController extends Controller
             $industry = IndustryRegistry::summaryForOrganization($org->deployment_profile);
 
             return array_merge($org->only([
-                'id', 'company_code', 'org_name', 'org_email', 'business_type', 'deployment_profile', 'registration_source', 'is_active', 'created_at',
+                'id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'deployment_profile', 'registration_source', 'is_active', 'created_at',
             ]), [
                 'industry' => $industry['id'],
                 'industry_label' => $industry['label'],
@@ -304,7 +304,7 @@ class OrganizationProvisionController extends Controller
         if (array_key_exists('deployment_profile', $data)) {
             $org->deployment_profile = $data['deployment_profile'];
         }
-        foreach (['org_name', 'org_email', 'primary_tel', 'secondary_tel', 'addn_tel1', 'addn_tel2', 'org_address', 'org_pin', 'vat_regno'] as $field) {
+        foreach (['org_name', 'org_email', 'primary_tel', 'secondary_tel', 'addn_tel1', 'addn_tel2', 'org_address', 'org_pin', 'vat_regno', 'business_category'] as $field) {
             if (array_key_exists($field, $data)) {
                 $org->{$field} = $data[$field];
             }
@@ -691,6 +691,7 @@ class OrganizationProvisionController extends Controller
                 'ai_assistant' => AiSettingsResolver::clientCapabilities($gate),
                 'industry' => $industry['id'],
                 'industry_label' => $industry['label'],
+                'business_category' => $org->business_category ?? 'other',
             ]),
             'sales_platform' => $this->platformConfig->salesPlatformConfigForOrganization($org),
             'payroll_platform' => $this->platformConfig->payrollPlatformConfigForOrganization($org),
@@ -709,6 +710,7 @@ class OrganizationProvisionController extends Controller
                 'org_address' => 'required|string|max:400',
                 'org_pin' => 'nullable|string|max:45',
                 'vat_regno' => 'nullable|string|max:50',
+                'business_category' => ['sometimes', Rule::in(['other', 'shop'])],
                 'deployment_profile' => ['required', Rule::in($this->tenantDeploymentProfileKeys())],
                 'enabled_modules' => 'sometimes|array',
                 'enabled_modules.*' => 'boolean',
@@ -794,6 +796,7 @@ class OrganizationProvisionController extends Controller
             'org_address' => 'sometimes|string|max:400',
             'org_pin' => 'nullable|string|max:45',
             'vat_regno' => 'nullable|string|max:50',
+            'business_category' => ['sometimes', Rule::in(['other', 'shop'])],
             'deployment_profile' => ['sometimes', Rule::in($this->tenantDeploymentProfileKeys())],
         ];
     }

@@ -31,6 +31,7 @@ class Organization extends Model
     protected $fillable = [
         'company_code', 'company_code_aliases', 'logo', 'primary_color', 'org_name', 'org_email', 'primary_tel',
         'secondary_tel', 'addn_tel1', 'addn_tel2', 'org_address', 'org_pin', 'vat_regno', 'additional_info', 'business_type',
+        'business_category',
         'deployment_profile', 'enabled_modules', 'module_settings', 'is_active',
         'registration_source',
     ];
@@ -93,6 +94,7 @@ class Organization extends Model
             'enabled_modules',
             'module_settings',
             'is_active',
+            'business_category',
         ];
     }
 
@@ -187,6 +189,7 @@ class Organization extends Model
             'additional_info',
             'org_pin',
             'vat_regno',
+            'business_category',
             'primary_color',
             'deployment_profile',
             'enabled_modules',

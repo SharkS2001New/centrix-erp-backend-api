@@ -22,7 +22,7 @@ class User extends Authenticatable
         'two_factor_enabled', 'two_factor_method', 'two_factor_secret', 'two_factor_confirmed_at',
         'deleted_by', 'deleted_at',
     ];
-    protected $hidden = ['password', 'two_factor_secret', 'login_pin'];
+    protected $hidden = ['password', 'two_factor_secret', 'login_pin', 'login_pin_length'];
     protected $casts = [
         'is_admin' => 'boolean',
         'is_super_admin' => 'boolean',
@@ -32,6 +32,7 @@ class User extends Authenticatable
         'must_change_pin' => 'boolean',
         'is_mobile_user' => 'boolean',
         'two_factor_enabled' => 'boolean',
+        'login_pin_length' => 'integer',
         'email_verified_at' => 'datetime',
         'password_changed_at' => 'datetime',
         'two_factor_confirmed_at' => 'datetime',

@@ -15,6 +15,26 @@ class PinLoginTest extends TestCase
 {
     use RefreshesErpDatabase;
 
+    public function test_pin_length_is_saved_and_legacy_length_is_recorded_after_login(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        $pins = app(PinLoginService::class);
+        $pins->assignPin($user, '2580');
+
+        $this->assertSame(4, $user->fresh()->login_pin_length);
+
+        $user->forceFill([
+            'login_pin' => $pins->hash('2580'),
+            'login_pin_length' => null,
+        ])->save();
+        $pins->assertPinMatches($user, '2580');
+
+        $this->assertSame(4, $user->fresh()->login_pin_length);
+
+        $pins->assignPin($user, '123456');
+        $this->assertSame(6, $user->fresh()->login_pin_length);
+    }
+
     public function test_unlock_pin_succeeds_for_current_user(): void
     {
         $user = User::where('username', 'admin')->firstOrFail();
@@ -208,6 +228,7 @@ class PinLoginTest extends TestCase
 
         $this->assertSame('centrix_as_mobile', $res['login_channel'] ?? null);
         $this->assertSame((int) $user->id, (int) ($res['user']['id'] ?? 0));
+        $this->assertSame(4, $res['user']['login_pin_length'] ?? null);
     }
 
     public function test_mobile_and_manager_channels_support_pin_login_and_required_pin_setup(): void

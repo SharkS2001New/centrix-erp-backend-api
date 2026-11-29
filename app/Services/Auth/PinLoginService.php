@@ -89,12 +89,19 @@ class PinLoginService
     public function assignPin(User $user, ?string $pin): void
     {
         if ($pin === null || trim((string) $pin) === '') {
-            $user->forceFill(['login_pin' => null])->save();
+            $user->forceFill([
+                'login_pin' => null,
+                'login_pin_length' => null,
+            ])->save();
 
             return;
         }
 
-        $user->forceFill(['login_pin' => $this->hash($pin)])->save();
+        $normalizedPin = $this->normalize($pin);
+        $user->forceFill([
+            'login_pin' => $this->hash($normalizedPin),
+            'login_pin_length' => strlen($normalizedPin),
+        ])->save();
     }
 
     /**
@@ -249,11 +256,16 @@ class PinLoginService
         $this->assertNotLocked($user, $field);
         $this->assertValidFormat($pin, $field);
 
-        if (! $this->userHasPin($user) || ! Hash::check($this->normalize($pin), (string) $user->login_pin)) {
+        $normalizedPin = $this->normalize($pin);
+        if (! $this->userHasPin($user) || ! Hash::check($normalizedPin, (string) $user->login_pin)) {
             $this->recordFailure($user);
             throw ValidationException::withMessages([
                 $field => ['Incorrect PIN.'],
             ]);
+        }
+
+        if ((int) $user->login_pin_length !== strlen($normalizedPin)) {
+            $user->forceFill(['login_pin_length' => strlen($normalizedPin)])->save();
         }
 
         $this->clearFailures($user);

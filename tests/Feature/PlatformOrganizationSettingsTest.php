@@ -12,6 +12,47 @@ class PlatformOrganizationSettingsTest extends TestCase
 {
     use RefreshesErpDatabase;
 
+    public function test_business_category_defaults_to_other_and_updates_for_shop_navigation(): void
+    {
+        config(['erp.allow_org_provisioning' => true]);
+        Sanctum::actingAs(User::where('username', 'superadmin')->firstOrFail());
+
+        $create = $this->postJson('/api/v1/admin/organizations/provision', [
+            'company_code' => 'BIZCAT',
+            'org_name' => 'Business Category Org',
+            'org_email' => 'bizcat@org.com',
+            'primary_tel' => '0711000005',
+            'org_address' => 'Nairobi',
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => ['sales' => true],
+            'admin_username' => 'bizcat_admin',
+            'admin_email' => 'bizcat@org.com',
+            'admin_password' => 'password123',
+            'admin_full_name' => 'Business Category Admin',
+        ])->assertCreated()
+            ->assertJsonPath('organization.business_category', 'other');
+
+        $orgId = $create->json('organization.id');
+        $this->assertSame('other', Organization::query()->findOrFail($orgId)->business_category);
+
+        $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
+            'business_category' => 'shop',
+        ])->assertOk()
+            ->assertJsonPath('organization.business_category', 'shop')
+            ->assertJsonPath('capabilities.business_category', 'shop');
+
+        $orgAdmin = User::where('username', 'bizcat_admin')->firstOrFail();
+        Sanctum::actingAs($orgAdmin);
+        $this->getJson('/api/v1/erp/capabilities')
+            ->assertOk()
+            ->assertJsonPath('business_category', 'shop');
+
+        Sanctum::actingAs(User::where('username', 'superadmin')->firstOrFail());
+        $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
+            'business_category' => 'invalid',
+        ])->assertUnprocessable();
+    }
+
     public function test_super_admin_can_read_and_update_tenant_settings_when_acting_as_organization(): void
     {
         config(['erp.allow_org_provisioning' => true]);

@@ -41,6 +41,7 @@ CREATE TABLE organizations (
     logo            VARCHAR(200),
     org_name        VARCHAR(200)  NOT NULL,
     business_type   VARCHAR(100),
+    business_category VARCHAR(20) NOT NULL DEFAULT 'other',
     org_email       VARCHAR(200)  NOT NULL,
     primary_tel     VARCHAR(45)   NOT NULL,
     secondary_tel   VARCHAR(45),

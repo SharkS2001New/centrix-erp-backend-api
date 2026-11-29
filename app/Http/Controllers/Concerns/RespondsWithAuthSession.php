@@ -73,6 +73,7 @@ trait RespondsWithAuthSession
             // Enrich login user with mobile route lock fields (assigned route name, etc.).
             $result['user'] = array_merge(
                 $user->toArray(),
+                ['login_pin_length' => $user->login_pin_length],
                 app(\App\Services\Auth\UserMobileOrderScopeService::class)->mobileContext($user),
             );
         }

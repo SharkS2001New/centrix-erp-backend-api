@@ -2,11 +2,14 @@
 
 namespace Tests\Feature;
 
+use App\Models\CurrentStock;
 use App\Models\Organization;
 use App\Models\Product;
+use App\Models\Sale;
 use App\Models\Uom;
 use App\Models\User;
 use App\Services\OrganizationPlatformConfigService;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
@@ -116,6 +119,77 @@ class ProductMixturesCartTest extends TestCase
         )));
     }
 
+    public function test_mixture_checkout_deducts_stock_for_each_component_quantity(): void
+    {
+        $this->setMixturesEnabled(true);
+        $first = $this->createAmountProduct('Stock managed mixture first', 100, true);
+        $second = $this->createAmountProduct('Stock managed mixture second', 500, true);
+        $cartId = $this->createCart();
+
+        $cart = $this->postJson("/api/v1/sales/carts/{$cartId}/mixtures", [
+            'components' => [
+                ['product_code' => $first->product_code, 'amount' => 100],
+                ['product_code' => $second->product_code, 'amount' => 50],
+            ],
+        ])->assertCreated()
+            ->assertJsonCount(2, 'lines')
+            ->json();
+
+        $this->assertEquals(3.0, (float) $cart['lines'][0]['quantity']);
+        $this->assertEquals(0.3, (float) $cart['lines'][1]['quantity']);
+        $this->assertDatabaseHas('stock_reservations', [
+            'cart_id' => $cartId,
+            'product_code' => $first->product_code,
+            'quantity' => 3,
+            'released_at' => null,
+        ]);
+        $secondReservationQuantity = DB::table('stock_reservations')
+            ->where('cart_id', $cartId)
+            ->where('product_code', $second->product_code)
+            ->whereNull('released_at')
+            ->value('quantity');
+        $this->assertEqualsWithDelta(0.3, (float) $secondReservationQuantity, 0.00001);
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()->json();
+
+        $saleItems = DB::table('sale_items')
+            ->where('sale_id', $sale['id'])
+            ->orderBy('line_no')
+            ->get();
+        $this->assertCount(2, $saleItems);
+        $this->assertSame(
+            $saleItems[0]->mixture_group_id,
+            $saleItems[1]->mixture_group_id,
+        );
+        $this->assertEquals(1, (int) Sale::query()->findOrFail($sale['id'])->stock_balanced);
+
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $first->product_code,
+            'transaction_type' => 'POS_SALE',
+            'reference_type' => 'sale',
+            'reference_id' => $sale['id'],
+            'quantity_change' => -3,
+        ]);
+        $secondSaleMovement = DB::table('inventory_transactions')
+            ->where('product_code', $second->product_code)
+            ->where('transaction_type', 'POS_SALE')
+            ->where('reference_type', 'sale')
+            ->where('reference_id', $sale['id'])
+            ->value('quantity_change');
+        $this->assertEqualsWithDelta(-0.3, (float) $secondSaleMovement, 0.00001);
+        $this->assertEquals(97.0, (float) CurrentStock::query()
+            ->where('product_code', $first->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->value('shop_quantity'));
+        $this->assertEquals(99.7, (float) CurrentStock::query()
+            ->where('product_code', $second->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->value('shop_quantity'));
+    }
+
     public function test_regular_amount_sale_cannot_override_a_below_minimum_total(): void
     {
         $this->setMixturesEnabled(false);
@@ -150,7 +224,11 @@ class ProductMixturesCartTest extends TestCase
         ])->assertCreated()->json('id');
     }
 
-    private function createAmountProduct(string $name, float $minimum): Product
+    private function createAmountProduct(
+        string $name,
+        float $minimum,
+        bool $manageStock = false,
+    ): Product
     {
         $uom = Uom::query()->create([
             'conversion_factor' => 3,
@@ -170,8 +248,15 @@ class ProductMixturesCartTest extends TestCase
             'vat_id' => 1,
             'sell_on_retail' => true,
             'sell_by_amount' => true,
+            'manage_stock' => $manageStock,
             'sell_by_amount_quantity' => 3,
             'sell_by_amount_price' => $minimum,
+            'opening_stock' => $manageStock
+                ? [
+                    'branch_id' => $this->user->branch_id,
+                    'shop_quantity' => 100,
+                ]
+                : null,
         ])->assertCreated();
 
         return Product::query()->where('product_code', $response->json('product_code'))->firstOrFail();
