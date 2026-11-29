@@ -13,11 +13,16 @@ class CartLine extends Model
     protected $fillable = [
         'cart_id', 'product_code', 'product_name', 'unit_price', 'display_unit_price', 'quantity', 'uom',
         'product_vat', 'amount', 'discount_given', 'on_wholesale_retail', 'line_no', 'update_code',
-        'mixture_group_id', 'mixture_group_label',
+        'mixture_group_id', 'mixture_group_label', 'serial_unit_id',
     ];
 
     public function cart()
     {
         return $this->belongsTo(TemporaryCart::class, 'cart_id');
+    }
+
+    public function serialUnit()
+    {
+        return $this->belongsTo(SerializedInventoryUnit::class, 'serial_unit_id');
     }
 }

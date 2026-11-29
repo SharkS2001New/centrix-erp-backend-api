@@ -345,6 +345,16 @@ return [
                 'leave_settings' => ['label' => 'Leave settings', 'actions' => ['view', 'edit']],
             ],
         ],
+        'spa' => [
+            'label' => 'SPA, Salon & Kinyozi',
+            'features' => [
+                'services' => ['label' => 'Services', 'actions' => ['view', 'create', 'edit']],
+                'resources' => ['label' => 'Chairs, stations & rooms', 'actions' => ['view', 'create', 'edit']],
+                'appointments' => ['label' => 'Appointments', 'actions' => ['view', 'create', 'edit']],
+                'queue' => ['label' => 'Walk-in queue', 'actions' => ['view', 'create', 'edit']],
+                'reports' => ['label' => 'Reports', 'actions' => ['view']],
+            ],
+        ],
         'driving' => [
             'label' => 'Driving School',
             'features' => [

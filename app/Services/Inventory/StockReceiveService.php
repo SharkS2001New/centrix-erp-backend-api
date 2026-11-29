@@ -23,7 +23,7 @@ class StockReceiveService
             $product = Product::query()
                 ->where('organization_id', $user->organization_id)
                 ->where('product_code', $data['product_code'])
-                ->first(['manage_stock']);
+                ->first(['product_code', 'organization_id', 'manage_stock', 'track_imei']);
             if (! $product || ! $product->manage_stock) {
                 throw ValidationException::withMessages([
                     'product_code' => ['This product does not manage stock. Stock cannot be received or reconciled.'],
@@ -34,6 +34,18 @@ class StockReceiveService
                 ? $data['stock_location']
                 : 'shop';
             $qty = (float) $data['units_received'];
+            $serialRows = app(SerializedInventoryService::class)->normalizeRows($data['serial_units'] ?? []);
+            if ($product->track_imei) {
+                if (abs($qty - round($qty)) > 0.0001 || count($serialRows) !== (int) round($qty)) {
+                    throw ValidationException::withMessages([
+                        'serial_units' => ['Enter one IMEI record for each whole device received.'],
+                    ]);
+                }
+            } elseif ($serialRows !== []) {
+                throw ValidationException::withMessages([
+                    'serial_units' => ['IMEI records can only be received for a product configured for IMEI tracking.'],
+                ]);
+            }
 
             $txn = null;
             if (! empty($data['lpo_txn_id'])) {
@@ -91,6 +103,19 @@ class StockReceiveService
                 'created_by' => $user->id,
                 'stock_receipt_id' => $receipt->id,
             ], (int) $user->organization_id);
+
+            if ($product->track_imei) {
+                $units = app(SerializedInventoryService::class)->registerReceivedUnits(
+                    $product,
+                    (int) $data['branch_id'],
+                    $location,
+                    $serialRows,
+                    (int) $user->id,
+                    'stock_receipt',
+                    (int) $receipt->id,
+                );
+                $ledgerData['serial_unit_ids'] = $units->pluck('id')->map(static fn ($id) => (int) $id)->all();
+            }
 
             $this->postStockLedger($ledgerData);
 

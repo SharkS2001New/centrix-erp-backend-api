@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\SalesRepStockAllocation;
+use App\Models\Product;
 use App\Models\User;
 use App\Services\Auth\UserAccessService;
 use App\Services\Inventory\SalesRepStockAllocationService;
@@ -201,6 +202,15 @@ class SalesRepStockAllocationController extends Controller
             'stock_location' => ['required', 'in:shop,store'],
             'quantity' => ['required', 'numeric', 'gt:0'],
         ]);
+        $product = Product::query()
+            ->where('organization_id', $this->access->organizationId($actor, $request))
+            ->where('product_code', trim($data['product_code']))
+            ->first();
+        if ($product?->track_imei) {
+            throw ValidationException::withMessages([
+                'unit_ids' => ['Select the individual devices to transfer for this IMEI-tracked product.'],
+            ]);
+        }
         $rep = User::query()->findOrFail((int) $data['user_id']);
 
         try {
@@ -230,6 +240,15 @@ class SalesRepStockAllocationController extends Controller
         $allocation = SalesRepStockAllocation::query()
             ->where('organization_id', $this->access->organizationId($actor, $request))
             ->findOrFail($allocationId);
+        $product = Product::query()
+            ->where('organization_id', $this->access->organizationId($actor, $request))
+            ->where('product_code', $allocation->product_code)
+            ->first();
+        if ($product?->track_imei) {
+            throw ValidationException::withMessages([
+                'unit_ids' => ['Select the individual devices to release for this IMEI-tracked product.'],
+            ]);
+        }
         $data = $request->validate([
             'quantity' => ['required', 'numeric', 'gt:0'],
         ]);

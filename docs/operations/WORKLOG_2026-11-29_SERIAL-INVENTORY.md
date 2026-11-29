@@ -1,0 +1,180 @@
+# Work log — serialized inventory for sales reps (2026-11-29)
+
+Planning record only. The user explicitly requested no code yet; implementation is
+paused until the design decisions below are confirmed.
+
+Related prior stock work: [performance work log](./WORKLOG_2026-11-28_PERF.md).
+
+## Current behavior found
+
+- The organization-level `sales_rep_stock_enabled` setting enables the existing
+  quantity-allocation flow. It is separate from product stock management.
+- Sales rep allocations are keyed by branch, product code, stock location, and
+  user, with an aggregate `remaining_quantity`. This is appropriate for ordinary
+  stock but cannot identify which physical phone is assigned or sold.
+- Product opening stock accepts aggregate Shop/Store quantities. Checkout and
+  returns also work at product-code and quantity level.
+- No general product IMEI/serial inventory model or sale-item serial association
+  exists. Existing `sale_items` and stock-on-hand reports are quantity based.
+- Relevant backend paths: [allocation service](../../app/Services/Inventory/SalesRepStockAllocationService.php),
+  [allocation API](../../app/Http/Controllers/Api/V1/SalesRepStockAllocationController.php),
+  [current stock API](../../app/Http/Controllers/Api/V1/CurrentStockController.php),
+  [product API](../../app/Http/Controllers/Api/V1/ProductController.php), and
+  [schema snapshot](../../database/sql/schema.sql). Web has a quantity-based
+  [sales rep transfer dialog](../../../centrix-erp-frontend-web/src/components/inventory/sales-rep-stock-allocation-dialog.jsx);
+  mobile stock views currently show aggregate balances.
+
+## Proposed implementation direction
+
+1. Add an opt-in product checkbox for tracking individual units by serial/IMEI;
+   keep `manage_stock` and the organization sales-rep distribution setting
+   independent. Default it off so existing products retain current behavior.
+2. Add a tenant-scoped serialized-unit register and append-only movement history.
+   The unit register is the identity/source of truth for tracked items; aggregate
+   stock and existing quantity-allocation behavior remain unchanged for untracked
+   products.
+3. Capture identifiers on opening stock and every relevant stock-in/adjustment
+   path. Block quantity-only stock changes for tracked products unless the
+   corresponding units are identified and reconciled.
+4. Extend rep transfers to select/scan individual available units. Record each
+   transfer/release in history and show the rep's exact units, while retaining the
+   current quantity transfer path for untracked products.
+5. At mobile/web checkout, require the seller to select the exact available unit(s).
+   In one transaction, lock and validate them, bind them to sale lines, mark them
+   sold, and update aggregate stock. Reversal/return must reference the same unit
+   rather than create a duplicate.
+6. Add serial-level stock search and views by branch/location/rep/status, and
+   include the identifier on order/receipt output. Keep all queries organization
+   and branch scoped.
+7. Cover duplicate IMEIs, concurrent sale attempts, rep transfer/release, opening
+   stock, sale, return, and tenant isolation with focused tests.
+
+## Confirmed decisions
+
+- IMEIs are unique across the organization, across products.
+- Each device has one required IMEI and may have one optional second IMEI.
+- Existing aggregate phone stock must be registered against its actual IMEIs before
+  tracking is activated.
+- Show the sold unit's IMEI(s) on receipts and customer order details.
+
+## Remaining choice before implementation
+
+- Choose how admins will register the existing devices: bulk CSV import, scan/paste
+  identifiers in the ERP form, or both. The import needs product, branch, Shop/Store,
+  optional assigned sales rep, primary IMEI, and optional second IMEI.
+
+## Implementation sequence
+
+1. Add the default-off product flag and additive tenant-scoped unit, identifier,
+   movement, cart, and sale-line storage. Reconcile existing aggregate counts and rep
+   allocations before activating tracking.
+2. Add serial-aware stock intake and sales-rep transfers while preserving the
+   current quantity path for untracked products.
+3. Enforce exact-unit selection at mobile/web checkout, prevent concurrent duplicate
+   sales, and restore the same unit on cancellation or return.
+4. Add ERP/mobile product controls, serial inventory/search views, rep stock
+   selection, checkout selection, and receipt/order display.
+5. Add focused regressions for tenant-wide uniqueness, migration reconciliation,
+   stock balance, rep transfers, checkout, returns, and non-serial compatibility.
+
+No source, migration, or database changes have been made for this feature.
+
+No source, migration, or database changes have been made for this feature.
+
+## 2026-11-29 — Implementation approved
+
+- The user confirmed both bulk CSV import and scan/paste registration for existing
+  stock, and approved implementation.
+- Upstream `origin/master` was fetched before implementation; the backend worktree
+  was otherwise clean, and the web worktree was clean. The mobile worktree already
+  has user/previous-session changes in `lib/utils/sales_receipt_pdf.dart` and
+  `test/receipt_builder_test.dart`; these must be preserved and integrated.
+- The required performance work log was read. Its open checkout/performance threads
+  are unrelated; this feature must still preserve the existing stock lock ordering.
+- Implementation is beginning with additive storage and tenant-scoped reconciliation,
+  followed by stock intake, rep transfers, checkout/returns, and client surfaces.
+
+## 2026-11-29 — Implementation status and verification
+
+The earlier planning-only status above is superseded: implementation is now present
+across the backend, ERP web, and Centrix AS Mobile. Tracking remains opt-in, with
+ordinary products continuing through the existing quantity-based paths.
+
+- Added tenant-scoped serialized unit, identifier, and movement storage; product
+  tracking flag; IMEI reconciliation/intake; rep transfer/release; cart validation
+  and reservation; sale finalization; and return/cancellation restoration of the
+  original unit.
+- Added the admin reconciliation/transfer interfaces and a web POS unit picker.
+  Web tracked lines are one device each, do not merge, and cannot be queued as
+  offline sales.
+- Added mobile serialized selection, serial IDs in checkout requests, and IMEI
+  presentation in cart, sale history, order details, and receipts.
+- Mobile checkout now sends its selected branch when creating a cart; serialized
+  lookup follows the configured Shop/Store source and retail/wholesale split.
+  Tracked devices are not allowed into mobile mixture lines.
+- Web/mobile receipts and order details display both identifiers when present.
+  Serialized mobile order details bypass stale immutable detail-cache entries.
+- Focused backend verification: `DB_DATABASE=pos_erp_test php artisan test
+  tests/Feature/SerializedInventoryTest.php` — 5 tests, 36 assertions passed.
+- Focused mobile verification: 34 tests passed across POS config, product catalog,
+  retail pricing, and receipt tests. `flutter analyze` reported no issues for the
+  changed POS/API/config files.
+- Focused web verification: 3 Vitest files, 32 tests passed. Web ESLint previously
+  completed with zero errors; its warnings were limited to existing POS warnings
+  and an accessibility warning in the cart table.
+- PHP syntax checks passed for changed backend PHP files. `git diff --check` passed
+  in all three worktrees.
+- The backend Smoke gate previously reported 97 passed and one unrelated failure:
+  the test database was missing `platform_licence_balances` in
+  `CapabilityGateApplicationOverridesTest`. An earlier focused serialized-inventory
+  run reported 5 tests and 36 assertions passed. No commit or push was made; oracle
+  validation remains required before any later commit.
+- Follow-up return/reversal coverage passed in an initial feature-test run. The
+  cancellation assertion was moved into the existing passing checkout scenario
+  after a separate setup hit an unreserved-unit error; this final test adjustment
+  could not be verified reliably because another PHPUnit worker was concurrently
+  refreshing the shared `pos_erp_test` database. Concurrent migrations produced
+  missing-table/deadlock errors, and a later isolated attempt showed the configured
+  alternate test database does not exist. Do not interpret those migration-race
+  results as a feature regression or as a passing cancellation test; rerun the
+  focused suite when the shared test database is idle and healthy.
+- The Critical suite was started but stopped after concurrent test workers were
+  observed. No Critical-suite verdict is claimed.
+
+## 2026-11-29 — IMEI search in POS pickers
+
+- Added IMEI search to both web and mobile device-selection dialogs. Search accepts
+  partial digits and formatted input, and matches either the primary or secondary
+  IMEI. Selection still submits the exact serialized-unit ID.
+- Web picker tests: 2 files, 4 tests passed; ESLint reported no issues for the
+  picker and its test.
+- Mobile picker helper tests and the focused product/POS/receipt tests: 36 passed.
+  `flutter analyze` reported no issues for the changed picker, helper, and test.
+- Backend cancellation verification remains blocked by concurrent runs against
+  the shared `pos_erp_test` database as noted above; no new backend test claim.
+
+## 2026-11-29 — Organization-level IMEI controls and Excel intake
+
+- Added the default-off Platform Admin organization setting for serialized
+  inventory. It remains independent of sales-rep stock distribution; legacy
+  organizations with tracked products retain the existing IMEI capability.
+- Added server-side feature checks for tracking and serialized operations, and
+  prevent disabling the organization setting while tracked products exist.
+- Added `.xlsx` intake alongside CSV for opening stock, stock receipts, and
+  serialized-stock reconciliation. Added selected product/branch/location IMEI
+  lookup in the rep allocation dialog, including assigned-rep visibility.
+- Focused web validation passed: 36 tests across four files; ESLint passed.
+  Backend platform-config unit tests passed (12 tests, 71 assertions), as did
+  the isolated platform gate/safe-disable feature test (1 test, 2 assertions).
+  PHP syntax checks passed for changed backend files.
+- The isolated serialized checkout test remains unresolved. One run recorded the
+  unit as committed `reserved`, then `restoreSaleUnits` ran before deferred stock
+  deduction and the unit was observed as `available` with no sale association.
+  That restore routine is called by cancellation/expiry restoration paths, not
+  normal checkout. A subsequent test attempt collided with another PHPUnit
+  worker refreshing the shared `pos_erp_test` database and failed during
+  migration because `till_float_sessions` was missing. Treat the checkout result
+  as inconclusive until it can be repeated against an idle, isolated test DB;
+  do not weaken the reservation-state validation.
+- No commit or push was made. Oracle validation is still required before any
+  code commit.

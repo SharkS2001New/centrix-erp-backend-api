@@ -41,6 +41,7 @@ use App\Services\Inventory\BranchStockService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Illuminate\Support\Str;
 
@@ -91,7 +92,7 @@ class CartOperationsController extends Controller
         $cart->loadMissing('lines');
         $groups = [];
         foreach ($cart->lines as $line) {
-            if ($line->mixture_group_id !== null) {
+            if ($line->mixture_group_id !== null || $line->serial_unit_id !== null) {
                 continue;
             }
             $key = (string) $line->product_code.'|'.((int) ($line->on_wholesale_retail ?? 0));
@@ -580,6 +581,7 @@ class CartOperationsController extends Controller
             'lines' => $allowEmptyLines ? 'present|array' : 'required|array|min:1',
             'lines.*.product_code' => 'required|string|max:200',
             'lines.*.quantity' => 'required|numeric|gt:0',
+            'lines.*.serial_unit_id' => 'nullable|integer|min:1',
             'lines.*.unit_price' => 'nullable|numeric|min:0',
             'lines.*.display_unit_price' => 'nullable|numeric|min:0',
             'lines.*.uom' => 'nullable|string|max:64',
@@ -2133,9 +2135,38 @@ class CartOperationsController extends Controller
 
         $product = $this->findProductForCart($cart, (string) $line['product_code'], $user);
         $qty = (float) ($line['quantity'] ?? 1);
+        $serialUnitId = isset($line['serial_unit_id']) ? (int) $line['serial_unit_id'] : null;
         $onWholesaleRetailFlag = (bool) ($line['on_wholesale_retail'] ?? 0);
         $isRetail = $this->isRetailLine($product, $onWholesaleRetailFlag);
         $salesSettings = $gate->moduleSettings('sales');
+        $settings = $gate->moduleSettings('inventory');
+        $location = $this->resolveSaleLineStockLocation(
+            $cart->channel,
+            $settings,
+            $salesSettings,
+            $product,
+            $onWholesaleRetailFlag,
+        );
+        if ($product->track_imei) {
+            if (abs($qty - 1.0) > 0.0001 || $serialUnitId === null) {
+                throw ValidationException::withMessages([
+                    'serial_unit_id' => ['Select one IMEI-tracked device for each whole-unit sale line.'],
+                ]);
+            }
+            app(\App\Services\Inventory\SerializedInventoryService::class)
+                ->assertSelectableForCart(
+                    $product,
+                    $user,
+                    (int) $cart->branch_id,
+                    $location,
+                    $serialUnitId,
+                    (int) $cart->id,
+                );
+        } elseif ($serialUnitId !== null) {
+            throw ValidationException::withMessages([
+                'serial_unit_id' => ['Select an IMEI only for a product configured for IMEI tracking.'],
+            ]);
+        }
         $discountService = app(\App\Services\Sales\DiscountApprovalService::class);
         $discountGiven = $this->resolveLineDiscountGiven(
             $salesSettings,
@@ -2183,6 +2214,7 @@ class CartOperationsController extends Controller
         $channel = strtolower(trim((string) ($cart->channel ?? '')));
         if (
             empty($line['mixture_group_id'])
+            && $serialUnitId === null
             && $combineIdentical
             && in_array($channel, ['mobile', 'pos', 'backend', 'backoffice'], true)
         ) {
@@ -2235,15 +2267,6 @@ class CartOperationsController extends Controller
                 SalesVatCalculator::vatRateFromProduct($product),
             );
 
-        $settings = $gate->moduleSettings('inventory');
-        $location = $this->resolveSaleLineStockLocation(
-            $cart->channel,
-            $settings,
-            $salesSettings,
-            $product,
-            $onWholesaleRetailFlag,
-        );
-
         $lineNo = (int) CartLine::where('cart_id', $cart->id)->max('line_no') + 1;
 
         $row = $this->createCartLineOrFailIfCartGone((int) $cart->id, [
@@ -2264,6 +2287,7 @@ class CartOperationsController extends Controller
             'update_code' => $this->generateLineUpdateCode(),
             'mixture_group_id' => $line['mixture_group_id'] ?? null,
             'mixture_group_label' => $line['mixture_group_label'] ?? null,
+            'serial_unit_id' => $serialUnitId,
         ]);
 
         if (($settings['reserve_stock_on_cart'] ?? true) && ! $skipStockReserve) {
@@ -2316,6 +2340,12 @@ class CartOperationsController extends Controller
         $product = $this->findProductForCart($cart, $productCode, $user);
 
         $qty = array_key_exists('quantity', $input) ? (float) $input['quantity'] : (float) $row->quantity;
+        if ($row->serial_unit_id !== null
+            && ($productCode !== (string) $row->product_code || abs($qty - 1.0) > 0.0001)) {
+            throw ValidationException::withMessages([
+                'quantity' => ['An IMEI-tracked device must remain a one-unit sale line. Remove it and select another device instead.'],
+            ]);
+        }
         $onWholesaleRetailFlag = array_key_exists('on_wholesale_retail', $input)
             ? (bool) $input['on_wholesale_retail']
             : (bool) $row->on_wholesale_retail;
@@ -2330,11 +2360,12 @@ class CartOperationsController extends Controller
         $discountGivenSeed = array_key_exists('discount_given', $input)
             ? (float) $input['discount_given']
             : (float) $row->discount_given;
-        if ($combineIdentical) {
+        if ($combineIdentical && $row->serial_unit_id === null) {
             $duplicates = CartLine::query()
                 ->where('cart_id', $cart->id)
                 ->where('product_code', $product->product_code)
                 ->where('on_wholesale_retail', $onWholesaleRetailFlag ? 1 : 0)
+                ->whereNull('serial_unit_id')
                 ->where('id', '!=', $row->id)
                 ->orderBy('line_no')
                 ->get();

@@ -3,6 +3,7 @@
 namespace App\Services\Erp;
 
 use App\Models\Organization;
+use App\Models\Product;
 use App\Models\SystemSetting;
 use App\Models\User;
 use App\Services\Ai\AiSettingsResolver;
@@ -33,6 +34,23 @@ class CapabilityGate
     public function organization(): ?Organization
     {
         return $this->organization;
+    }
+
+    public function serializedInventoryEnabled(): bool
+    {
+        if (! $this->organization) {
+            return false;
+        }
+
+        $customSales = $this->organization->module_settings['sales'] ?? [];
+        if (is_array($customSales) && array_key_exists('serialized_inventory_enabled', $customSales)) {
+            return filter_var($customSales['serialized_inventory_enabled'], FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return Product::withTrashed()
+            ->where('organization_id', $this->organization->id)
+            ->where('track_imei', true)
+            ->exists();
     }
 
     public function forOrganization(Organization $organization): self
@@ -976,6 +994,7 @@ class CapabilityGate
                 ? $this->organization->module_settings['sales']
                 : [];
             $sales = $this->moduleSettings('sales');
+            $sales['serialized_inventory_enabled'] = $this->serializedInventoryEnabled();
             $sales['enable_pos_cash_rounding'] = \App\Services\Sales\PosCashRoundingSettings::enabled(
                 $sales,
                 $customSales,

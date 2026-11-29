@@ -742,7 +742,10 @@ class MobileSalesService
         $sale = $this->mobileSalesQuery($user, $allChannels, $allCashiers)->findOrFail($saleId);
 
         $cache = app(CompletedSalesCacheService::class);
-        if ($cache->isImmutableSale($sale)) {
+        $hasSerializedLines = $sale->items()
+            ->whereNotNull('serial_unit_id')
+            ->exists();
+        if ($cache->isImmutableSale($sale) && ! $hasSerializedLines) {
             $orgId = (int) ($user->organization_id ?? 0);
             $cached = $orgId > 0 ? $cache->getSaleDetail($orgId, $saleId, 'mobile') : null;
             if (is_array($cached)) {
@@ -751,7 +754,7 @@ class MobileSalesService
         }
 
         $sale->load([
-            'items',
+            'items.serialUnit.identifiers',
             'cashier:id,username',
             'customer:customer_num,customer_name,organization_id',
         ]);
@@ -763,7 +766,7 @@ class MobileSalesService
             ['items' => $this->mapOrderItems($sale)],
         );
 
-        if ($cache->isImmutableSale($sale)) {
+        if ($cache->isImmutableSale($sale) && ! $hasSerializedLines) {
             $orgId = (int) ($user->organization_id ?? 0);
             if ($orgId > 0) {
                 $cache->putSaleDetail($orgId, $saleId, 'mobile', collect($detail)->except([
@@ -862,7 +865,7 @@ class MobileSalesService
         // Ensure Product::image_url uses Platform R2 vs local public disk.
         \App\Services\Storage\PublicMediaR2SettingsResolver::applyToRuntime();
 
-        $sale->loadMissing('items');
+        $sale->loadMissing('items.serialUnit.identifiers');
         $items = $sale->items;
         $productCodes = $items
             ->pluck('product_code')
@@ -998,6 +1001,11 @@ class MobileSalesService
                 'uses_small_packaging' => $usesSmallPackaging,
                 'uom_type' => $unit?->uom_type,
                 'has_pack_and_small' => $usesSmallPackaging && $conversionFactor > 1,
+                'serial_unit' => $item->serialUnit ? [
+                    'id' => (int) $item->serialUnit->id,
+                    'imei' => $item->serialUnit->imei,
+                    'imei_2' => $item->serialUnit->imei_2,
+                ] : null,
             ];
         })->values()->all();
     }

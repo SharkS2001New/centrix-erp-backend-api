@@ -61,14 +61,15 @@ return [
             ],
         ],
         'spa' => [
-            'label' => 'SPA & Kinyozi',
-            'description' => 'Salons, spas, and barbershops. Appointments, treatments, chairs, and walk-in sales.',
+            'label' => 'SPA, Salon & Kinyozi',
+            'description' => 'Spas, salons, and barbershops. Appointments, treatments, stations, and walk-in sales.',
             'default_profile' => 'spa_kinyozi',
             'profile_keys' => [
                 'spa_kinyozi',
             ],
             'permission_application_ids' => [
                 'spa',
+                'centrix_as_mobile',
                 'admin',
             ],
         ],

@@ -133,6 +133,8 @@ use App\Http\Controllers\Api\V1\SaleController;
 use App\Http\Controllers\Api\V1\SaleItemController;
 use App\Http\Controllers\Api\V1\SalePaymentController;
 use App\Http\Controllers\Api\V1\SalesRepStockAllocationController;
+use App\Http\Controllers\Api\V1\SerializedInventoryController;
+use App\Http\Controllers\Api\V1\Spa\SpaController;
 use App\Http\Controllers\Api\V1\StockReceiptController;
 use App\Http\Controllers\Api\V1\ExpiringBatchController;
 use App\Http\Controllers\Api\V1\StockReservationController;
@@ -707,6 +709,51 @@ Route::prefix('v1')->group(function () {
         Route::get('auth/memberships', [AuthController::class, 'memberships']);
         Route::post('auth/switch-organization', [AuthController::class, 'switchOrganization']);
         Route::post('auth/switch-workspace', [AuthController::class, 'switchWorkspace']);
+
+        Route::prefix('spa')->middleware('erp.module:spa')->group(function () {
+            Route::get('services', [SpaController::class, 'serviceList'])
+                ->middleware('erp.permission:spa.services.view');
+            Route::post('services', [SpaController::class, 'serviceStore'])
+                ->middleware('erp.permission:spa.services.create');
+            Route::patch('services/{service}', [SpaController::class, 'serviceUpdate'])
+                ->whereNumber('service')
+                ->middleware('erp.permission:spa.services.edit');
+
+            Route::get('resources', [SpaController::class, 'resourceList'])
+                ->middleware('erp.permission:spa.resources.view');
+            Route::post('resources', [SpaController::class, 'resourceStore'])
+                ->middleware('erp.permission:spa.resources.create');
+            Route::patch('resources/{resource}', [SpaController::class, 'resourceUpdate'])
+                ->whereNumber('resource')
+                ->middleware('erp.permission:spa.resources.edit');
+            Route::delete('resources/{resource}', [SpaController::class, 'resourceDeactivate'])
+                ->whereNumber('resource')
+                ->middleware('erp.permission:spa.resources.edit');
+
+            Route::get('appointments', [SpaController::class, 'appointmentList'])
+                ->middleware('erp.permission:spa.appointments.view');
+            Route::get('staff', [SpaController::class, 'staffList'])
+                ->middleware('erp.permission:spa.appointments.view');
+            Route::post('appointments', [SpaController::class, 'appointmentStore'])
+                ->middleware('erp.permission:spa.appointments.create');
+            Route::patch('appointments/{appointment}', [SpaController::class, 'appointmentUpdate'])
+                ->whereNumber('appointment')
+                ->middleware('erp.permission:spa.appointments.edit');
+            Route::patch('appointments/{appointment}/status', [SpaController::class, 'appointmentStatus'])
+                ->whereNumber('appointment')
+                ->middleware('erp.permission:spa.appointments.edit');
+
+            Route::get('queue', [SpaController::class, 'queueList'])
+                ->middleware('erp.permission:spa.queue.view');
+            Route::post('queue', [SpaController::class, 'queueStore'])
+                ->middleware('erp.permission:spa.queue.create');
+            Route::patch('queue/{entry}', [SpaController::class, 'queueUpdate'])
+                ->whereNumber('entry')
+                ->middleware('erp.permission:spa.queue.edit');
+            Route::patch('queue/{entry}/status', [SpaController::class, 'queueStatus'])
+                ->whereNumber('entry')
+                ->middleware('erp.permission:spa.queue.edit');
+        });
 
         Route::get('notifications/unread-count', [InAppNotificationController::class, 'unreadCount']);
         Route::get('notifications/all', [InAppNotificationController::class, 'all']);
@@ -1531,6 +1578,8 @@ Route::prefix('v1')->group(function () {
             Route::apiResource('products', ProductController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage']);
+            Route::post('products/{productCode}/serialized-stock/reconcile', [SerializedInventoryController::class, 'reconcile'])
+                ->middleware('erp.permission:products.manage');
             Route::apiResource('retail-package-settings', RetailPackageSettingController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|pos.checkout.create|pos.terminal.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage']);
@@ -1541,6 +1590,8 @@ Route::prefix('v1')->group(function () {
                 ->middleware('erp.permission:inventory.view');
             Route::apiResource('inventory-transactions', InventoryTransactionController::class)
                 ->middleware('erp.permission:inventory.view');
+            Route::get('inventory/serialized-units', [SerializedInventoryController::class, 'index'])
+                ->middleware('erp.permission:inventory.view|sales.create|pos.checkout.create|centrix_as_mobile.app.access');
             Route::apiResource('damages', DamageController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:inventory.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:inventory.manage|inventory.damages.create']);
@@ -1755,6 +1806,10 @@ Route::prefix('v1')->group(function () {
             Route::get('/', [SalesRepStockAllocationController::class, 'index']);
             Route::get('movements', [SalesRepStockAllocationController::class, 'movements']);
             Route::post('/', [SalesRepStockAllocationController::class, 'store'])
+                ->middleware('erp.permission:inventory.manage');
+            Route::post('serialized', [SerializedInventoryController::class, 'transferToRep'])
+                ->middleware('erp.permission:inventory.manage');
+            Route::post('serialized-release', [SerializedInventoryController::class, 'releaseFromRep'])
                 ->middleware('erp.permission:inventory.manage');
             Route::post('{allocationId}/release', [SalesRepStockAllocationController::class, 'release'])
                 ->middleware('erp.permission:inventory.manage');

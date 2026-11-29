@@ -424,6 +424,7 @@ class ProductController extends BaseResourceController
                 'products.sell_by_amount_quantity',
                 'products.sell_by_amount_price',
                 'products.manage_stock',
+                'products.track_imei',
                 'products.sell_on_bar',
                 'products.sell_on_hotel',
                 'products.discount_type',
@@ -834,12 +835,19 @@ class ProductController extends BaseResourceController
         $rules['unit_price'] = 'nullable|numeric|min:0';
         $rules['sell_by_amount'] = 'sometimes|boolean';
         $rules['manage_stock'] = 'sometimes|boolean';
+        $rules['track_imei'] = 'sometimes|boolean';
         $rules['sell_by_amount_quantity'] = 'sometimes|nullable|numeric|min:0.0001';
         $rules['sell_by_amount_price'] = 'sometimes|nullable|numeric|min:0.01';
         $rules['opening_stock'] = 'nullable|array';
         $rules['opening_stock.branch_id'] = 'required_with:opening_stock|integer|exists:branches,id';
         $rules['opening_stock.shop_quantity'] = 'nullable|numeric|min:0';
         $rules['opening_stock.store_quantity'] = 'nullable|numeric|min:0';
+        $rules['opening_stock.shop_units'] = 'nullable|array';
+        $rules['opening_stock.shop_units.*.imei'] = 'required_with:opening_stock.shop_units|string|max:32';
+        $rules['opening_stock.shop_units.*.imei_2'] = 'nullable|string|max:32';
+        $rules['opening_stock.store_units'] = 'nullable|array';
+        $rules['opening_stock.store_units.*.imei'] = 'required_with:opening_stock.store_units|string|max:32';
+        $rules['opening_stock.store_units.*.imei_2'] = 'nullable|string|max:32';
         $rules['opening_stock.batch_no'] = 'prohibited';
         $rules['opening_stock.expiry_date'] = 'prohibited';
         $rules['shelf_location'] = 'nullable|string|max:50';
@@ -871,6 +879,17 @@ class ProductController extends BaseResourceController
         $amountEnabled = (bool) ($data['sell_by_amount'] ?? false);
         $data['manage_stock'] = ! $amountEnabled
             || (bool) ($data['manage_stock'] ?? false);
+        $data['track_imei'] = (bool) ($data['track_imei'] ?? false);
+        if ($data['track_imei'] && ! $this->serializedInventoryEnabledForRequest($request)) {
+            throw ValidationException::withMessages([
+                'track_imei' => ['IMEI tracking is not enabled for this organization. Ask a Platform Admin to enable serialized inventory.'],
+            ]);
+        }
+        if ($data['track_imei'] && (! $data['manage_stock'] || $amountEnabled)) {
+            throw ValidationException::withMessages([
+                'track_imei' => ['IMEI tracking requires stock management and whole-unit sales.'],
+            ]);
+        }
 
         if (empty($data['product_code'])) {
             $orgId = (int) ($request->user()?->organization_id ?? $data['organization_id'] ?? 0);
@@ -894,6 +913,21 @@ class ProductController extends BaseResourceController
         if ($openingStock !== null) {
             $shopQty = (float) ($openingStock['shop_quantity'] ?? 0);
             $storeQty = (float) ($openingStock['store_quantity'] ?? 0);
+            if ($data['track_imei']) {
+                foreach ([
+                    'shop' => [$shopQty, $openingStock['shop_units'] ?? []],
+                    'store' => [$storeQty, $openingStock['store_units'] ?? []],
+                ] as $location => [$quantity, $units]) {
+                    if (abs($quantity - round($quantity)) > 0.0001
+                        || count($units) !== (int) round($quantity)) {
+                        throw ValidationException::withMessages([
+                            "opening_stock.{$location}_units" => [
+                                "Enter one IMEI record for each whole device in {$location} opening stock.",
+                            ],
+                        ]);
+                    }
+                }
+            }
             if ($shopQty <= 0 && $storeQty <= 0) {
                 $openingStock = null;
             }
@@ -973,11 +1007,29 @@ class ProductController extends BaseResourceController
         $rules['unit_price'] = 'sometimes|nullable|numeric|min:0';
         $rules['sell_by_amount'] = 'sometimes|boolean';
         $rules['manage_stock'] = 'sometimes|boolean';
+        $rules['track_imei'] = 'sometimes|boolean';
         $rules['sell_by_amount_quantity'] = 'sometimes|nullable|numeric|min:0.0001';
         $rules['sell_by_amount_price'] = 'sometimes|nullable|numeric|min:0.01';
         $rules['shelf_location'] = 'nullable|string|max:50';
         $data = $request->validate($rules);
         unset($data['organization_id']);
+        if (array_key_exists('track_imei', $data)) {
+            $requestedTracking = (bool) $data['track_imei'];
+            if ($requestedTracking && ! $this->serializedInventoryEnabledForRequest($request)) {
+                throw ValidationException::withMessages([
+                    'track_imei' => ['IMEI tracking is not enabled for this organization. Ask a Platform Admin to enable serialized inventory.'],
+                ]);
+            }
+            if ($requestedTracking !== (bool) $model->track_imei) {
+                if ($model->track_imei || $requestedTracking) {
+                    throw ValidationException::withMessages([
+                        'track_imei' => [
+                            'Use serialized stock reconciliation to enable IMEI tracking for an existing product. Tracking cannot be disabled after activation.',
+                        ],
+                    ]);
+                }
+            }
+        }
         $data = $this->filterProductWriteData($request, $data);
         $this->assertSellByAmountConfiguration($data, $model);
         $data = $this->normalizeSellByAmountSellingPrice($data, $model);
@@ -988,6 +1040,11 @@ class ProductController extends BaseResourceController
             $data['manage_stock'] = true;
         } elseif (! array_key_exists('manage_stock', $data)) {
             $data['manage_stock'] = (bool) $model->manage_stock;
+        }
+        if ($model->track_imei && ($amountEnabled || ! (bool) ($data['manage_stock'] ?? $model->manage_stock))) {
+            throw ValidationException::withMessages([
+                'track_imei' => ['IMEI-tracked products must continue to manage whole-unit stock.'],
+            ]);
         }
 
         if ($request->user()) {
@@ -1038,6 +1095,16 @@ class ProductController extends BaseResourceController
         }
 
         return response()->json($this->presentProduct($model->load('branch:id,branch_code,branch_name'), $request));
+    }
+
+    protected function serializedInventoryEnabledForRequest(Request $request): bool
+    {
+        $user = $request->user();
+        if (! $user) {
+            return false;
+        }
+
+        return $this->erp->gateForUser($user)->serializedInventoryEnabled();
     }
 
     public function destroy(Request $request, string $id)

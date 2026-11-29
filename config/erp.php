@@ -300,6 +300,7 @@ return [
             'enable_centrix_as_mobile',
             'as_mobile_allow_org_switch',
             'sales_rep_stock_enabled',
+            'serialized_inventory_enabled',
             'show_product_code_on_receipt',
             'as_mobile_home_cards',
             'as_mobile_auto_generate_product_code',
@@ -582,6 +583,7 @@ return [
         'sales' => [
             'allow_sell_from_shop' => true,
             'allow_sell_from_store' => false,
+            'serialized_inventory_enabled' => false,
             'enable_product_mixtures' => false,
             'enable_retail_pricing' => false,
             'allow_discounts' => true,

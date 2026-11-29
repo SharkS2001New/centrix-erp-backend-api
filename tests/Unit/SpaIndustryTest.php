@@ -16,11 +16,15 @@ class SpaIndustryTest extends TestCase
         $ids = array_column(IndustryRegistry::optionsPayload(), 'id');
 
         $this->assertContains('spa', $ids);
-        $this->assertSame('SPA & Kinyozi', IndustryRegistry::labelForIndustry('spa'));
+        $this->assertSame('SPA, Salon & Kinyozi', IndustryRegistry::labelForIndustry('spa'));
         $this->assertSame('spa', IndustryRegistry::industryForProfile('spa_kinyozi'));
         $this->assertSame(
             ['spa'],
             app(SetupProfileMenuService::class)->applicationIdsForIndustry('spa'),
+        );
+        $this->assertContains(
+            'centrix_as_mobile',
+            config('erp_industries.definitions.spa.permission_application_ids'),
         );
         $this->assertSame(
             ['SPA / Salon / Kinyozi', 'Barbershop'],

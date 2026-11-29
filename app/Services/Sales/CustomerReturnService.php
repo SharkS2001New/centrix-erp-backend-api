@@ -363,7 +363,20 @@ class CustomerReturnService
                 $product = Product::query()
                     ->where('organization_id', $user->organization_id)
                     ->where('product_code', $line->product_code)
-                    ->first(['manage_stock']);
+                    ->first(['manage_stock', 'track_imei']);
+                $serialIds = [];
+                if ($product?->track_imei) {
+                    $saleItem = $return->sale?->items->firstWhere('id', (int) $line->sale_item_id);
+                    if (! $saleItem || ! $saleItem->serial_unit_id
+                        || abs((float) $line->return_qty - 1.0) > 0.0001) {
+                        throw ValidationException::withMessages([
+                            'sale_item_id' => ['Return the exact sold device by its sale line.'],
+                        ]);
+                    }
+                    app(\App\Services\Inventory\SerializedInventoryService::class)
+                        ->restoreReturnedUnit($saleItem, $return->sale, (int) $user->id);
+                    $serialIds[] = (int) $saleItem->serial_unit_id;
+                }
                 $unitCost = $this->resolveReturnUnitCost(
                     $return->sale_id ? (int) $return->sale_id : null,
                     (string) $line->product_code,
@@ -379,6 +392,7 @@ class CustomerReturnService
                         'reference_type' => 'customer_return',
                         'reference_id' => $return->id,
                         'quantity_change' => abs((float) $line->return_qty),
+                        'serial_unit_ids' => $serialIds,
                         'unit_cost' => $unitCost,
                         'created_by' => $user->id,
                         'lot_source_sale_id' => $return->sale_id
@@ -1352,9 +1366,22 @@ class CustomerReturnService
             $product = Product::query()
                 ->where('organization_id', $user->organization_id)
                 ->where('product_code', $line->product_code)
-                ->first(['manage_stock']);
+                ->first(['manage_stock', 'track_imei']);
             if ($product && ! $product->manage_stock) {
                 continue;
+            }
+
+            $serialIds = [];
+            if ($product?->track_imei) {
+                $saleItem = $return->sale?->items->firstWhere('id', (int) $line->sale_item_id);
+                if (! $saleItem || ! $saleItem->serial_unit_id) {
+                    throw ValidationException::withMessages([
+                        'sale_item_id' => ['The serialized return is missing its original sale line.'],
+                    ]);
+                }
+                app(\App\Services\Inventory\SerializedInventoryService::class)
+                    ->revertReturnedUnit($saleItem, $return->sale, (int) $user->id);
+                $serialIds[] = (int) $saleItem->serial_unit_id;
             }
 
             $this->postStockLedger([
@@ -1365,6 +1392,7 @@ class CustomerReturnService
                 'reference_type' => 'customer_return_reversal',
                 'reference_id' => $return->id,
                 'quantity_change' => -abs((float) $line->return_qty),
+                'serial_unit_ids' => $serialIds,
                 'unit_cost' => $this->resolveReturnUnitCost(
                     $return->sale_id ? (int) $return->sale_id : null,
                     (string) $line->product_code,

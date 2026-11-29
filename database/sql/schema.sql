@@ -329,6 +329,8 @@ CREATE TABLE products (
     sell_by_amount          BOOLEAN       NOT NULL DEFAULT FALSE,
     sell_by_amount_quantity DECIMAL(18,4) NULL,
     sell_by_amount_price    DECIMAL(12,2) NULL,
+    manage_stock            BOOLEAN       NOT NULL DEFAULT TRUE,
+    track_imei              BOOLEAN       NOT NULL DEFAULT FALSE,
     vat_id                  INT           NOT NULL,
     organization_id         INT           NOT NULL,
     branch_id               INT           NULL,
@@ -482,6 +484,58 @@ CREATE TABLE inventory_transactions (
     INDEX idx_transaction_type (transaction_type),
     INDEX idx_reference        (reference_type, reference_id),
     INDEX idx_created_at       (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE serialized_inventory_units (
+    id               BIGINT        PRIMARY KEY AUTO_INCREMENT,
+    organization_id  BIGINT        NOT NULL,
+    product_code     VARCHAR(100)  NOT NULL,
+    branch_id        BIGINT        NOT NULL,
+    stock_location   VARCHAR(16)   NOT NULL,
+    status           VARCHAR(20)   NOT NULL DEFAULT 'available',
+    assigned_user_id BIGINT        NULL,
+    sale_id          BIGINT        NULL,
+    sale_item_id     BIGINT        NULL,
+    created_by       BIGINT        NULL,
+    created_at       TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
+    updated_at       TIMESTAMP     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX serial_units_stock_lookup_idx
+        (organization_id, product_code, branch_id, stock_location, status),
+    INDEX serial_units_rep_lookup_idx (organization_id, assigned_user_id, status),
+    INDEX serial_units_sale_status_idx (sale_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE serialized_inventory_identifiers (
+    id               BIGINT        PRIMARY KEY AUTO_INCREMENT,
+    organization_id  BIGINT        NOT NULL,
+    unit_id          BIGINT        NOT NULL,
+    slot             TINYINT       NOT NULL,
+    imei             VARCHAR(16)   NOT NULL,
+    normalized_imei  CHAR(15)      NOT NULL,
+    created_at       TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY serial_identifiers_org_imei_unique (organization_id, normalized_imei),
+    UNIQUE KEY serial_identifiers_unit_slot_unique (unit_id, slot),
+    INDEX serial_identifiers_unit_idx (organization_id, unit_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE serialized_inventory_movements (
+    id               BIGINT        PRIMARY KEY AUTO_INCREMENT,
+    organization_id  BIGINT        NOT NULL,
+    unit_id          BIGINT        NOT NULL,
+    movement_type    VARCHAR(32)   NOT NULL,
+    from_branch_id   BIGINT        NULL,
+    to_branch_id     BIGINT        NULL,
+    from_location    VARCHAR(16)   NULL,
+    to_location      VARCHAR(16)   NULL,
+    from_user_id     BIGINT        NULL,
+    to_user_id       BIGINT        NULL,
+    sale_id          BIGINT        NULL,
+    reference_type   VARCHAR(40)   NULL,
+    reference_id     BIGINT        NULL,
+    created_by       BIGINT        NULL,
+    created_at       TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
+    INDEX serial_movements_unit_history_idx (organization_id, unit_id, created_at),
+    INDEX serial_movements_type_date_idx (organization_id, movement_type, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 DELIMITER $$
@@ -799,11 +853,13 @@ CREATE TABLE sale_items (
     on_wholesale_retail INT           DEFAULT 0,
     mixture_group_id    VARCHAR(36)   NULL,
     mixture_group_label VARCHAR(500)  NULL,
+    serial_unit_id      BIGINT        NULL,
     created_at          DATE          DEFAULT (CURRENT_DATE),
     FOREIGN KEY (sale_id)       REFERENCES sales(id) ON DELETE CASCADE,
     UNIQUE KEY uq_sale_line (sale_id, line_no),
     INDEX idx_sale_id      (sale_id),
-    INDEX idx_product_code (product_code)
+    INDEX idx_product_code (product_code),
+    INDEX sale_items_serial_unit_id_index (serial_unit_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 DROP TABLE IF EXISTS sale_payments;
@@ -863,8 +919,10 @@ CREATE TABLE cart_lines (
     line_no             INT           DEFAULT 1,
     mixture_group_id    VARCHAR(36)   NULL,
     mixture_group_label VARCHAR(500)  NULL,
+    serial_unit_id      BIGINT        NULL,
     FOREIGN KEY (cart_id) REFERENCES temporary_carts(id) ON DELETE CASCADE,
     INDEX idx_cart_id (cart_id),
+    INDEX cart_lines_serial_unit_id_index (serial_unit_id),
     UNIQUE KEY uq_cart_line_update_code (update_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

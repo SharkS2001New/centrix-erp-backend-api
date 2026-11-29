@@ -481,4 +481,24 @@ return [
         'mobile_manager.notifications.manage',
         'mobile_manager.reports.view',
     ],
+    'spa.services.manage' => [
+        'spa.services.view',
+        'spa.services.create',
+        'spa.services.edit',
+    ],
+    'spa.resources.manage' => [
+        'spa.resources.view',
+        'spa.resources.create',
+        'spa.resources.edit',
+    ],
+    'spa.appointments.manage' => [
+        'spa.appointments.view',
+        'spa.appointments.create',
+        'spa.appointments.edit',
+    ],
+    'spa.queue.manage' => [
+        'spa.queue.view',
+        'spa.queue.create',
+        'spa.queue.edit',
+    ],
 ];

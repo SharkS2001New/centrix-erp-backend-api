@@ -19,6 +19,7 @@ return [
         'accounting',
         'hr',
         'distribution',
+        'spa',
         'driving',
         'admin',
     ],
@@ -273,6 +274,11 @@ return [
                 'pos' => 'Till operations',
                 'reports' => 'Logistics reports',
             ],
+        ],
+        'spa' => [
+            'label' => 'SPA, Salon & Kinyozi',
+            'description' => 'Services, chairs and rooms, appointments, and walk-in queue.',
+            'registry_modules' => ['spa'],
         ],
         'driving' => [
             'label' => 'Driving School',

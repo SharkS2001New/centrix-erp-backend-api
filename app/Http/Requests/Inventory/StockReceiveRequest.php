@@ -53,6 +53,9 @@ class StockReceiveRequest extends FormRequest
             'lpo_no' => 'nullable|integer',
             'lpo_txn_id' => 'nullable|integer',
             'pack_qty' => 'nullable|numeric|min:0',
+            'serial_units' => 'nullable|array|max:5000',
+            'serial_units.*.imei' => 'required_with:serial_units|string|max:32',
+            'serial_units.*.imei_2' => 'nullable|string|max:32',
         ];
 
         if ($this->batchTrackingEnabled()) {

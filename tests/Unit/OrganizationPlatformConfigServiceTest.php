@@ -46,6 +46,7 @@ class OrganizationPlatformConfigServiceTest extends TestCase
         $this->assertSame(30, $config['orders_list_search_days']);
         $this->assertSame('-order_num', $config['orders_list_sort']);
         $this->assertTrue($config['order_cancellation_enabled']);
+        $this->assertFalse($config['serialized_inventory_enabled']);
     }
 
     public function test_sales_platform_config_respects_explicit_shop_debtors_disable(): void
@@ -211,6 +212,14 @@ class OrganizationPlatformConfigServiceTest extends TestCase
             ],
             $config['hotel_pos_payment_methods'],
         );
+    }
+
+    public function test_serialized_inventory_is_disabled_by_default_and_platform_controlled(): void
+    {
+        $service = app(OrganizationPlatformConfigService::class);
+
+        $this->assertFalse($service->defaultSalesPlatformConfig()['serialized_inventory_enabled']);
+        $this->assertContains('serialized_inventory_enabled', $service->platformControlledSalesKeys());
     }
 
     public function test_sales_platform_config_reads_custom_action_status_lists(): void

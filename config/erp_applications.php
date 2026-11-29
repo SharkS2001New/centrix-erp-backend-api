@@ -62,7 +62,7 @@ return [
             'icon' => 'settings',
         ],
         'spa' => [
-            'label' => 'SPA & Kinyozi',
+            'label' => 'SPA, Salon & Kinyozi',
             'description' => 'One salon and barbershop workspace for appointments, clients, stock, administration, staff, and payroll. Does not use retail or hotel tills.',
             'icon' => 'spa',
         ],

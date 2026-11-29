@@ -1,0 +1,381 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Branch;
+use App\Models\Organization;
+use App\Models\Permission;
+use App\Models\Role;
+use App\Models\User;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+class SpaFoundationApiTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected User $admin;
+    protected Organization $organization;
+    protected Branch $branch;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->organization = Organization::query()->create([
+            'company_code' => 'SPA'.uniqid(),
+            'org_name' => 'SPA Test Organization',
+            'org_email' => 'spa-test-'.uniqid().'@example.test',
+            'primary_tel' => '0700000000',
+            'org_address' => 'Test Address',
+            'deployment_profile' => 'spa',
+            'is_active' => true,
+        ]);
+        $this->branch = Branch::query()->create([
+            'organization_id' => $this->organization->id,
+            'branch_code' => 'SPA1',
+            'branch_name' => 'Main SPA',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $adminRole = Role::query()->create([
+            'role_name' => 'SPA Administrator '.uniqid(),
+            'scope' => 'org',
+            'organization_id' => $this->organization->id,
+            'is_active' => true,
+        ]);
+        $this->admin = User::query()->create([
+            'organization_id' => $this->organization->id,
+            'branch_id' => $this->branch->id,
+            'role_id' => $adminRole->id,
+            'username' => 'spa_admin_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'SPA Administrator',
+            'is_admin' => true,
+            'is_super_admin' => false,
+            'access_scope' => 'org',
+            'is_active' => true,
+        ]);
+        $spaPermissionIds = Permission::query()
+            ->where('permission_code', 'like', 'spa.%')
+            ->pluck('id')
+            ->all();
+        DB::table('role_permissions')->insertOrIgnore(array_map(
+            fn ($permissionId) => ['role_id' => $adminRole->id, 'permission_id' => $permissionId],
+            $spaPermissionIds,
+        ));
+        Cache::forget('role_permission_ids:'.$adminRole->id);
+        $modules = is_array($this->organization->enabled_modules) ? $this->organization->enabled_modules : [];
+        $modules['spa'] = true;
+        $this->organization->update(['enabled_modules' => $modules]);
+        Sanctum::actingAs($this->admin);
+    }
+
+    public function test_spa_permissions_are_registered_and_assignable(): void
+    {
+        foreach ([
+            'spa.services.view',
+            'spa.services.create',
+            'spa.services.edit',
+            'spa.resources.view',
+            'spa.resources.create',
+            'spa.resources.edit',
+            'spa.appointments.view',
+            'spa.appointments.create',
+            'spa.appointments.edit',
+            'spa.queue.view',
+            'spa.queue.create',
+            'spa.queue.edit',
+        ] as $code) {
+            $this->assertDatabaseHas('permissions', ['permission_code' => $code]);
+        }
+
+        $role = Role::query()->create([
+            'role_name' => 'SPA assigned role '.uniqid(),
+            'scope' => 'branch',
+            'organization_id' => $this->organization->id,
+            'is_active' => true,
+        ]);
+        $permission = Permission::query()->where('permission_code', 'spa.appointments.view')->firstOrFail();
+        DB::table('role_permissions')->insertOrIgnore([
+            'role_id' => $role->id,
+            'permission_id' => $permission->id,
+        ]);
+        $this->assertDatabaseHas('role_permissions', [
+            'role_id' => $role->id,
+            'permission_id' => $permission->id,
+        ]);
+    }
+
+    public function test_service_resource_crud_and_queue_status_contract(): void
+    {
+        $serviceResponse = $this->postJson('/api/v1/spa/services', [
+            'branch_id' => $this->branch->id,
+            'name' => 'Deep tissue',
+            'category' => 'Massage',
+            'price' => 2500,
+            'duration_minutes' => 75,
+            'active' => true,
+            'commission_percent' => 12.5,
+            'combo' => true,
+        ]);
+        if ($serviceResponse->status() !== 201) {
+            fwrite(STDERR, $serviceResponse->getContent().PHP_EOL);
+        }
+        $service = $serviceResponse->assertCreated()->json('data');
+
+        $this->assertSame('Deep tissue', $service['name']);
+        $this->assertSame('Massage', $service['category']);
+        $this->assertSame(2500.0, $service['price']);
+        $this->assertSame(12.5, $service['commission']);
+        $this->assertTrue($service['combo']);
+        $this->assertSame([], $service['staff_ids']);
+
+        $resource = $this->postJson('/api/v1/spa/resources', [
+            'branch_id' => $this->branch->id,
+            'name' => 'Room 1',
+            'type' => 'room',
+            'status' => 'active',
+        ])->assertCreated()->json('data');
+
+        $this->patchJson('/api/v1/spa/services/'.$service['id'], [
+            'price' => 2800,
+            'duration_minutes' => 90,
+        ])->assertOk()->assertJsonPath('data.price', 2800.0);
+
+        $queue = $this->postJson('/api/v1/spa/queue', [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'Walk In',
+            'customer_phone' => '0700000001',
+            'service_id' => $service['id'],
+            'resource_id' => $resource['id'],
+        ])->assertCreated()->json('data');
+
+        $this->assertSame('waiting', $queue['status']);
+        $this->assertStringStartsWith('W', $queue['queue_number']);
+        $this->assertSame('Walk In', $queue['customer_name']);
+
+        $this->patchJson('/api/v1/spa/queue/'.$queue['id'].'/status', ['status' => 'serving'])
+            ->assertOk()->assertJsonPath('data.status', 'serving');
+        $this->patchJson('/api/v1/spa/queue/'.$queue['id'].'/status', ['status' => 'completed'])
+            ->assertOk()->assertJsonPath('data.status', 'completed');
+
+        $this->getJson('/api/v1/spa/services?branch_id='.$this->branch->id)
+            ->assertOk()->assertJsonStructure(['data', 'current_page', 'per_page', 'total']);
+        $this->getJson('/api/v1/spa/resources?branch_id='.$this->branch->id)
+            ->assertOk()->assertJsonStructure(['data', 'current_page', 'per_page', 'total']);
+        $this->getJson('/api/v1/spa/queue?branch_id='.$this->branch->id)
+            ->assertOk()->assertJsonStructure(['data', 'current_page', 'per_page', 'total']);
+
+        $nextQueueEntry = $this->postJson('/api/v1/spa/queue', [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'Second Walk In',
+        ])->assertCreated()->json('data');
+        $this->assertNotSame($queue['queue_number'], $nextQueueEntry['queue_number']);
+        $this->deleteJson('/api/v1/spa/resources/'.$resource['id'])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'inactive');
+    }
+
+    public function test_appointment_conflict_and_status_contract(): void
+    {
+        $service = $this->postJson('/api/v1/spa/services', [
+            'branch_id' => $this->branch->id,
+            'name' => 'Haircut',
+            'category' => 'Barber',
+            'duration_minutes' => 30,
+        ])->assertCreated()->json('data');
+        $resource = $this->postJson('/api/v1/spa/resources', [
+            'branch_id' => $this->branch->id,
+            'name' => 'Chair 1',
+            'type' => 'chair',
+        ])->assertCreated()->json('data');
+
+        $first = $this->postJson('/api/v1/spa/appointments', [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'Amina',
+            'service_id' => $service['id'],
+            'resource_id' => $resource['id'],
+            'starts_at' => '2026-12-01 10:00:00',
+        ])->assertCreated()->json('data');
+
+        $this->assertSame('Amina', $first['customer_name']);
+        $this->assertSame('Haircut', $first['service_name']);
+        $this->assertSame('Chair 1', $first['resource_name']);
+        $this->assertSame(30, $first['duration_minutes']);
+
+        $this->postJson('/api/v1/spa/appointments', [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'Juma',
+            'service_id' => $service['id'],
+            'resource_id' => $resource['id'],
+            'starts_at' => '2026-12-01 10:15:00',
+        ])->assertUnprocessable()->assertJsonValidationErrors('starts_at');
+
+        $this->patchJson('/api/v1/spa/appointments/'.$first['id'].'/status', ['status' => 'cancelled'])
+            ->assertOk()->assertJsonPath('data.status', 'cancelled');
+
+        $this->postJson('/api/v1/spa/appointments', [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'Juma',
+            'service_id' => $service['id'],
+            'resource_id' => $resource['id'],
+            'starts_at' => '2026-12-01 10:15:00',
+        ])->assertCreated();
+
+        $this->patchJson('/api/v1/spa/appointments/'.$first['id'].'/status', [
+            'status' => 'scheduled',
+        ])->assertUnprocessable()->assertJsonValidationErrors('starts_at');
+    }
+
+    public function test_service_restricts_bookings_to_assigned_staff(): void
+    {
+        $assignedStaffId = DB::table('employees')->insertGetId([
+            'organization_id' => $this->organization->id,
+            'branch_id' => $this->branch->id,
+            'employee_code' => 'SPA-ASSIGNED-'.uniqid(),
+            'full_name' => 'Assigned Technician',
+            'employment_status' => 'active',
+            'is_active' => true,
+        ]);
+        $otherStaffId = DB::table('employees')->insertGetId([
+            'organization_id' => $this->organization->id,
+            'branch_id' => $this->branch->id,
+            'employee_code' => 'SPA-OTHER-'.uniqid(),
+            'full_name' => 'Other Technician',
+            'employment_status' => 'active',
+            'is_active' => true,
+        ]);
+        $service = $this->postJson('/api/v1/spa/services', [
+            'branch_id' => $this->branch->id,
+            'name' => 'Nail art',
+            'category' => 'Nails',
+            'duration_minutes' => 60,
+            'staff_ids' => [$assignedStaffId],
+        ])->assertCreated()->json('data');
+
+        $payload = [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'Amina',
+            'service_id' => $service['id'],
+            'starts_at' => '2026-12-01 10:00:00',
+        ];
+        $this->postJson('/api/v1/spa/appointments', [...$payload, 'staff_id' => $otherStaffId])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('staff_id');
+        $this->postJson('/api/v1/spa/appointments', [...$payload, 'staff_id' => $assignedStaffId])
+            ->assertCreated();
+    }
+
+    public function test_tenant_and_branch_isolation(): void
+    {
+        $otherOrg = Organization::query()->create([
+            'company_code' => 'SPAOTHER'.uniqid(),
+            'org_name' => 'Other SPA',
+            'org_email' => 'spa.other.'.uniqid().'@example.test',
+            'primary_tel' => '0700000001',
+            'org_address' => 'Other Address',
+            'is_active' => true,
+        ]);
+        $otherBranch = Branch::query()->create([
+            'organization_id' => $otherOrg->id,
+            'branch_code' => 'OTHER',
+            'branch_name' => 'Other Branch',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+
+        $foreign = DB::table('spa_services')->insertGetId([
+            'organization_id' => $otherOrg->id,
+            'branch_id' => $otherBranch->id,
+            'name' => 'Foreign',
+            'category' => 'General',
+            'price' => 100,
+            'duration_minutes' => 30,
+            'active' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->getJson('/api/v1/spa/services')->assertOk()
+            ->assertJsonMissing(['id' => $foreign]);
+
+        $secondBranch = Branch::query()->create([
+            'organization_id' => $this->organization->id,
+            'branch_code' => 'SECOND',
+            'branch_name' => 'Second Branch',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $ownStaffId = DB::table('employees')->insertGetId([
+            'organization_id' => $this->organization->id,
+            'branch_id' => $this->branch->id,
+            'employee_code' => 'SPA-STAFF-'.uniqid(),
+            'full_name' => 'Amina Therapist',
+            'employment_status' => 'active',
+            'is_active' => true,
+        ]);
+        DB::table('employees')->insert([
+            'organization_id' => $this->organization->id,
+            'branch_id' => $secondBranch->id,
+            'employee_code' => 'SPA-STAFF-'.uniqid(),
+            'full_name' => 'Other Therapist',
+            'employment_status' => 'active',
+            'is_active' => true,
+        ]);
+
+        $this->getJson('/api/v1/spa/staff?branch_id='.$this->branch->id)
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $ownStaffId)
+            ->assertJsonPath('data.0.full_name', 'Amina Therapist');
+
+        $branchUser = $this->branchUser(
+            $this->organization,
+            (int) $this->branch->id,
+            ['spa.services.view', 'spa.services.create', 'spa.resources.view', 'spa.appointments.view', 'spa.queue.view'],
+        );
+        Sanctum::actingAs($branchUser);
+
+        $this->getJson('/api/v1/spa/services?branch_id='.$secondBranch->id)
+            ->assertForbidden();
+        $this->postJson('/api/v1/spa/services', [
+            'branch_id' => $secondBranch->id,
+            'name' => 'Forbidden',
+            'duration_minutes' => 30,
+        ])->assertForbidden();
+    }
+
+    protected function branchUser(Organization $organization, int $branchId, array $permissions): User
+    {
+        $role = Role::query()->create([
+            'role_name' => 'SPA branch role '.uniqid(),
+            'scope' => 'branch',
+            'organization_id' => $organization->id,
+            'is_active' => true,
+        ]);
+        foreach (Permission::query()->whereIn('permission_code', $permissions)->pluck('id') as $permissionId) {
+            DB::table('role_permissions')->insertOrIgnore([
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
+        Cache::forget('role_permission_ids:'.$role->id);
+
+        return User::query()->create([
+            'organization_id' => $organization->id,
+            'branch_id' => $branchId,
+            'role_id' => $role->id,
+            'username' => 'spa_branch_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'SPA Branch Staff',
+            'is_admin' => false,
+            'is_super_admin' => false,
+            'access_scope' => 'branch',
+            'is_active' => true,
+        ]);
+    }
+}

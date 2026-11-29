@@ -16,6 +16,7 @@ class UpdateCartLineRequest extends FormRequest
         return [
             'product_code' => 'sometimes|string|max:200',
             'quantity' => 'sometimes|numeric|min:0.001',
+            'serial_unit_id' => 'prohibited',
             'unit_price' => 'sometimes|numeric|min:0',
             'display_unit_price' => 'sometimes|nullable|numeric|min:0',
             'amount' => 'sometimes|nullable|numeric|min:0',

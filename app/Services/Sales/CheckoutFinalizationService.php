@@ -307,6 +307,8 @@ class CheckoutFinalizationService
                     );
 
                 $unitCost = max(0, (float) ($product?->last_cost_price ?? 0));
+                app(\App\Services\Inventory\SerializedInventoryService::class)
+                    ->markSaleUnitSold($item, $sale, (int) $user->id);
 
                 $this->postStockLedger([
                     'branch_id' => $sale->branch_id,
@@ -316,6 +318,9 @@ class CheckoutFinalizationService
                     'reference_type' => 'sale',
                     'reference_id' => $sale->id,
                     'quantity_change' => -abs((float) $item->quantity),
+                    'serial_unit_ids' => $item->serial_unit_id !== null
+                        ? [(int) $item->serial_unit_id]
+                        : [],
                     'unit_cost' => $unitCost > 0 ? $unitCost : null,
                     'created_by' => $user->id,
                 ], $allowBelowStock);

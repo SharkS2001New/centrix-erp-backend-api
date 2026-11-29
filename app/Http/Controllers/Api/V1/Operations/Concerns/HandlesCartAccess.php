@@ -91,7 +91,7 @@ trait HandlesCartAccess
         bool $includeNextOrderNum = false,
     ): array {
         $user ??= request()->user();
-        $cart->loadMissing('lines');
+        $cart->loadMissing('lines.serialUnit.identifiers');
         $payload = array_merge($cart->toArray(), $extra);
 
         $channel = strtolower(trim((string) ($cart->channel ?? '')));

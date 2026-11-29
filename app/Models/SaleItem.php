@@ -13,7 +13,7 @@ class SaleItem extends Model
     protected $fillable = [
         'sale_id', 'product_code', 'product_name', 'line_no', 'item_code', 'quantity', 'uom',
         'selling_price', 'display_unit_price', 'discount_given', 'product_vat', 'amount', 'on_wholesale_retail',
-        'mixture_group_id', 'mixture_group_label',
+        'mixture_group_id', 'mixture_group_label', 'serial_unit_id',
     ];
 
     public function product()
@@ -51,5 +51,10 @@ class SaleItem extends Model
     public function sale()
     {
         return $this->belongsTo(Sale::class, 'sale_id');
+    }
+
+    public function serialUnit()
+    {
+        return $this->belongsTo(SerializedInventoryUnit::class, 'serial_unit_id');
     }
 }

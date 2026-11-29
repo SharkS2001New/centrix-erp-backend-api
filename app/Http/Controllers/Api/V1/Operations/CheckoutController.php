@@ -1270,6 +1270,9 @@ class CheckoutController extends Controller
                     'on_wholesale_retail' => $line->on_wholesale_retail,
                     'mixture_group_id' => $line->mixture_group_id,
                     'mixture_group_label' => $line->mixture_group_label,
+                    'serial_unit_id' => $line->serial_unit_id !== null
+                        ? (int) $line->serial_unit_id
+                        : null,
                 ];
             }
             if ($saleItemRows !== []) {
@@ -1277,6 +1280,8 @@ class CheckoutController extends Controller
                 foreach (array_chunk($saleItemRows, 100) as $chunk) {
                     SaleItem::insert($chunk);
                 }
+                app(\App\Services\Inventory\SerializedInventoryService::class)
+                    ->reserveSaleUnits($sale, $user);
             }
             $txTiming['items_ms'] = (int) round((microtime(true) - $itemsStarted) * 1000);
             $txTiming['line_count'] = count($saleItemRows);

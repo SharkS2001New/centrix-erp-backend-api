@@ -26,6 +26,9 @@ trait HandlesInventory
     /** @var array<int, bool> */
     protected array $allowBelowStockCache = [];
 
+    /** @var array<string, bool> */
+    protected array $trackImeiCache = [];
+
     protected function stockOnHand(string $productCode, int $branchId, string $location = 'shop'): float
     {
         $row = CurrentStock::where('product_code', $productCode)
@@ -85,7 +88,17 @@ trait HandlesInventory
             throw new InvalidArgumentException('quantity_change cannot be zero.');
         }
 
-        $run = function () use ($data, $branchId, $productCode, $location, $change, $allowBelowStock) {
+        $organizationId = (int) ($data['organization_id']
+            ?? OrganizationIdResolver::requireForBranch($branchId));
+        $run = function () use (
+            $data,
+            $branchId,
+            $productCode,
+            $location,
+            $change,
+            $allowBelowStock,
+            $organizationId,
+        ) {
             // Match reserveStock lock order so concurrent checkout/reserve paths
             // do not deadlock on current_stock vs inventory_transactions (MySQL 1213).
             $this->lockCurrentStockForUpdate($productCode, $branchId);
@@ -99,8 +112,17 @@ trait HandlesInventory
                 throw new InvalidArgumentException("Insufficient stock at {$location} for {$productCode}.");
             }
 
-            $organizationId = (int) ($data['organization_id']
-                ?? OrganizationIdResolver::requireForBranch($branchId));
+            $trackImei = $this->trackImeiCache[$organizationId.'|'.$productCode]
+                ??= (bool) Product::query()
+                    ->where('organization_id', $organizationId)
+                    ->where('product_code', $productCode)
+                    ->value('track_imei');
+            if ($trackImei) {
+                app(\App\Services\Inventory\SerializedInventoryService::class)
+                    ->assertLedgerMovement($data, $organizationId);
+            } elseif (! empty($data['serial_unit_ids'])) {
+                throw new InvalidArgumentException('IMEI devices cannot be used with an untracked product.');
+            }
             $referenceType = (string) ($data['reference_type'] ?? '');
             $referenceId = (int) ($data['reference_id'] ?? 0);
             $repStock = app(\App\Services\Inventory\SalesRepStockAllocationService::class);
@@ -299,7 +321,7 @@ trait HandlesInventory
                 continue;
             }
 
-            $this->postStockLedger([
+            $ledgerData = [
                 'branch_id' => $row['branch_id'],
                 'product_code' => $row['product_code'],
                 'stock_location' => $row['stock_location'],
@@ -312,7 +334,28 @@ trait HandlesInventory
                 'notes' => 'Sale restored to cart for editing',
                 'created_by' => $user->id,
                 'lot_source_sale_id' => $net < 0 ? (int) $sale->id : null,
-            ], $allowBelowStock);
+            ];
+            if ($product?->track_imei) {
+                $serialIds = DB::table('serialized_inventory_units')
+                    ->where('organization_id', $user->organization_id)
+                    ->where('product_code', $row['product_code'])
+                    ->where('branch_id', $row['branch_id'])
+                    ->where('stock_location', $row['stock_location'])
+                    ->where('sale_id', $sale->id)
+                    ->where('status', 'sold')
+                    ->orderBy('id')
+                    ->pluck('id')
+                    ->map(static fn ($id) => (int) $id)
+                    ->all();
+                if (count($serialIds) !== (int) round(abs($net))) {
+                    throw new InvalidArgumentException(
+                        'The sale cannot be restored because serialized unit history does not match the stock ledger.',
+                    );
+                }
+                $ledgerData['serial_unit_ids'] = $serialIds;
+            }
+
+            $this->postStockLedger($ledgerData, $allowBelowStock);
         }
 
         app(\App\Services\Inventory\SalesRepStockAllocationService::class)
@@ -1006,6 +1049,8 @@ trait HandlesInventory
     {
         $this->releaseSaleReservations((int) $sale->id);
         $this->reverseSaleStockDeductions($sale, $user);
+        app(\App\Services\Inventory\SerializedInventoryService::class)
+            ->restoreSaleUnits($sale, (int) $user->id);
     }
 
     protected function reserveSaleStockIfNeeded(Sale $sale, User $user, \App\Services\Erp\CapabilityGate $gate): void

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Organization;
+use App\Models\Product;
 use App\Services\Ai\AiSettingsResolver;
 use App\Services\Erp\AdvancedDataImportPageRegistry;
 use App\Services\Erp\CapabilityGate;
@@ -98,7 +99,21 @@ class OrganizationPlatformConfigService
         $gate = app(CapabilityGate::class)->forOrganization($org);
         $workflowService = OrderWorkflowService::forGate($gate);
         $currentSales = $gate->moduleSettings('sales');
+        $currentSales['serialized_inventory_enabled'] = $gate->serializedInventoryEnabled();
         $nextSales = $currentSales;
+
+        if (array_key_exists('serialized_inventory_enabled', $salesPlatform)
+            && ! filter_var($salesPlatform['serialized_inventory_enabled'], FILTER_VALIDATE_BOOLEAN)
+            && Product::withTrashed()
+                ->where('organization_id', $org->id)
+                ->where('track_imei', true)
+                ->exists()) {
+            throw ValidationException::withMessages([
+                'sales_platform.serialized_inventory_enabled' => [
+                    'IMEI tracking cannot be disabled while the organization has IMEI-tracked products.',
+                ],
+            ]);
+        }
 
         foreach ($this->platformControlledSalesKeys() as $key) {
             if (array_key_exists($key, $salesPlatform)) {
@@ -699,6 +714,7 @@ class OrganizationPlatformConfigService
             'enable_mobile_orders' => ! in_array($deploymentProfile, ['small_shop', 'supermarket'], true),
             // Centrix AS Mobile outlet app — on by default when the org has shop sales shells.
             'sales_rep_stock_enabled' => false,
+            'serialized_inventory_enabled' => false,
             'show_product_code_on_receipt' => false,
             'enable_centrix_as_mobile' => true,
             'as_mobile_allow_org_switch' => false,
@@ -841,6 +857,7 @@ class OrganizationPlatformConfigService
             'enable_mobile_orders_payments_card' => (bool) ($sales['enable_mobile_orders_payments_card'] ?? false),
             'enable_mobile_orders_expenses_card' => (bool) ($sales['enable_mobile_orders_expenses_card'] ?? false),
             'sales_rep_stock_enabled' => (bool) ($sales['sales_rep_stock_enabled'] ?? false),
+            'serialized_inventory_enabled' => $gate->serializedInventoryEnabled(),
             'show_product_code_on_receipt' => (bool) ($sales['show_product_code_on_receipt'] ?? false),
             'enable_centrix_as_mobile' => (bool) ($sales['enable_centrix_as_mobile'] ?? true),
             'as_mobile_allow_org_switch' => (bool) ($sales['as_mobile_allow_org_switch'] ?? false),

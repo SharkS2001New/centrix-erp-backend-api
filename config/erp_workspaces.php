@@ -109,7 +109,7 @@ return [
         'permission_prefixes' => ['hr.'],
     ],
     'spa' => [
-        'label' => 'SPA & Kinyozi',
+        'label' => 'SPA, Salon & Kinyozi',
         'description' => 'Salon operations, administration, staff, and payroll.',
         'icon' => 'spa',
         'home_path' => '/spa',

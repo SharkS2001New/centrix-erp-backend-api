@@ -221,8 +221,8 @@ return [
     ],
 
     'spa' => [
-        'label' => 'SPA & Kinyozi',
-        'nav_group' => 'SPA & Kinyozi',
+        'label' => 'SPA, Salon & Kinyozi',
+        'nav_group' => 'SPA, Salon & Kinyozi',
         'kind' => 'domain',
         'children' => [],
     ],

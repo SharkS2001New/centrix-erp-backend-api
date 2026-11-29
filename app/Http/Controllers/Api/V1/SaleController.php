@@ -74,7 +74,7 @@ class SaleController extends BaseResourceController
         $distributionSettings = null;
 
         if ($request->boolean('with_items')) {
-            $query->with(['items.product.unit']);
+            $query->with(['items.product.unit', 'items.serialUnit.identifiers']);
         }
 
         // Include phone/town/PIN — A4 invoice print uses sale.customer when passed from the list/detail.
@@ -812,6 +812,7 @@ class SaleController extends BaseResourceController
     {
         $sale = $this->baseQuery($request)->with([
             'items.product.unit',
+            'items.serialUnit.identifiers',
             'customer:customer_num,customer_name,phone_number,additional_phone,kra_pin,town,terms_of_payment,route_id,organization_id',
             'kraResponse',
             'cashier:id,username,full_name',
@@ -823,7 +824,10 @@ class SaleController extends BaseResourceController
         }
 
         $cache = app(CompletedSalesCacheService::class);
-        if ($cache->isImmutableSale($sale)) {
+        $hasSerializedLines = $sale->items->contains(
+            static fn ($item): bool => $item->serial_unit_id !== null,
+        );
+        if ($cache->isImmutableSale($sale) && ! $hasSerializedLines) {
             $orgId = (int) ($sale->organization_id ?? 0);
             $cached = $orgId > 0 ? $cache->getSaleDetail($orgId, (int) $sale->id, 'web') : null;
             if (is_array($cached)) {

@@ -16,6 +16,7 @@ class AddCartLineRequest extends FormRequest
         return [
             'product_code' => 'required|string|exists:products,product_code',
             'quantity' => 'required|numeric|min:0.001',
+            'serial_unit_id' => 'nullable|integer|min:1',
             'unit_price' => 'nullable|numeric|min:0',
             'display_unit_price' => 'nullable|numeric|min:0',
             // POS / Centrix AS Mobile send the priced till line total. Without this,
