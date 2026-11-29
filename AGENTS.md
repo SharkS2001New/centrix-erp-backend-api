@@ -77,6 +77,27 @@ Scope and exceptions:
 - The user may explicitly waive validation for a specific change in writing;
   absent that, validation is mandatory.
 
+## HARD RULE: keep the work log and read it first
+
+**Multi-step investigations and performance/infra work must be recorded in a dated
+work log under `docs/operations/`, and the next session must read the most recent one
+before starting related work.** This is how context carries across sessions — do not
+re-derive what a prior session already established.
+
+- The current work log is `docs/operations/WORKLOG_2026-11-28_PERF.md`. Read it (and
+  any newer `WORKLOG_*`) at the start of any performance, database, or infra task to
+  learn what was shipped, what was deliberately left unchanged and why, which commits
+  are deployed, and where to pick up.
+- **Append** to the active work log as you go — new findings, commits (with hashes),
+  deploy status changes, and resolved/open threads. Do not rewrite or delete prior
+  entries; they are the audit trail.
+- Start a **new** dated `WORKLOG_<date>_<topic>.md` only for an unrelated effort, and
+  cross-reference the previous one if it continues a thread.
+- Record enough that a cold session can reproduce the evidence: data sources (which
+  telemetry tables, which logs, how to reach the DB host), the decision and its
+  rationale, and the next step. A conclusion of "investigated, no change, because X"
+  is as important to record as a fix.
+
 ## Production safety
 
 - **Never run destructive database commands** against anything that is not a
@@ -125,3 +146,5 @@ Scope and exceptions:
 - Architecture: `docs/ARCHITECTURE.md`. Module config: `config/erp.php`.
   Schema: `database/sql/schema.sql`. Operations runbooks and performance
   reviews: `docs/operations/`.
+- Cross-session work logs: `docs/operations/WORKLOG_*.md` — read the most recent
+  before related work (see the work-log hard rule above).

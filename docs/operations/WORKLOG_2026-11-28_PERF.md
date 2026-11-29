@@ -1,0 +1,94 @@
+# Work log — performance pass (2026-11-28/29)
+
+Running record of the performance investigation and fixes so the next session
+can pick up without re-deriving context. Append to this file (do not rewrite
+history); start a new dated work log for an unrelated effort.
+
+## TL;DR — where to pick up
+
+- Five perf commits are on `origin/master`. **Only `99dd92a9` is deployed** (running
+  image `sha-99dd92a`); the other four are **not live yet**.
+- The highest-value open thread is **checkout latency**: instrumentation shipped
+  (`b63e6e8a`), but the fix is not written — it needs a post-deploy re-sample of the
+  "Slow checkout" log to locate the unaccounted transaction time.
+- The lock-contention capture on the DB host has been **stopped and disabled**; it
+  already proved checkout is not lock-bound.
+
+## Hard rules in force (see AGENTS.md)
+
+1. No breaking changes — additive / result-preserving only.
+2. Oracle validation before any code commit or push.
+3. Fetch upstream before implementing; commit/push to **master only** (backend repo).
+
+## Shipped (backend repo, on origin/master)
+
+| Commit | Endpoint / area | What it did | Deployed |
+|---|---|---|---|
+| `05ebe48d` | POS order search, EOD till, journal cleanup, mail stats | `(organization_id, pos_order_num)` index; EOD till child-aggregate session scoping + indexed-equality date; journal lookup org-scoped; mail stats one grouped query | No |
+| `8ef8a636` | `GET erp/capabilities` | Reuse already-loaded org in `PasswordExpiryService::statusForUser` (drops a per-request `Organization::find`) | No |
+| `bd27ae03` | permissions N+1 (checkout / transition / capabilities) | `PermissionCatalog` auto-primes the catalog after N distinct point lookups; collation-correct SQL fallback preserves grant/deny | No |
+| `b63e6e8a` | `kra/device-status` + checkout | 3s health-probe budget (was 8s, parked a worker); added `lock_ms` + `setup_ms` to the "Slow checkout" log (diagnostic only) | No |
+| `99dd92a9` | `GET admin/organizations` | Per-row `allModules()` (~34 module decisions/org) replaced with one `enabled('admin')` | **Yes** |
+
+Each was oracle-validated. `bd27ae03` was BLOCKED on first review (a collation miss
+could have flipped a grant to a deny) and fixed before merge.
+
+## Investigated, no code change (by design)
+
+- **auth/login (~3.5s):** CPU-bound bcrypt at 12 rounds (framework default), not DB.
+  No safe code fix (lowering rounds weakens password security).
+- **checkout (~5.6s avg, outliers 25–33s):** NOT lock contention (capture caught 0
+  relevant long holds), NOT KRA (slow samples had `pending_kra=false`, `kra_ms=0`).
+  Controller self-timing (`total_ms`) never exceeded ~7.4s while middleware recorded
+  up to 33.8s — the 25–33s outliers were a transient app-tier window where **every**
+  endpoint was slow with the DB and node idle. Steady-state cost is ~2.2s median
+  "unaccounted" time inside the transaction. Instrumentation (`b63e6e8a`) will localise
+  it after deploy. Do not rewrite the 2,946-line checkout path on inference.
+- **admin/organizations further cut:** after `99dd92a9` it is ~2.5–3s; the remainder is
+  per-org license resolution. Two safe options were rejected: the `enabled()` reorder
+  was oracle-BLOCKED (changed exception propagation + broke a call-count test), and a
+  bulk license-cache warm is high-risk/low-ROI for a ~23-req/day admin screen.
+- **PATCH settings/finance (listed as "21s"):** red herring — a single 142s outlier
+  skewed the average; the other samples were < 1.6s.
+- **Checkout stock lock (`current_stock FOR UPDATE`):** the capture's contention is
+  correct same-product serialization; lock-held work is already ~70–90ms and the only
+  movable step risks `products.stock_in_*` drift. Left unchanged intentionally.
+
+## App-tier / infra findings
+
+- Backend is **Apache mpm_prefork + mod_php** (not php-fpm), configured in the backend
+  `Dockerfile`. Helm chart lives in `../centrixerpk3setup`.
+- Prod overlay (`values-prod.yaml`): `replicaCount: 3`, `autoscaling.enabled: false`,
+  `resources.{requests,limits}: null` (no pod CPU/memory limits). Node ~40% load, no OOM.
+- The 25–33s outliers correlate with a transient app-tier stall, not a standing
+  misconfig. No infra change made.
+- **Security flag (not addressed, user deferred):** `centrixerpk3setup` backend
+  `values.yaml` holds plaintext prod secrets (DB password, super-admin password, Reverb
+  secret, APP_KEY). Recommend sealed/external secrets + rotation.
+
+## Evidence sources (how to reproduce)
+
+- DB host access: `infra/inventories/production/ssh_config` → `centrix-db` (ProxyJump via
+  `centrix-app`), `sudo mysql` on the local socket. Read-only.
+- Live telemetry: tables `platform_speed_api_minutes` (per-route latency) and
+  `platform_speed_query_minutes` (query fingerprints / N+1) in the `centrix` schema.
+  These became reliable only after the ERP Speed fix in `ea672dad` (recorder/tracker
+  made request-scoped + query listener wired).
+- Checkout self-timing: `Log::warning('Slow checkout', ...)` in `CheckoutController`
+  fires when `total_ms >= 2000`; read it from the backend pods (Loki / `kubectl logs`).
+  After `b63e6e8a` deploys it includes `lock_ms` and `setup_ms`.
+- Slow-log / lock capture runbooks: `docs/operations/MYSQL_SLOW_QUERY_LOG.md`, and the
+  lock-capture tooling/runbook on infra branch `ops/lock-contention-capture`.
+
+## Open threads / next steps
+
+1. **Deploy the four pending commits**, then re-sample `admin/organizations`, the
+   permissions N+1 digest, and the "Slow checkout" log (for `lock_ms`/`setup_ms`).
+2. **Checkout:** once instrumentation is live, localise the unaccounted `tx_ms`, then
+   propose a targeted non-breaking fix (oracle-gated).
+3. **infra:** two ops branches pushed and unmerged — `ops/lock-contention-capture` and
+   `ops/containerd-image-prune` (daily `crictl rmi --prune` cron, applied live once and
+   reclaimed ~92 GB; the cron is committed but not yet applied via Ansible). A fix branch
+   `ops/prune-fact-gather-fix` is also open.
+4. Reconcile `MYSQL_SLOW_QUERY_LOG.md` runbook (it documents a 1s threshold and a
+   different path than the deployed 0.5s `/var/log/mysql/slow.log`).
