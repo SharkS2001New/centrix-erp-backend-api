@@ -796,6 +796,8 @@ CREATE TABLE sale_items (
     product_vat         FLOAT         NOT NULL DEFAULT 0,
     amount              FLOAT         NOT NULL,
     on_wholesale_retail INT           DEFAULT 0,
+    mixture_group_id    VARCHAR(36)   NULL,
+    mixture_group_label VARCHAR(500)  NULL,
     created_at          DATE          DEFAULT (CURRENT_DATE),
     FOREIGN KEY (sale_id)       REFERENCES sales(id) ON DELETE CASCADE,
     UNIQUE KEY uq_sale_line (sale_id, line_no),
@@ -858,6 +860,8 @@ CREATE TABLE cart_lines (
     discount_given      DOUBLE        NOT NULL DEFAULT 0,
     on_wholesale_retail INT           DEFAULT 0,
     line_no             INT           DEFAULT 1,
+    mixture_group_id    VARCHAR(36)   NULL,
+    mixture_group_label VARCHAR(500)  NULL,
     FOREIGN KEY (cart_id) REFERENCES temporary_carts(id) ON DELETE CASCADE,
     INDEX idx_cart_id (cart_id),
     UNIQUE KEY uq_cart_line_update_code (update_code)

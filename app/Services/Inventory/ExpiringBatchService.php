@@ -51,8 +51,19 @@ class ExpiringBatchService
         }
 
         $today = Carbon::today()->toDateString();
-        $withinDays = min(max((int) $request->input('within_days', 30), 1), 365);
-        $horizon = Carbon::today()->addDays($withinDays)->toDateString();
+        $withinMonths = $request->input('within_months');
+        if ($withinMonths !== null && $withinMonths !== '') {
+            $months = filter_var($withinMonths, FILTER_VALIDATE_INT);
+            if (! in_array($months, [1, 2, 3], true)) {
+                throw ValidationException::withMessages([
+                    'within_months' => 'Expiry horizon must be 1, 2, or 3 months.',
+                ]);
+            }
+            $horizon = Carbon::today()->addMonthsNoOverflow($months)->toDateString();
+        } else {
+            $withinDays = min(max((int) $request->input('within_days', 30), 1), 365);
+            $horizon = Carbon::today()->addDays($withinDays)->toDateString();
+        }
         $status = strtolower(trim((string) $request->input('status', 'open')));
         // open = uncleared expired + soon-to-expire (default list)
         if (! in_array($status, ['open', 'expired', 'expiring', 'cleared', 'all'], true)) {

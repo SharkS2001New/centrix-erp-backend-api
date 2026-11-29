@@ -10,6 +10,7 @@ use App\Models\Product;
 use App\Models\StockTakeLine;
 use App\Models\StockTakeSession;
 use App\Models\User;
+use App\Models\Uom;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -352,5 +353,71 @@ class StockTakeBalanceTest extends TestCase
 
         $this->postJson("/api/v1/inventory/stock-take/{$session->id}/reset-stocks")
             ->assertStatus(422);
+    }
+
+    public function test_stock_take_balances_amount_based_products_in_small_liquid_units(): void
+    {
+        $uom = Uom::query()->create([
+            'conversion_factor' => 150,
+            'full_name' => 'Bottle',
+            'measure_name' => 'ml',
+            'small_packaging_label' => 'ml',
+            'uses_small_packaging' => false,
+            'uom_type' => 'bottle',
+            'organization_id' => $this->user->organization_id,
+            'created_by' => $this->user->id,
+        ]);
+        $this->product->update([
+            'unit_id' => $uom->id,
+            'sell_on_retail' => true,
+            'sell_by_amount' => true,
+            'sell_by_amount_quantity' => 3,
+            'sell_by_amount_price' => 100,
+            'manage_stock' => true,
+        ]);
+        CurrentStock::query()->updateOrCreate(
+            ['product_code' => $this->product->product_code, 'branch_id' => $this->user->branch_id],
+            ['shop_quantity' => 153, 'store_quantity' => 0],
+        );
+
+        $session = StockTakeSession::create([
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'session_code' => 'ST-AMOUNT-'.uniqid(),
+            'status' => 'in_progress',
+            'stock_location' => 'shop',
+            'started_by' => $this->user->id,
+        ]);
+        $line = StockTakeLine::create([
+            'session_id' => $session->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'system_quantity' => 153,
+            'counted_quantity' => 153,
+            'is_counted' => false,
+        ]);
+
+        $this->getJson("/api/v1/stock-take-lines?filter[session_id]={$session->id}")
+            ->assertOk()
+            ->assertJsonPath('data.0.sell_by_amount', true)
+            ->assertJsonPath('data.0.uses_small_packaging', false);
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/save-counts", [
+            'lines' => [
+                ['id' => $line->id, 'counted_quantity' => 150],
+            ],
+        ])->assertOk();
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/complete")->assertOk();
+
+        $stock = CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->firstOrFail();
+        $this->assertSame(150.0, (float) $stock->shop_quantity);
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $this->product->product_code,
+            'reference_type' => 'stock_take_session',
+            'reference_id' => $session->id,
+            'quantity_change' => -3,
+        ]);
     }
 }

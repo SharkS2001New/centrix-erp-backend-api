@@ -88,6 +88,10 @@ class MobileRouteMarkupCheckoutService
         $productsByCode = $this->productsForCheckoutLines($lines, $organizationId);
 
         $repriced = $lines->map(function (CartLine $line) use ($routeId, $productsByCode) {
+            if ($line->mixture_group_id !== null) {
+                return clone $line;
+            }
+
             $product = $productsByCode->get(strtolower((string) $line->product_code));
             if (! $product) {
                 throw new \InvalidArgumentException(
@@ -104,6 +108,8 @@ class MobileRouteMarkupCheckoutService
                 $routeId,
                 null,
                 false,
+                null,
+                $line->mixture_group_id !== null,
             );
 
             $productVat = SalesVatCalculator::vatFromInclusiveGross(

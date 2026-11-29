@@ -21,6 +21,7 @@ class PosLinePricingService
         bool $isRetailLine,
         ?int $routeId = null,
         ?int $organizationId = null,
+        bool $allowBelowMinimumAmount = false,
     ): float {
         if ($baseQty <= 0) {
             return 0.0;
@@ -39,7 +40,7 @@ class PosLinePricingService
                     'sell_by_amount' => ['Set a valid liquid quantity and minimum sale amount before selling.'],
                 ]);
             }
-            if ($baseQty < $referenceQuantity) {
+            if (! $allowBelowMinimumAmount && $baseQty < $referenceQuantity) {
                 throw ValidationException::withMessages([
                     'quantity' => ["The entered amount is below this product's minimum sale amount."],
                 ]);
@@ -99,6 +100,7 @@ class PosLinePricingService
         ?float $clientUnitPricePerBase,
         bool $trustClientUnitPrice,
         ?int $organizationId = null,
+        bool $allowBelowMinimumAmount = false,
     ): array {
         $product->loadMissing('unit');
         if ($product->sell_by_amount) {
@@ -130,7 +132,14 @@ class PosLinePricingService
             return [$unitPrice, $amount];
         }
 
-        $beforeDiscount = $this->lineTotalBeforeDiscount($product, $baseQty, $isRetailLine, $routeId, $organizationId);
+        $beforeDiscount = $this->lineTotalBeforeDiscount(
+            $product,
+            $baseQty,
+            $isRetailLine,
+            $routeId,
+            $organizationId,
+            $allowBelowMinimumAmount,
+        );
         $amount = round(max(0, $beforeDiscount - max(0, $discountGiven)), 2);
         $unitPrice = $entryQty > 0 ? round($beforeDiscount / $entryQty, 4) : 0.0;
 

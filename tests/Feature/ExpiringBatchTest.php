@@ -142,6 +142,54 @@ class ExpiringBatchTest extends TestCase
         );
     }
 
+    public function test_expiring_filter_supports_one_two_and_three_calendar_months(): void
+    {
+        $this->setBatchTracking(true);
+        $product = Product::query()->whereNull('deleted_at')->firstOrFail();
+        $orgId = (int) $this->user->organization_id;
+        $branchId = (int) $this->user->branch_id;
+
+        foreach ([1, 2, 3] as $month) {
+            $receipt = StockReceipt::create([
+                'product_code' => $product->product_code,
+                'branch_id' => $branchId,
+                'organization_id' => $orgId,
+                'units_received' => 1,
+                'stock_location' => 'store',
+                'invoice_number' => "GRN-EXP-{$month}-MONTH",
+                'batch_no' => "LOT-EXP-{$month}-MONTH",
+                'expiry_date' => Carbon::today()->addMonthsNoOverflow($month)->toDateString(),
+                'cost_price' => 10,
+                'received_by' => $this->user->id,
+                'created_at' => now(),
+            ]);
+            StockReceiptLotBalance::create([
+                'stock_receipt_id' => $receipt->id,
+                'organization_id' => $orgId,
+                'product_code' => $product->product_code,
+                'branch_id' => $branchId,
+                'stock_location' => 'store',
+                'quantity_on_hand' => 1,
+            ]);
+        }
+
+        $batchesForHorizon = fn (int $months) => collect(
+            $this->getJson("/api/v1/inventory/expiring-batches?status=expiring&within_months={$months}")
+                ->assertOk()
+                ->json('data'),
+        )->pluck('batch_no')->all();
+
+        $this->assertContains('LOT-EXP-1-MONTH', $batchesForHorizon(1));
+        $this->assertNotContains('LOT-EXP-2-MONTH', $batchesForHorizon(1));
+        $this->assertContains('LOT-EXP-2-MONTH', $batchesForHorizon(2));
+        $this->assertNotContains('LOT-EXP-3-MONTH', $batchesForHorizon(2));
+        $this->assertContains('LOT-EXP-3-MONTH', $batchesForHorizon(3));
+
+        $this->getJson('/api/v1/inventory/expiring-batches?within_months=4')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['within_months']);
+    }
+
     public function test_lot_balances_follow_stock_transfers_and_stock_outflows(): void
     {
         $this->setBatchTracking(true);

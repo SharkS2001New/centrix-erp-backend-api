@@ -34,6 +34,8 @@ class StoreCartRequest extends FormRequest
             'lines.*.discount_given' => 'nullable|numeric|min:0',
             'lines.*.on_wholesale_retail' => 'nullable|boolean',
             'lines.*.amount' => 'nullable|numeric|min:0',
+            'lines.*.mixture_group_id' => 'nullable|string|max:36',
+            'lines.*.mixture_group_label' => 'nullable|string|max:500',
             'order_discount' => 'sometimes|numeric|min:0',
             // Outbox sync: create a dedicated TemporaryCart so till DELETE / next-order
             // wipe cannot empty the cart between PUT lines and checkout.

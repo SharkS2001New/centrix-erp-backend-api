@@ -91,6 +91,9 @@ class CartOperationsController extends Controller
         $cart->loadMissing('lines');
         $groups = [];
         foreach ($cart->lines as $line) {
+            if ($line->mixture_group_id !== null) {
+                continue;
+            }
             $key = (string) $line->product_code.'|'.((int) ($line->on_wholesale_retail ?? 0));
             $groups[$key][] = $line;
         }
@@ -290,6 +293,164 @@ class CartOperationsController extends Controller
         return $this->cartResponse($fresh, $user, 201, includeNextOrderNum: false);
     }
 
+    public function addMixture(Request $request, int|string $cartId)
+    {
+        $user = $request->user();
+        $cart = $this->findOwnedCart($cartId, $user, withLines: false);
+        $data = $request->validate([
+            'components' => 'required|array|min:2',
+            'components.*.product_code' => 'required|string|max:200|distinct',
+            'components.*.amount' => 'required|numeric|min:0.01',
+            'mixture_group_id' => 'nullable|string|max:36',
+        ]);
+        $gate = $this->erp->gateForUser($user);
+        $groupId = trim((string) ($data['mixture_group_id'] ?? '')) ?: (string) Str::uuid();
+        $alreadyAdded = false;
+
+        DeadlockSafe::transaction(function () use ($cart, $user, $gate, $data, $groupId, &$alreadyAdded): void {
+            $locked = TemporaryCart::query()->whereKey($cart->id)->lockForUpdate()->first();
+            if (! $locked) {
+                throw new InvalidArgumentException('Cart not found.');
+            }
+
+            $components = [];
+            $seenCodes = [];
+            $total = 0.0;
+            $minimum = 0.0;
+            foreach ($data['components'] as $input) {
+                $product = $this->findProductForCart($locked, (string) $input['product_code'], $user);
+                $code = strtolower(trim((string) $product->product_code));
+                if (isset($seenCodes[$code])) {
+                    throw new InvalidArgumentException('A product can only be added once to a mixture.');
+                }
+                $seenCodes[$code] = true;
+                $product->loadMissing(['unit', 'vat']);
+
+                if (! $product->sell_by_amount || ! $product->sell_on_retail) {
+                    throw new InvalidArgumentException('Mixtures can only contain products sold by amount.');
+                }
+                $referenceQuantity = (float) $product->sell_by_amount_quantity;
+                $referencePrice = (float) $product->sell_by_amount_price;
+                if ($referenceQuantity <= 0 || $referencePrice <= 0) {
+                    throw new InvalidArgumentException("Product {$product->product_name} has invalid amount pricing.");
+                }
+
+                $amount = round((float) $input['amount'], 2);
+                $quantity = round(($amount / $referencePrice) * $referenceQuantity, 4);
+                if ($quantity <= 0) {
+                    throw new InvalidArgumentException('Each mixture component amount must produce a positive quantity.');
+                }
+                $components[] = compact('product', 'amount', 'quantity');
+                $total += $amount;
+                $minimum = max($minimum, $referencePrice);
+            }
+
+            $total = round($total, 2);
+            if ($total + 0.0001 < $minimum) {
+                throw new InvalidArgumentException(
+                    'The mixture total must be at least '.number_format($minimum, 2, '.', '').'.',
+                );
+            }
+
+            $existingLines = CartLine::query()
+                ->where('cart_id', $locked->id)
+                ->where('mixture_group_id', $groupId)
+                ->get();
+            if ($existingLines->isNotEmpty()) {
+                $existingByCode = $existingLines->keyBy(
+                    static fn (CartLine $line) => strtolower(trim((string) $line->product_code)),
+                );
+                if ($existingByCode->count() !== count($components)) {
+                    throw new InvalidArgumentException('This mixture ID already belongs to different components.');
+                }
+                foreach ($components as $component) {
+                    $code = strtolower(trim((string) $component['product']->product_code));
+                    $existing = $existingByCode->get($code);
+                    if (
+                        ! $existing
+                        || abs((float) $existing->quantity - $component['quantity']) > 0.0001
+                        || abs((float) $existing->amount - $component['amount']) >= 0.01
+                    ) {
+                        throw new InvalidArgumentException('This mixture ID already belongs to different components.');
+                    }
+                }
+                $alreadyAdded = true;
+
+                return;
+            }
+
+            $label = 'Mixture: '.implode(' + ', array_map(
+                static fn (array $component): string => trim((string) $component['product']->product_name),
+                $components,
+            ));
+            $label = mb_substr($label, 0, 500);
+            $inventorySettings = $gate->moduleSettings('inventory');
+            $salesSettings = $gate->moduleSettings('sales');
+            $reserveOnCart = (bool) ($inventorySettings['reserve_stock_on_cart'] ?? true);
+            $allowBelowStock = $this->organizationAllowsBelowStock($user->organization_id);
+            $expiresAt = $reserveOnCart
+                ? $this->reservationExpiresAtForUser($user, $inventorySettings, (string) $locked->channel)
+                : null;
+            $lineNo = (int) CartLine::where('cart_id', $locked->id)->max('line_no');
+
+            foreach ($components as $component) {
+                /** @var Product $product */
+                $product = $component['product'];
+                $amount = $component['amount'];
+                $quantity = $component['quantity'];
+                $lineNo++;
+                $line = $this->createCartLineOrFailIfCartGone((int) $locked->id, [
+                    'cart_id' => $locked->id,
+                    'product_code' => $product->product_code,
+                    'product_name' => $product->product_name,
+                    'unit_price' => round($amount / $quantity, 4),
+                    'quantity' => $quantity,
+                    'uom' => $product->unit?->uom_type,
+                    'product_vat' => SalesVatCalculator::vatFromInclusiveGross(
+                        $amount,
+                        SalesVatCalculator::vatRateFromProduct($product),
+                    ),
+                    'amount' => $amount,
+                    'discount_given' => 0,
+                    'on_wholesale_retail' => 1,
+                    'line_no' => $lineNo,
+                    'update_code' => $this->generateLineUpdateCode(),
+                    'mixture_group_id' => $groupId,
+                    'mixture_group_label' => $label,
+                ]);
+
+                if ($reserveOnCart && $product->manage_stock) {
+                    $location = $this->resolveSaleLineStockLocation(
+                        $locked->channel,
+                        $inventorySettings,
+                        $salesSettings,
+                        $product,
+                        true,
+                    );
+                    $this->reserveStock(
+                        (int) $locked->branch_id,
+                        $product->product_code,
+                        $quantity,
+                        $location,
+                        $user->id,
+                        $locked->id,
+                        $allowBelowStock,
+                        $line->id,
+                        $expiresAt,
+                    );
+                }
+            }
+            $locked->increment('update_no');
+        }, 8);
+
+        return $this->cartResponse(
+            $this->freshOwnedCart($cart),
+            $user,
+            $alreadyAdded ? 200 : 201,
+            includeNextOrderNum: false,
+        );
+    }
+
     public function updateLine(UpdateCartLineRequest $request, int|string $cartId, string $lineRef)
     {
         $user = $request->user();
@@ -425,6 +586,8 @@ class CartOperationsController extends Controller
             'lines.*.discount_given' => 'nullable|numeric|min:0',
             'lines.*.on_wholesale_retail' => 'nullable|boolean',
             'lines.*.amount' => 'nullable|numeric|min:0',
+            'lines.*.mixture_group_id' => 'nullable|string|max:36',
+            'lines.*.mixture_group_label' => 'nullable|string|max:500',
             'order_discount' => 'nullable|numeric|min:0',
             'update_no' => 'nullable|integer|min:0',
         ]);
@@ -460,6 +623,7 @@ class CartOperationsController extends Controller
             $data['lines'] ?? [],
             static fn ($row) => is_array($row),
         ));
+        $lines = $this->normalizeMixtureLines($lines, $cart, $user);
 
         // Retry on MySQL deadlock while releasing/re-reserving many SKUs at once.
         // Lock the cart row first so concurrent POS line adds / checkout wait instead of
@@ -1723,6 +1887,8 @@ class CartOperationsController extends Controller
                     $salesSettings,
                     $this->discountOrderSourceForCart($cart),
                 ),
+                null,
+                ! empty($line['mixture_group_id']),
             );
 
             [$unitPrice, $amount] = $this->applyAuthoritativeClientLineAmount(
@@ -1764,9 +1930,11 @@ class CartOperationsController extends Controller
                 'on_wholesale_retail' => $onWholesaleRetailFlag ? 1 : 0,
                 'line_no' => $lineNo,
                 'update_code' => $updateCode,
+                'mixture_group_id' => $line['mixture_group_id'] ?? null,
+                'mixture_group_label' => $line['mixture_group_label'] ?? null,
             ];
 
-            if ($reserveOnCart) {
+            if ($reserveOnCart && (empty($line['mixture_group_id']) || $product->manage_stock)) {
                 $location = $this->resolveSaleLineStockLocation(
                     $cart->channel,
                     $inventorySettings,
@@ -1820,6 +1988,100 @@ class CartOperationsController extends Controller
         }
     }
 
+    /**
+     * Validate restored mixture groups and derive their amounts from product pricing.
+     *
+     * @param  list<array<string, mixed>>  $lines
+     * @return list<array<string, mixed>>
+     */
+    protected function normalizeMixtureLines(array $lines, TemporaryCart $cart, User $user): array
+    {
+        $groups = [];
+        foreach ($lines as $index => $line) {
+            $groupId = trim((string) ($line['mixture_group_id'] ?? ''));
+            if ($groupId === '') {
+                if (! empty($line['mixture_group_label'])) {
+                    throw new InvalidArgumentException('Mixture labels require a valid mixture group.');
+                }
+                $lines[$index]['mixture_group_id'] = null;
+                $lines[$index]['mixture_group_label'] = null;
+                continue;
+            }
+
+            $groups[$groupId][] = $index;
+        }
+
+        foreach ($groups as $groupId => $indexes) {
+            if (count($indexes) < 2) {
+                throw new InvalidArgumentException('A mixture must contain at least two products.');
+            }
+
+            $seenCodes = [];
+            $products = [];
+            $total = 0.0;
+            $minimum = 0.0;
+
+            foreach ($indexes as $index) {
+                $line = $lines[$index];
+                $product = $this->findProductForCart($cart, (string) $line['product_code'], $user);
+                $code = strtolower(trim((string) $product->product_code));
+                if (isset($seenCodes[$code])) {
+                    throw new InvalidArgumentException('A product can only be added once to a mixture.');
+                }
+                $seenCodes[$code] = true;
+                $product->loadMissing(['unit', 'vat']);
+
+                if (! $product->sell_by_amount || ! $product->sell_on_retail) {
+                    throw new InvalidArgumentException('Mixtures can only contain products sold by amount.');
+                }
+                if ((float) ($line['discount_given'] ?? 0) > 0) {
+                    throw new InvalidArgumentException('Mixture component discounts are not supported.');
+                }
+                $referenceQuantity = (float) $product->sell_by_amount_quantity;
+                $referencePrice = (float) $product->sell_by_amount_price;
+                $quantity = (float) ($line['quantity'] ?? 0);
+                if ($referenceQuantity <= 0 || $referencePrice <= 0 || $quantity <= 0) {
+                    throw new InvalidArgumentException(
+                        "Product {$product->product_name} has invalid amount pricing or quantity.",
+                    );
+                }
+
+                $amount = round(($quantity / $referenceQuantity) * $referencePrice, 2);
+                if ($amount <= 0) {
+                    throw new InvalidArgumentException('Each mixture component must have a positive amount.');
+                }
+                $total += $amount;
+                $minimum = max($minimum, $referencePrice);
+                $products[$index] = [$product, $amount, $referencePrice / $referenceQuantity];
+            }
+
+            if (round($total, 2) + 0.0001 < $minimum) {
+                throw new InvalidArgumentException(
+                    'The mixture total must be at least '.number_format($minimum, 2, '.', '').'.',
+                );
+            }
+
+            $label = 'Mixture: '.implode(' + ', array_map(
+                static fn (array $details): string => trim((string) $details[0]->product_name),
+                array_values($products),
+            ));
+            $label = mb_substr($label, 0, 500);
+            foreach ($indexes as $index) {
+                [$product, $amount, $unitPrice] = $products[$index];
+                $lines[$index]['product_code'] = $product->product_code;
+                $lines[$index]['quantity'] = round((float) $lines[$index]['quantity'], 4);
+                $lines[$index]['unit_price'] = round($unitPrice, 4);
+                $lines[$index]['amount'] = $amount;
+                $lines[$index]['on_wholesale_retail'] = 1;
+                $lines[$index]['discount_given'] = 0;
+                $lines[$index]['mixture_group_id'] = $groupId;
+                $lines[$index]['mixture_group_label'] = $label;
+            }
+        }
+
+        return $lines;
+    }
+
     protected function addCartLine(
         TemporaryCart $cart,
         array $line,
@@ -1859,6 +2121,8 @@ class CartOperationsController extends Controller
             app(MobileRouteMarkupCheckoutService::class)->routeIdForCartPricing($cart, $salesSettings),
             array_key_exists('unit_price', $line) ? (float) $line['unit_price'] : null,
             SalesCheckoutSettings::allowsEditableUnitPrice($salesSettings, $discountSource),
+            null,
+            ! empty($line['mixture_group_id']),
         );
 
         [$unitPrice, $amount] = $this->applyAuthoritativeClientLineAmount(
@@ -1876,7 +2140,11 @@ class CartOperationsController extends Controller
         // duplicate POST races (delete→add, pending-fresh bootstrap) don't stack twins.
         $combineIdentical = ($salesSettings['pos_combine_identical_lines'] ?? true) !== false;
         $channel = strtolower(trim((string) ($cart->channel ?? '')));
-        if ($combineIdentical && in_array($channel, ['mobile', 'pos', 'backend', 'backoffice'], true)) {
+        if (
+            empty($line['mixture_group_id'])
+            && $combineIdentical
+            && in_array($channel, ['mobile', 'pos', 'backend', 'backoffice'], true)
+        ) {
             $existing = CartLine::query()
                 ->where('cart_id', $cart->id)
                 ->where('product_code', $product->product_code)
@@ -1953,6 +2221,8 @@ class CartOperationsController extends Controller
             'on_wholesale_retail' => $onWholesaleRetailFlag ? 1 : 0,
             'line_no' => $lineNo,
             'update_code' => $this->generateLineUpdateCode(),
+            'mixture_group_id' => $line['mixture_group_id'] ?? null,
+            'mixture_group_label' => $line['mixture_group_label'] ?? null,
         ]);
 
         if (($settings['reserve_stock_on_cart'] ?? true) && ! $skipStockReserve) {
@@ -1996,6 +2266,9 @@ class CartOperationsController extends Controller
         }
 
         $row = $this->findCartLineByRef($cart, $lineRef);
+        if ($row->mixture_group_id !== null) {
+            throw new InvalidArgumentException('Mixture components cannot be edited individually. Remove the mixture and add it again.');
+        }
         $productCode = array_key_exists('product_code', $input) && $input['product_code'] !== null
             ? (string) $input['product_code']
             : (string) $row->product_code;
@@ -2172,8 +2445,15 @@ class CartOperationsController extends Controller
     protected function removeCartLine(TemporaryCart $cart, string $lineRef): void
     {
         $row = $this->findCartLineByRef($cart, $lineRef);
-        $this->releaseLineReservation($row->id);
-        $row->delete();
+        $rows = $row->mixture_group_id !== null
+            ? CartLine::query()->where('cart_id', $cart->id)
+                ->where('mixture_group_id', $row->mixture_group_id)
+                ->get()
+            : collect([$row]);
+        foreach ($rows as $line) {
+            $this->releaseLineReservation((int) $line->id);
+            $line->delete();
+        }
         $cart->increment('update_no');
     }
 

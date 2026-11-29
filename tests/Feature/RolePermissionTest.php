@@ -66,6 +66,54 @@ class RolePermissionTest extends TestCase
         );
     }
 
+    public function test_permission_sync_batches_validation_and_grant_writes(): void
+    {
+        $admin = $this->actingAsLicensedAdmin();
+        $role = Role::query()->create([
+            'role_name' => 'Bulk Permission Test',
+            'scope' => 'branch',
+            'organization_id' => $admin->organization_id,
+            'is_active' => true,
+        ]);
+        $permissionIds = collect(
+            $this->getJson('/api/v1/roles/permissions/matrix')
+                ->assertOk()
+                ->json('permissions'),
+        )->pluck('id')->take(12)->map(fn ($id) => (int) $id)->all();
+
+        $permissionIdQueries = 0;
+        $grantInsertQueries = 0;
+        DB::listen(function ($query) use (&$permissionIdQueries, &$grantInsertQueries) {
+            $sql = strtolower(str_replace(['`', '"'], '', $query->sql));
+            if (preg_match('/from\s+permissions\s+where\s+id\s+(?:=|in\b)/', $sql)) {
+                $permissionIdQueries++;
+            }
+            if (preg_match('/insert\s+into\s+role_permissions\b/', $sql)) {
+                $grantInsertQueries++;
+            }
+        });
+
+        $this->putJson("/api/v1/roles/{$role->id}/permissions", [
+            'permission_ids' => $permissionIds,
+        ])->assertOk();
+
+        $this->putJson("/api/v1/roles/{$role->id}/permissions", [
+            'permission_ids' => [$permissionIds[0], 'invalid', 2147483647],
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors([
+                'permission_ids.1',
+                'permission_ids.2',
+            ]);
+
+        $this->assertSame(2, $permissionIdQueries);
+        $this->assertSame(1, $grantInsertQueries);
+        $this->assertEqualsCanonicalizing(
+            $permissionIds,
+            DB::table('role_permissions')->where('role_id', $role->id)->pluck('permission_id')->all(),
+        );
+    }
+
     public function test_invalid_role_id_returns_not_found(): void
     {
         $this->actingAsLicensedAdmin();

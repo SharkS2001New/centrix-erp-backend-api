@@ -16,6 +16,7 @@ use App\Services\Erp\IndustryRegistry;
 use App\Services\Erp\PermissionMatrixService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
 class RoleController extends BaseResourceController
@@ -92,10 +93,43 @@ class RoleController extends BaseResourceController
     {
         $resourceId = $this->resolveResourceId($id, $nestedId);
         $role = $this->findRoleOrFail($request, $resourceId);
-        $data = $request->validate([
+        $validator = Validator::make($request->all(), [
             'permission_ids' => 'present|array',
-            'permission_ids.*' => 'integer|exists:permissions,id',
+            'permission_ids.*' => 'integer',
         ]);
+        $validator->after(function ($validator) {
+            $permissionIds = $validator->getData()['permission_ids'] ?? null;
+            if (! is_array($permissionIds)) {
+                return;
+            }
+
+            $integerIds = [];
+            foreach ($permissionIds as $index => $permissionId) {
+                if (filter_var($permissionId, FILTER_VALIDATE_INT) === false) {
+                    $validator->addFailure("permission_ids.{$index}", 'Exists');
+
+                    continue;
+                }
+
+                $integerIds[$index] = (int) $permissionId;
+            }
+
+            $existingIds = $integerIds === []
+                ? []
+                : DB::table('permissions')
+                    ->whereIn('id', array_values(array_unique($integerIds)))
+                    ->pluck('id')
+                    ->map(fn ($permissionId) => (int) $permissionId)
+                    ->flip()
+                    ->all();
+
+            foreach ($integerIds as $index => $permissionId) {
+                if (! isset($existingIds[$permissionId])) {
+                    $validator->addFailure("permission_ids.{$index}", 'Exists');
+                }
+            }
+        });
+        $data = $validator->validate();
 
         $permissionIds = collect($data['permission_ids'] ?? [])
             ->map(fn ($v) => (int) $v)
@@ -135,13 +169,18 @@ class RoleController extends BaseResourceController
 
         $finalIds = array_values(array_unique(array_merge($permissionIds, $preservedIds)));
 
-        DB::transaction(function () use ($role, $finalIds) {
+        $permissionRows = array_map(
+            static fn (int $permissionId): array => [
+                'role_id' => (int) $role->id,
+                'permission_id' => $permissionId,
+            ],
+            $finalIds,
+        );
+
+        DB::transaction(function () use ($role, $permissionRows) {
             DB::table('role_permissions')->where('role_id', $role->id)->delete();
-            foreach ($finalIds as $permissionId) {
-                DB::table('role_permissions')->insert([
-                    'role_id' => $role->id,
-                    'permission_id' => $permissionId,
-                ]);
+            foreach (array_chunk($permissionRows, 500) as $chunk) {
+                DB::table('role_permissions')->insert($chunk);
             }
         });
 

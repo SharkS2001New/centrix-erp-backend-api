@@ -13,6 +13,7 @@ class SaleItem extends Model
     protected $fillable = [
         'sale_id', 'product_code', 'product_name', 'line_no', 'item_code', 'quantity', 'uom',
         'selling_price', 'display_unit_price', 'discount_given', 'product_vat', 'amount', 'on_wholesale_retail',
+        'mixture_group_id', 'mixture_group_label',
     ];
 
     public function product()

@@ -1268,6 +1268,8 @@ class CheckoutController extends Controller
                     'product_vat' => $line->product_vat ?? 0,
                     'amount' => $line->amount,
                     'on_wholesale_retail' => $line->on_wholesale_retail,
+                    'mixture_group_id' => $line->mixture_group_id,
+                    'mixture_group_label' => $line->mixture_group_label,
                 ];
             }
             if ($saleItemRows !== []) {

@@ -39,11 +39,13 @@ class StockTakeLineController extends BaseResourceController
                 'p.product_name',
                 'p.unit_id',
                 'p.subcategory_id',
+                'p.sell_by_amount',
                 'u.full_name as uom_name',
                 'u.conversion_factor',
                 'u.small_packaging_label',
                 'u.middle_packaging_label',
                 'u.middle_factor',
+                'u.uses_small_packaging',
                 'u.uom_type',
             ])
             ->selectRaw(
