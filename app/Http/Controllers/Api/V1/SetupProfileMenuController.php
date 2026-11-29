@@ -91,6 +91,7 @@ class SetupProfileMenuController extends Controller
             'sales_platform.stock_deduct_on.*' => 'sometimes|in:order_created,order_completed,trip_pick,trip_load,trip_depart',
             'sales_platform.reserve_stock_on_cart' => 'sometimes|boolean',
             'sales_platform.cart_reservation_ttl_minutes' => 'sometimes|integer|min:0|max:15',
+            'sales_platform.enable_product_mixtures' => 'sometimes|boolean',
             'sales_platform.enable_receive_batch_tracking' => 'sometimes|boolean',
             'sales_platform.orders_list_default_days' => 'sometimes|integer|min:1|max:365',
             'sales_platform.shop_debtors_default_days' => 'sometimes|integer|min:1|max:365',

@@ -846,6 +846,7 @@ class OrganizationPlatformConfigService
             'as_mobile_allow_org_switch' => (bool) ($sales['as_mobile_allow_org_switch'] ?? false),
             'as_mobile_home_cards' => $this->normalizeAsMobileHomeCards($sales['as_mobile_home_cards'] ?? null),
             'as_mobile_auto_generate_product_code' => (bool) ($sales['as_mobile_auto_generate_product_code'] ?? true),
+            'enable_product_mixtures' => (bool) ($sales['enable_product_mixtures'] ?? false),
             'as_mobile_show_images' => array_key_exists('as_mobile_show_images', $customSales)
                 ? (bool) $customSales['as_mobile_show_images']
                 : $gate->asMobileShowImages(),

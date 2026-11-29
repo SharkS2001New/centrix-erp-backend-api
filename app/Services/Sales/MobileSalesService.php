@@ -751,8 +751,7 @@ class MobileSalesService
         }
 
         $sale->load([
-            'items.product:product_code,product_name,unit_id,organization_id,sell_on_retail,sell_by_amount,image_path',
-            'items.product.unit:id,conversion_factor,full_name,measure_name,small_packaging_label,middle_packaging_label,middle_factor,uses_small_packaging,uom_type',
+            'items',
             'cashier:id,username',
             'customer:customer_num,customer_name,organization_id',
         ]);
@@ -863,6 +862,35 @@ class MobileSalesService
         // Ensure Product::image_url uses Platform R2 vs local public disk.
         \App\Services\Storage\PublicMediaR2SettingsResolver::applyToRuntime();
 
+        $sale->loadMissing('items');
+        $items = $sale->items;
+        $productCodes = $items
+            ->pluck('product_code')
+            ->filter(fn ($code) => is_string($code) && $code !== '')
+            ->unique()
+            ->values()
+            ->all();
+        $productsByCode = $productCodes === []
+            ? collect()
+            : Product::withTrashed()
+                ->where('organization_id', (int) $sale->organization_id)
+                ->whereIn('product_code', $productCodes)
+                ->with('unit')
+                ->get([
+                    'product_code',
+                    'product_name',
+                    'unit_id',
+                    'organization_id',
+                    'sell_on_retail',
+                    'sell_by_amount',
+                    'image_path',
+                ])
+                ->keyBy('product_code');
+
+        foreach ($items as $item) {
+            $item->setRelation('product', $productsByCode->get((string) $item->product_code));
+        }
+
         $returnMetaByItemId = [];
         try {
             $returnLines = app(CustomerReturnService::class)->linesFromSale($sale);
@@ -945,7 +973,7 @@ class MobileSalesService
             return [
                 'sale_item_id' => (int) $item->id,
                 'product_code' => $item->product_code,
-                'product_name' => $product?->product_name ?? $item->product_code,
+                'product_name' => $item->resolvedProductName(),
                 'qty' => $quantity,
                 'qtyDisp' => $qtyDisp,
                 'uom' => $item->uom,

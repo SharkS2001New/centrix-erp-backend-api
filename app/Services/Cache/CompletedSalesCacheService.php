@@ -376,6 +376,8 @@ class CompletedSalesCacheService
     public function hydrateMobileOrderDetail(array $cached, Sale $sale, User $user): array
     {
         $mobileService = app(MobileSalesService::class);
+        $sale->loadMissing('items');
+        $cached['items'] = $mobileService->mapOrderItems($sale);
 
         // Prefer live eTIMS payload over a stale cached kra_response (failed/empty row).
         $sale->loadMissing('kraResponse');

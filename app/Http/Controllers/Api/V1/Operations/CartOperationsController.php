@@ -297,6 +297,7 @@ class CartOperationsController extends Controller
     {
         $user = $request->user();
         $cart = $this->findOwnedCart($cartId, $user, withLines: false);
+        $this->assertProductMixturesEnabled($user);
         $data = $request->validate([
             'components' => 'required|array|min:2',
             'components.*.product_code' => 'required|string|max:200|distinct',
@@ -316,7 +317,7 @@ class CartOperationsController extends Controller
             $components = [];
             $seenCodes = [];
             $total = 0.0;
-            $minimum = 0.0;
+            $minimum = null;
             foreach ($data['components'] as $input) {
                 $product = $this->findProductForCart($locked, (string) $input['product_code'], $user);
                 $code = strtolower(trim((string) $product->product_code));
@@ -342,7 +343,7 @@ class CartOperationsController extends Controller
                 }
                 $components[] = compact('product', 'amount', 'quantity');
                 $total += $amount;
-                $minimum = max($minimum, $referencePrice);
+                $minimum ??= $referencePrice;
             }
 
             $total = round($total, 2);
@@ -1797,6 +1798,7 @@ class CartOperationsController extends Controller
         User $user,
         CapabilityGate $gate,
     ): void {
+        $lines = $this->normalizeMixtureLines($lines, $cart, $user);
         $this->addDraftLinesToCart($cart, $lines, $user, $gate, skipStockReserve: true);
     }
 
@@ -1901,6 +1903,9 @@ class CartOperationsController extends Controller
                 ! $this->isMobileChannelCart($cart),
             );
             $amount = $this->applyCashRoundingIfNeeded($cart, $gate, $salesSettings, $line, $amount);
+            if (empty($line['mixture_group_id'])) {
+                $this->assertAmountSaleMinimum($product, $isRetail, $amount);
+            }
 
             $grossForVat = max(0, $amount);
             $productVat = ! $this->isMobileChannelCart($cart)
@@ -2011,6 +2016,10 @@ class CartOperationsController extends Controller
             $groups[$groupId][] = $index;
         }
 
+        if ($groups !== []) {
+            $this->assertProductMixturesEnabled($user);
+        }
+
         foreach ($groups as $groupId => $indexes) {
             if (count($indexes) < 2) {
                 throw new InvalidArgumentException('A mixture must contain at least two products.');
@@ -2019,7 +2028,7 @@ class CartOperationsController extends Controller
             $seenCodes = [];
             $products = [];
             $total = 0.0;
-            $minimum = 0.0;
+            $minimum = null;
 
             foreach ($indexes as $index) {
                 $line = $lines[$index];
@@ -2051,7 +2060,7 @@ class CartOperationsController extends Controller
                     throw new InvalidArgumentException('Each mixture component must have a positive amount.');
                 }
                 $total += $amount;
-                $minimum = max($minimum, $referencePrice);
+                $minimum ??= $referencePrice;
                 $products[$index] = [$product, $amount, $referencePrice / $referenceQuantity];
             }
 
@@ -2082,6 +2091,34 @@ class CartOperationsController extends Controller
         return $lines;
     }
 
+    protected function assertProductMixturesEnabled(User $user): void
+    {
+        $enabled = filter_var(
+            $this->erp->gateForUser($user)->moduleSettings('sales')['enable_product_mixtures'] ?? false,
+            FILTER_VALIDATE_BOOLEAN,
+        );
+        if (! $enabled) {
+            throw new InvalidArgumentException(
+                'Product mixtures are not enabled for this organization.',
+            );
+        }
+    }
+
+    protected function assertAmountSaleMinimum(Product $product, bool $isRetail, float $amount): void
+    {
+        if (! $isRetail || ! $product->sell_by_amount) {
+            return;
+        }
+
+        $minimum = (float) $product->sell_by_amount_price;
+        if ($minimum > 0 && $amount + 0.0001 < $minimum) {
+            throw new InvalidArgumentException(
+                'The sale amount for '.$product->product_name.' must be at least '
+                .number_format($minimum, 2, '.', '').'.',
+            );
+        }
+    }
+
     protected function addCartLine(
         TemporaryCart $cart,
         array $line,
@@ -2090,6 +2127,10 @@ class CartOperationsController extends Controller
         bool $allowRestoredOrderDiscounts = false,
         bool $skipStockReserve = false,
     ): CartLine {
+        if (! empty($line['mixture_group_id']) || ! empty($line['mixture_group_label'])) {
+            throw new InvalidArgumentException('Use the mixture endpoint to add mixture components.');
+        }
+
         $product = $this->findProductForCart($cart, (string) $line['product_code'], $user);
         $qty = (float) ($line['quantity'] ?? 1);
         $onWholesaleRetailFlag = (bool) ($line['on_wholesale_retail'] ?? 0);
@@ -2122,7 +2163,6 @@ class CartOperationsController extends Controller
             array_key_exists('unit_price', $line) ? (float) $line['unit_price'] : null,
             SalesCheckoutSettings::allowsEditableUnitPrice($salesSettings, $discountSource),
             null,
-            ! empty($line['mixture_group_id']),
         );
 
         [$unitPrice, $amount] = $this->applyAuthoritativeClientLineAmount(
@@ -2135,6 +2175,7 @@ class CartOperationsController extends Controller
             ! $this->isMobileChannelCart($cart),
         );
         $amount = $this->applyCashRoundingIfNeeded($cart, $gate, $salesSettings, $line, $amount);
+        $this->assertAmountSaleMinimum($product, $isRetail, $amount);
 
         // Combine identical SKUs server-side for mobile, POS, and backoffice so
         // duplicate POST races (delete→add, pending-fresh bootstrap) don't stack twins.
@@ -2355,6 +2396,7 @@ class CartOperationsController extends Controller
             ! $this->isMobileChannelCart($cart),
         );
         $amount = $this->applyCashRoundingIfNeeded($cart, $gate, $salesSettings, $input, $amount);
+        $this->assertAmountSaleMinimum($product, $isRetail, $amount);
 
         $settings = $gate->moduleSettings('inventory');
         $location = $this->resolveSaleLineStockLocation(

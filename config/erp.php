@@ -305,6 +305,7 @@ return [
             'as_mobile_auto_generate_product_code',
             'as_mobile_show_images',
             'require_product_images',
+            'enable_product_mixtures',
             'as_mobile_ask_quantity_on_add',
             'as_mobile_legacy_pos_mode',
             'as_mobile_post_login_screen',
@@ -581,6 +582,7 @@ return [
         'sales' => [
             'allow_sell_from_shop' => true,
             'allow_sell_from_store' => false,
+            'enable_product_mixtures' => false,
             'enable_retail_pricing' => false,
             'allow_discounts' => true,
             'allow_edit_line_discount' => true,

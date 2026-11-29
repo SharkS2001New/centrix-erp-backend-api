@@ -541,6 +541,96 @@ class MobileSalesApiTest extends TestCase
             ->assertJsonPath('can_edit', true);
     }
 
+    public function test_mobile_order_receipt_only_shows_its_sale_lines_and_uses_its_product_snapshot(): void
+    {
+        $rep = $this->makeMobileUser();
+        $sale = Sale::query()
+            ->where('channel', 'mobile')
+            ->whereHas('items')
+            ->firstOrFail();
+        $sale->forceFill([
+            'cashier_id' => $rep->id,
+            'status' => 'paid',
+        ])->save();
+        DB::table('sales')->where('id', $sale->id)->update([
+            'created_at' => now()->subDay(),
+        ]);
+        $sale->refresh();
+        $targetItem = $sale->items()->firstOrFail();
+        $targetItem->forceFill(['product_name' => 'Historical sold product name'])->save();
+
+        $product = \App\Models\Product::withTrashed()
+            ->where('organization_id', $sale->organization_id)
+            ->where('product_code', $targetItem->product_code)
+            ->firstOrFail();
+        $product->forceFill(['sell_by_amount' => true])->save();
+
+        $orgB = \App\Models\Organization::create([
+            'company_code' => 'RCPT'.substr(uniqid(), -5),
+            'org_name' => 'Receipt Isolation Tenant',
+            'org_email' => 'receipt-isolation-'.uniqid().'@example.com',
+            'primary_tel' => '0700000123',
+            'org_address' => 'Nairobi',
+            'deployment_profile' => 'wholesale_retail',
+        ]);
+        DB::table('products')->insert([
+            'product_code' => $targetItem->product_code,
+            'product_name' => 'Other organization product',
+            'subcategory_id' => $product->subcategory_id,
+            'unit_id' => $product->unit_id,
+            'vat_id' => $product->vat_id,
+            'organization_id' => $orgB->id,
+            'sell_by_amount' => false,
+            'sell_on_retail' => false,
+        ]);
+
+        $siblingSaleId = DB::table('sales')->insertGetId([
+            'order_num' => random_int(800000, 899999),
+            'branch_id' => $sale->branch_id,
+            'organization_id' => $sale->organization_id,
+            'channel' => 'mobile',
+            'cashier_id' => $rep->id,
+            'customer_num' => $sale->customer_num,
+            'route_id' => $sale->route_id,
+            'status' => 'paid',
+            'payment_status' => 'paid',
+            'total_vat' => 0,
+            'order_total' => $sale->order_total,
+            'amount_paid' => $sale->amount_paid,
+            'created_at' => now(),
+        ]);
+        $siblingItem = $targetItem->replicate();
+        $siblingItem->sale_id = $siblingSaleId;
+        $siblingItem->save();
+        app(\App\Services\Cache\CompletedSalesCacheService::class)->putSaleDetail(
+            (int) $sale->organization_id,
+            (int) $sale->id,
+            'mobile',
+            [
+                'items' => [[
+                    'sale_item_id' => (int) $siblingItem->id,
+                    'product_code' => $siblingItem->product_code,
+                    'product_name' => 'Cached line from a different sale',
+                ]],
+            ],
+        );
+
+        $token = $this->loginMobile($rep);
+        $detail = $this->withToken($token)
+            ->getJson("/api/v1/mobile/orders/{$sale->id}")
+            ->assertOk();
+        $receiptLines = collect($detail->json('items'));
+
+        $this->assertEqualsCanonicalizing(
+            $sale->items()->pluck('id')->map(fn ($id) => (int) $id)->all(),
+            $receiptLines->pluck('sale_item_id')->map(fn ($id) => (int) $id)->all(),
+        );
+        $targetLine = $receiptLines->firstWhere('sale_item_id', (int) $targetItem->id);
+        $this->assertNotNull($targetLine);
+        $this->assertSame('Historical sold product name', $targetLine['product_name']);
+        $this->assertTrue($targetLine['sell_by_amount']);
+    }
+
     public function test_mobile_order_detail_formats_sell_by_amount_lines_for_receipts(): void
     {
         $rep = $this->makeMobileUser();
