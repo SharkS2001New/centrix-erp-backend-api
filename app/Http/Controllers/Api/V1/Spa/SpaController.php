@@ -514,6 +514,12 @@ class SpaController extends Controller
 
     protected function scoped(Builder $query, Request $request): Builder
     {
+        $requestedBranch = $request->input('filter.branch_id', $request->input('branch_id'));
+        if ($requestedBranch !== null && $requestedBranch !== '') {
+            $branchId = (int) $requestedBranch;
+            $this->access->assertBranchInOrganization($request->user(), $branchId, $request);
+            $this->access->assertBranchAccess($request->user(), $branchId);
+        }
         $this->access->scopeOrganization($query, $request->user(), 'organization_id', $request);
         $this->access->applyBranchListFilter($query, $request->user(), $request);
         return $query;
@@ -523,6 +529,9 @@ class SpaController extends Controller
     {
         $limited = $this->access->branchId($request->user());
         if ($limited !== null) {
+            if ($requested !== null) {
+                $this->access->assertBranchAccess($request->user(), $requested);
+            }
             $this->access->assertBranchInOrganization($request->user(), $limited, $request);
             return $limited;
         }

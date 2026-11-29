@@ -178,3 +178,123 @@ ordinary products continuing through the existing quantity-based paths.
   do not weaken the reservation-state validation.
 - No commit or push was made. Oracle validation is still required before any
   code commit.
+
+## 2026-11-30 — Centrix AS Mobile IMEI intake and POS search
+
+- Added organization-setting-aware IMEI tracking on mobile product creation.
+  Opening shop/store quantities are derived from the number of registered
+  devices, with one unique 15-digit IMEI required per whole device.
+- Mobile opening stock and stock receiving now support one-at-a-time IMEI
+  capture plus CSV and `.xlsx` import. Device count and duplicate checks run
+  before submission; backend organization-wide uniqueness remains authoritative.
+- Added tenant- and branch-scoped available-device search to the serialized
+  inventory API. Mobile POS now finds available devices from product search by
+  full IMEI or the last four digits, then submits the selected unit ID through
+  the existing serialized checkout flow. Sold devices remain in audit/history
+  but are excluded from available-stock search and cannot be selected again.
+- Blocked quantity-only mobile stock reconciliation/editing for IMEI-tracked
+  products and hid mobile Stock Take when the organization IMEI setting is on.
+- Added focused Flutter tests for entry, duplicate validation, CSV import, and
+  the organization setting. Mobile tests passed (20 tests, including `.xlsx`
+  worksheet parsing), and targeted
+  `flutter analyze` reported no issues. Backend IMEI search and opening-stock
+  feature tests each passed (one test, four assertions); PHP syntax and
+  `git diff --check` passed.
+- No commit or push was made. Oracle validation remains required before any
+  code commit.
+
+## 2026-11-30 — Shop-only IMEI stock and rep visibility
+
+- Serialized opening-stock registration, receipt, existing-stock reconciliation,
+  and rep transfer now honor the organization's enabled stock locations. A
+  Shop-only organization cannot register or allocate a device in Store. The
+  mobile opening-stock and receive forms expose only serialized locations
+  enabled by the organization sales settings.
+- Mobile now provides exact-unit transfer and release controls for IMEI-tracked
+  products when sales-rep distribution is enabled. Its IMEI search results also
+  show the assigned rep. Backend and web transfer paths continue to use unit
+  IDs, preventing one device from being assigned to multiple reps.
+- Mobile focused tests passed (21 tests); targeted `flutter analyze` reported
+  no issues. Backend focused reconciliation, Shop-only restriction, checkout,
+  and exact-unit transfer tests passed. The transfer/owner-search regression
+  passed separately (13 assertions). PHP syntax and `git diff --check` passed.
+- The full serialized inventory suite passed 10 of 11 tests. The remaining
+  stocktake variance-resolution test received HTTP 404 at its resolve endpoint;
+  it is unrelated to the stock-location change. No commit or push was made.
+
+## 2026-11-30 — IMEI receipt and stocktake workflows
+
+- Added per-device IMEI entry and CSV/Excel import to the active manual and LPO
+  receipt screen. Tracked products require one record per whole device; the
+  server remains authoritative for organization-wide uniqueness. Ordinary
+  quantity-based products keep their existing receipt path.
+- Added serial scan counts to stocktake, persisted counted unit IDs, and added
+  a variance review that requires an approver to explicitly mark missing
+  registered devices Lost or Damaged. Unknown IMEIs must be received normally;
+  quantity reset cannot silently remove tracked devices.
+- Added a reversible nullable JSON migration for stocktake unit IDs and kept
+  the baseline schema snapshot consistent.
+- Added CSV import parsing that supports headers, quoted fields, and a UTF-8 BOM.
+  Focused frontend import tests passed (4 tests); targeted ESLint completed with
+  0 errors and 4 hook-dependency warnings in the receipt/stocktake screens.
+  PHP syntax checks for changed backend files and `git diff --check` passed.
+- Backend feature tests have not yet been rerun: a separate PHPUnit process
+  against the shared test database was active during this validation. Re-run
+  `DB_DATABASE=pos_erp_test php artisan test tests/Feature/SerializedInventoryTest.php`
+  only once the shared database is idle.
+- No commit or push was made.
+
+## 2026-11-30 — Verification addendum
+
+- Scoped stocktake IMEI hydration by the stocktake branch's organization to
+  preserve tenant boundaries when returning saved scan values.
+- The direct CSV-file import test now passes with the quoted-field/BOM parser
+  coverage: 5 focused tests total. Frontend lint remains at 0 errors and 4
+  hook-dependency warnings; PHP syntax and whitespace checks pass.
+- Backend feature tests remain unrun in this pass because another PHPUnit
+  process continued using the shared test database. Do not start a competing
+  run; repeat the focused serialized inventory test when it is idle.
+
+## 2026-11-30 — One-IMEI-per-device web entry
+
+- The user approved applying this to all web IMEI entry workflows while keeping
+  CSV/Excel import. Opening stock, receipts, stocktake, and existing-stock
+  reconciliation now add one primary IMEI at a time; free-form paste and
+  secondary-IMEI entry are removed from these web inputs.
+- CSV/Excel imports remain available with one IMEI per device row. Imports with
+  populated secondary-IMEI values are rejected with an actionable message, and
+  duplicate IMEIs within the submitted list are rejected before saving.
+- The backend/API continues to support existing secondary IMEI data for
+  compatibility; no backend behavior or stored data was changed.
+- Focused product-form and IMEI import tests passed: 12 tests. Targeted ESLint
+  reported 0 errors and the same 4 hook-dependency warnings in the receipt and
+  stocktake screens. `git diff --check` passed.
+
+## 2026-11-30 — Hide Stock Take for IMEI-enabled organizations
+
+- Per user clarification, Stock Take is hidden organization-wide when
+  `serialized_inventory_enabled` is on, including for quantity-based products
+  in that organization. Existing normal organizations retain Stock Take.
+- Added the shared feature check to sidebar navigation, direct route access,
+  the inventory dashboard quick links, and the stock-adjustment guide.
+- Verification passed: 44 focused route/nav/product/IMEI tests and
+  `git diff --check`. ESLint reported 0 errors and the same 4 existing
+  hook-dependency warnings in receiving and stocktake screens.
+
+## 2026-11-30 — End-to-end stock verification
+
+- Traced the serialized checkout regression to deferred checkout finalization
+  running after the sale had already been cancelled and its exact unit restored.
+  Finalization now exits for cancelled or expired sales, so stale/replayed
+  after-response work cannot deduct a restored device again.
+- Full serialized inventory feature test passed: 7 tests, 53 assertions. This
+  covers organization gating, opening-stock reconciliation, receipt intake,
+  exact-unit rep transfer/release, checkout and cancellation, and customer
+  return/reversal.
+- Ordinary quantity-based checkout regression passed: 1 test, 7 assertions.
+- A broader run also showed several unrelated existing fixture/permission/order
+  failures in `SalesCartCheckoutStockTest`; its targeted ordinary checkout test
+  passed. The full serialized suite and targeted standard checkout provide the
+  focused evidence for the two inventory modes.
+- No commit or push was made. Oracle validation is still required before any
+  code commit.

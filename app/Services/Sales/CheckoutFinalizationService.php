@@ -41,6 +41,10 @@ class CheckoutFinalizationService
         bool $deductStock,
         bool $runSideEffects,
     ): void {
+        if (in_array((string) $sale->status, ['cancelled', 'expired'], true)) {
+            return;
+        }
+
         $gate = $this->erp->gateForUser($user);
 
         // Mobile edit/append may defer prior-sale stock reverse until here so confirm is instant.

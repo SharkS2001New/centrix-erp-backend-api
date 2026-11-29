@@ -1903,6 +1903,40 @@ class MobileSalesApiTest extends TestCase
         $repOrderIds = collect($repRows)->pluck('id')->map(fn ($id) => (int) $id);
         $this->assertTrue($repOrderIds->contains($repSale->id));
         $this->assertFalse($repOrderIds->contains($otherSale->id));
+
+        $today = now()->toDateString();
+        $repReportRows = $this->withToken($repToken)
+            ->getJson('/api/v1/reports/sales-by-user?'.http_build_query([
+                'from_date' => $today,
+                'to_date' => $today,
+                'cashier_id' => $otherRep->id,
+                'per_page' => 50,
+            ]))
+            ->assertOk()
+            ->json('data');
+        $this->assertNotEmpty($repReportRows);
+        $this->assertSame(
+            [(int) $rep->id],
+            collect($repReportRows)->pluck('cashier_id')->map(fn ($id) => (int) $id)->unique()->values()->all(),
+            'Mobile sales users must only receive their own Sales by User row.',
+        );
+
+        $this->app['auth']->forgetGuards();
+        $adminReportRows = $this->withToken($adminToken)
+            ->getJson('/api/v1/reports/sales-by-user?'.http_build_query([
+                'from_date' => $today,
+                'to_date' => $today,
+                'cashier_id' => $otherRep->id,
+                'per_page' => 50,
+            ]))
+            ->assertOk()
+            ->json('data');
+        $this->assertNotEmpty($adminReportRows);
+        $this->assertSame(
+            [(int) $otherRep->id],
+            collect($adminReportRows)->pluck('cashier_id')->map(fn ($id) => (int) $id)->unique()->values()->all(),
+            'Admins must be able to filter Sales by User to another cashier.',
+        );
     }
 
     public function test_mobile_eod_and_cashier_lookup_are_scoped_for_non_admins(): void

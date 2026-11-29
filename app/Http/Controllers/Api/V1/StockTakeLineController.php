@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Concerns\ScopesViaParentOrganization;
 use App\Models\StockTakeLine;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class StockTakeLineController extends BaseResourceController
 {
@@ -36,10 +37,12 @@ class StockTakeLineController extends BaseResourceController
             })
             ->select([
                 'stock_take_lines.*',
+                'b.organization_id as stock_take_organization_id',
                 'p.product_name',
                 'p.unit_id',
                 'p.subcategory_id',
                 'p.sell_by_amount',
+                'p.track_imei',
                 'u.full_name as uom_name',
                 'u.conversion_factor',
                 'u.small_packaging_label',
@@ -87,6 +90,34 @@ class StockTakeLineController extends BaseResourceController
         $this->applyListOrdering($request, $query, 'p.product_name', 'asc');
         $query->orderBy('stock_take_lines.stock_location');
 
-        return response()->json($query->paginate($perPage));
+        $paginator = $query->paginate($perPage);
+        $lines = collect($paginator->items());
+        $countedUnitIds = $lines
+            ->flatMap(fn ($line) => (array) ($line->counted_serial_unit_ids ?? []))
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0)
+            ->unique()
+            ->values();
+        $organizationIds = $lines
+            ->pluck('stock_take_organization_id')
+            ->filter()
+            ->unique()
+            ->values();
+        $primaryImeis = $countedUnitIds->isEmpty()
+            ? collect()
+            : DB::table('serialized_inventory_identifiers')
+                ->whereIn('organization_id', $organizationIds)
+                ->whereIn('unit_id', $countedUnitIds)
+                ->where('slot', 1)
+                ->pluck('imei', 'unit_id');
+
+        foreach ($lines as $line) {
+            $line->counted_serial_imeis = collect((array) ($line->counted_serial_unit_ids ?? []))
+                ->map(fn ($id) => $primaryImeis->get((int) $id))
+                ->filter()
+                ->values();
+        }
+
+        return response()->json($paginator);
     }
 }

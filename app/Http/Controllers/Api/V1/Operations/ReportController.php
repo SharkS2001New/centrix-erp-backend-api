@@ -73,7 +73,21 @@ class ReportController extends Controller
             $query->where('id', $user->id);
         }
 
-        if (! $access->isOrgWide($user)) {
+        if ($request->filled('branch_id')) {
+            $requestedBranchId = (int) $request->input('branch_id');
+            $access->assertBranchInOrganization($user, $requestedBranchId, $request);
+            if (! $access->isOrgWide($user)) {
+                abort_unless(
+                    $requestedBranchId === $access->branchId($user),
+                    403,
+                    'You do not have access to this branch.',
+                );
+            }
+            $query->where(function ($inner) use ($requestedBranchId) {
+                $inner->where('branch_id', $requestedBranchId)
+                    ->orWhere('access_scope', 'org');
+            });
+        } elseif (! $access->isOrgWide($user)) {
             $branchId = $access->branchId($user);
             if ($branchId !== null) {
                 $query->where(function ($inner) use ($branchId) {
@@ -106,15 +120,15 @@ class ReportController extends Controller
             });
         }
 
-        $perPage = min((int) $request->input('per_page', 50), 50);
-        $rows = $query
+        $perPage = min(max((int) $request->input('per_page', 50), 1), 50);
+        $page = max((int) $request->input('page', 1), 1);
+        $paginator = $query
             ->orderByRaw('CASE WHEN full_name IS NULL OR full_name = ? THEN 1 ELSE 0 END', [''])
             ->orderBy('full_name')
             ->orderBy('username')
-            ->limit($perPage)
-            ->get(['id', 'full_name', 'username']);
+            ->paginate($perPage, ['id', 'full_name', 'username'], 'page', $page);
 
-        return response()->json(['data' => $rows]);
+        return response()->json($paginator->toArray());
     }
 
     /** Report catalog for ERP clients (bootstrap UI). */
@@ -820,6 +834,10 @@ class ReportController extends Controller
     public function salesByUser(Request $request)
     {
         $filters = $this->filters($request);
+        $user = $request->user();
+        if ($user && $this->isMobileRequest($request) && ! $this->canViewOtherCashiers($user)) {
+            $filters['cashier_id'] = (int) $user->id;
+        }
 
         return response()->json($this->reportFromViewOverall(
             'v_sales_by_user',

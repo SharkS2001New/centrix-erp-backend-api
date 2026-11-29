@@ -683,8 +683,14 @@ class SalesReportsTest extends TestCase
 
     public function test_report_filter_cashiers_lists_users_without_query(): void
     {
-        $response = $this->getJson('/api/v1/reports/filter-cashiers?per_page=50')
-            ->assertOk();
+        $response = $this->getJson('/api/v1/reports/filter-cashiers?per_page=50&page=1')
+            ->assertOk()
+            ->assertJsonStructure([
+                'current_page',
+                'last_page',
+                'per_page',
+                'total',
+            ]);
 
         $ids = collect($response->json('data'))->pluck('id')->map(fn ($id) => (int) $id);
         $this->assertNotEmpty($ids);

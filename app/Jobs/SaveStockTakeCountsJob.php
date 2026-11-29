@@ -3,8 +3,8 @@
 namespace App\Jobs;
 
 use App\Models\BackgroundTask;
-use App\Models\StockTakeLine;
 use App\Models\StockTakeSession;
+use App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController;
 use App\Services\Background\BackgroundTaskService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -21,7 +21,10 @@ class SaveStockTakeCountsJob implements ShouldQueue
         public string $taskId,
     ) {}
 
-    public function handle(BackgroundTaskService $tasks): void
+    public function handle(
+        BackgroundTaskService $tasks,
+        StockTakeOperationsController $operations,
+    ): void
     {
         $task = BackgroundTask::query()->find($this->taskId);
         if ($task === null || ! $tasks->markRunning($task)) {
@@ -40,43 +43,10 @@ class SaveStockTakeCountsJob implements ShouldQueue
                 throw new InvalidArgumentException('Session already completed.');
             }
 
-            $allowedIds = StockTakeLine::query()
-                ->where('session_id', $sessionId)
-                ->pluck('id')
-                ->map(fn ($id) => (int) $id)
-                ->all();
-            $allowedMap = array_fill_keys($allowedIds, true);
-
-            $updated = 0;
-            $total = count($lines);
-
-            foreach ($lines as $index => $line) {
-                if (! is_array($line)) {
-                    continue;
-                }
-
-                $lineId = (int) ($line['id'] ?? 0);
-                if ($lineId <= 0 || ! isset($allowedMap[$lineId])) {
-                    continue;
-                }
-
-                StockTakeLine::query()
-                    ->where('id', $lineId)
-                    ->update([
-                        'counted_quantity' => (float) ($line['counted_quantity'] ?? 0),
-                        'is_counted' => true,
-                    ]);
-                $updated++;
-
-                if ($total > 0 && ($index + 1) % max(1, (int) floor($total / 20)) === 0) {
-                    $tasks->updateProgress($task, (int) floor((($index + 1) / $total) * 100));
-                }
-            }
-
-            $tasks->markCompleted($task, [
-                'session_id' => $sessionId,
-                'updated' => $updated,
-            ]);
+            $tasks->updateProgress($task, 10);
+            $result = $operations->saveCountsSync($session, $lines);
+            $tasks->updateProgress($task, 95);
+            $tasks->markCompleted($task, $result);
         } catch (\Throwable $e) {
             Log::warning('SaveStockTakeCountsJob failed', [
                 'task_id' => $this->taskId,

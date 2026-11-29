@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Models\CurrentStock;
 use App\Models\Product;
 use App\Models\Sale;
+use App\Models\StockTakeLine;
+use App\Models\StockTakeSession;
 use App\Models\User;
 use App\Services\Inventory\SerializedInventoryService;
 use App\Services\Sales\MobileSalesService;
@@ -73,6 +75,11 @@ class SerializedInventoryTest extends TestCase
 
     public function test_existing_stock_reconciliation_requires_exact_branch_location_counts(): void
     {
+        $organization = $this->admin->organization;
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['allow_sell_from_shop'] = true;
+        $settings['sales']['allow_sell_from_store'] = true;
+        $organization->update(['module_settings' => $settings]);
         $this->setStock(2, 1);
         $inventory = app(SerializedInventoryService::class);
         $rows = [
@@ -165,6 +172,172 @@ class SerializedInventoryTest extends TestCase
             'serial_units' => [['imei' => '444444444444444']],
         ])->assertUnprocessable()
             ->assertJsonValidationErrors(['imei']);
+    }
+
+    public function test_product_creation_accepts_one_imei_for_each_opening_device(): void
+    {
+        $code = 'SERIAL-OPEN-'.uniqid();
+
+        $response = $this->postJson('/api/v1/products', [
+            'product_code' => $code,
+            'product_name' => 'Serialized opening stock test phone',
+            'subcategory_id' => $this->product->subcategory_id,
+            'unit_id' => $this->product->unit_id,
+            'vat_id' => $this->product->vat_id,
+            'unit_price' => 500,
+            'manage_stock' => true,
+            'track_imei' => true,
+            'opening_stock' => [
+                'branch_id' => $this->branchId,
+                'shop_quantity' => 2,
+                'store_quantity' => 0,
+                'shop_units' => [
+                    ['imei' => '121212121212121'],
+                    ['imei' => '131313131313131'],
+                ],
+                'store_units' => [],
+            ],
+        ])->assertCreated();
+
+        $this->assertDatabaseCount('serialized_inventory_units', 2);
+        $this->assertDatabaseHas('serialized_inventory_identifiers', [
+            'organization_id' => $this->admin->organization_id,
+            'normalized_imei' => '121212121212121',
+        ]);
+        $this->assertSame(
+            2.0,
+            (float) CurrentStock::query()
+                ->where('product_code', $code)
+                ->where('branch_id', $this->branchId)
+                ->value('shop_quantity'),
+        );
+    }
+
+    public function test_shop_only_organization_can_only_register_serialized_units_in_shop(): void
+    {
+        $organization = $this->admin->organization;
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['retail_shop_wholesale_store_stock'] = false;
+        $settings['sales']['allow_sell_from_shop'] = true;
+        $settings['sales']['allow_sell_from_store'] = false;
+        $organization->update(['module_settings' => $settings]);
+        $this->setStock(0, 0);
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => 'SERIAL-STORE-'.uniqid(),
+            'product_name' => 'Serialized store-only opening stock test',
+            'subcategory_id' => $this->product->subcategory_id,
+            'unit_id' => $this->product->unit_id,
+            'vat_id' => $this->product->vat_id,
+            'unit_price' => 500,
+            'manage_stock' => true,
+            'track_imei' => true,
+            'opening_stock' => [
+                'branch_id' => $this->branchId,
+                'shop_quantity' => 0,
+                'store_quantity' => 1,
+                'shop_units' => [],
+                'store_units' => [['imei' => '141414141414141']],
+            ],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['stock_location']);
+
+        $this->assertDatabaseCount('serialized_inventory_units', 0);
+    }
+
+    public function test_imei_search_finds_last_four_digits_and_excludes_sold_devices_from_available_stock(): void
+    {
+        $this->setStock(2, 0);
+        $units = app(SerializedInventoryService::class)->reconcileExistingStock(
+            $this->product->fresh(),
+            $this->admin,
+            [
+                ['imei' => '111111111112345', 'branch_id' => $this->branchId, 'stock_location' => 'shop'],
+                ['imei' => '222222222222345', 'branch_id' => $this->branchId, 'stock_location' => 'shop'],
+            ],
+        );
+        DB::table('serialized_inventory_units')
+            ->where('id', $units[1]->id)
+            ->update(['status' => 'sold']);
+
+        $this->getJson('/api/v1/inventory/serialized-units?branch_id='.$this->branchId.'&q=2345&status=available')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.imei', '111111111112345')
+            ->assertJsonPath('data.0.product_name', $this->product->product_name);
+    }
+
+    public function test_serial_stock_take_counts_devices_and_requires_missing_unit_disposition(): void
+    {
+        $this->setStock(2, 0);
+        $units = app(SerializedInventoryService::class)->reconcileExistingStock(
+            $this->product->fresh(),
+            $this->admin,
+            [
+                ['imei' => '101010101010101', 'branch_id' => $this->branchId, 'stock_location' => 'shop'],
+                ['imei' => '202020202020202', 'branch_id' => $this->branchId, 'stock_location' => 'shop'],
+            ],
+        );
+        $session = StockTakeSession::query()->create([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'session_code' => 'ST-SERIAL-'.uniqid(),
+            'status' => 'in_progress',
+            'stock_location' => 'shop',
+            'started_by' => $this->admin->id,
+        ]);
+        $line = StockTakeLine::query()->create([
+            'session_id' => $session->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'system_quantity' => 2,
+            'counted_quantity' => 2,
+            'is_counted' => false,
+        ]);
+
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/save-counts", [
+            'lines' => [[
+                'id' => $line->id,
+                'counted_quantity' => 1,
+                'counted_imeis' => ['999999999999999'],
+            ]],
+        ])->assertUnprocessable()->assertJsonValidationErrors(['counted_imeis']);
+
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/save-counts", [
+            'lines' => [[
+                'id' => $line->id,
+                'counted_quantity' => 1,
+                'counted_imeis' => ['101010101010101'],
+            ]],
+        ])->assertOk();
+
+        $variance = $this->getJson("/api/v1/inventory/stock-take/{$session->id}/serial-variances")
+            ->assertOk()
+            ->assertJsonPath('variances.0.missing_devices.0.imei', '202020202020202')
+            ->json('variances.0.missing_devices.0');
+
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/resolve-missing-serials", [
+            'dispositions' => [[
+                'line_id' => $line->id,
+                'unit_id' => $variance['id'],
+                'disposition' => 'damaged',
+            ]],
+        ])->assertOk()->assertJsonPath('resolved', 1);
+
+        $this->assertSame(1.0, $this->stockQuantity('shop'));
+        $this->assertDatabaseHas('serialized_inventory_units', [
+            'id' => $variance['id'],
+            'status' => 'damaged',
+            'assigned_user_id' => null,
+        ]);
+
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/complete")
+            ->assertOk()
+            ->assertJsonPath('status', 'completed');
+        $this->assertDatabaseHas('serialized_inventory_units', [
+            'id' => $units[0]->id,
+            'status' => 'available',
+        ]);
     }
 
     public function test_checkout_consumes_only_the_selected_serial_unit(): void
@@ -279,6 +452,30 @@ class SerializedInventoryTest extends TestCase
         ])->assertCreated()
             ->assertJsonPath('units.0.status', 'allocated')
             ->assertJsonPath('units.0.assigned_user_id', $rep->id);
+
+        $otherRep = User::query()->create([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'role_id' => $this->admin->role_id,
+            'username' => 'serial_rep_other_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Another Serialized Stock Rep',
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'is_mobile_user' => true,
+            'is_active' => true,
+        ]);
+        $this->postJson('/api/v1/sales/rep-stock-allocations/serialized', [
+            'branch_id' => $this->branchId,
+            'user_id' => $otherRep->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'unit_ids' => [$unit->id],
+        ])->assertUnprocessable()->assertJsonValidationErrors(['unit_ids']);
+
+        $this->getJson('/api/v1/inventory/serialized-units?branch_id='.$this->branchId.'&q=8888')
+            ->assertOk()
+            ->assertJsonPath('data.0.assigned_user.id', $rep->id);
 
         $this->assertDatabaseHas('sales_rep_stock_allocations', [
             'organization_id' => $this->admin->organization_id,

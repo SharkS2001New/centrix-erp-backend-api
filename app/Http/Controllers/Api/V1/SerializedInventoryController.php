@@ -25,11 +25,11 @@ class SerializedInventoryController extends Controller
         $actor = $request->user();
         abort_unless($actor, 401);
         $filters = $request->validate([
-            'product_code' => ['required', 'string', 'max:100'],
+            'product_code' => ['nullable', 'required_without:q', 'string', 'max:100'],
             'branch_id' => ['nullable', 'integer', 'min:1'],
-            'stock_location' => ['required', 'in:shop,store'],
+            'stock_location' => ['nullable', 'required_with:product_code', 'in:shop,store'],
             'status' => ['nullable', 'in:available,allocated,reserved,sold,damaged,lost'],
-            'q' => ['nullable', 'string', 'max:100'],
+            'q' => ['nullable', 'required_without:product_code', 'string', 'max:100'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
         ]);
         $organizationId = (int) $this->access->organizationId($actor, $request);
@@ -40,15 +40,33 @@ class SerializedInventoryController extends Controller
             ]);
         }
         $this->access->assertBranchInOrganization($actor, $branchId, $request);
-        $product = $this->product($organizationId, (string) $filters['product_code']);
-        $this->inventory->assertTrackedProduct($product);
-
         $query = SerializedInventoryUnit::query()
             ->where('organization_id', $organizationId)
             ->where('branch_id', $branchId)
-            ->where('product_code', $product->product_code)
-            ->where('stock_location', $filters['stock_location'])
             ->with(['identifiers', 'assignedUser:id,full_name,username']);
+
+        if (! empty($filters['product_code'])) {
+            $product = $this->product($organizationId, (string) $filters['product_code']);
+            $this->inventory->assertTrackedProduct($product);
+            $query->where('product_code', $product->product_code)
+                ->where('stock_location', $filters['stock_location']);
+        } else {
+            $digits = preg_replace('/\D+/', '', (string) $filters['q']) ?? '';
+            if (strlen($digits) < 4) {
+                throw ValidationException::withMessages([
+                    'q' => ['Enter at least four IMEI digits.'],
+                ]);
+            }
+            $query->whereIn('product_code', Product::query()
+                ->where('organization_id', $organizationId)
+                ->where('track_imei', true)
+                ->select('product_code'))
+                ->whereHas('identifiers', static fn ($identifiers) => $identifiers
+                    ->where('normalized_imei', 'like', "%{$digits}%"));
+            if (! empty($filters['stock_location'])) {
+                $query->where('stock_location', $filters['stock_location']);
+            }
+        }
 
         if (! $actor->is_admin) {
             if ($this->allocations->enabledFor($actor)) {
@@ -60,15 +78,26 @@ class SerializedInventoryController extends Controller
         } elseif (! empty($filters['status'])) {
             $query->where('status', $filters['status']);
         }
-        if ($search = trim((string) ($filters['q'] ?? ''))) {
+        if (! empty($filters['product_code']) &&
+            ($search = trim((string) ($filters['q'] ?? '')))) {
             $query->whereHas('identifiers', static fn ($identifiers) => $identifiers
                 ->where('imei', 'like', "%{$search}%"));
         }
 
-        return response()->json($query
+        $page = $query
             ->orderBy('id')
-            ->paginate((int) ($filters['per_page'] ?? 50))
-            ->through(fn (SerializedInventoryUnit $unit) => $this->present($unit)));
+            ->paginate((int) ($filters['per_page'] ?? 50));
+        $productNames = Product::query()
+            ->where('organization_id', $organizationId)
+            ->whereIn('product_code', $page->getCollection()->pluck('product_code'))
+            ->pluck('product_name', 'product_code');
+
+        return response()->json($page->through(function (SerializedInventoryUnit $unit) use ($productNames): array {
+            return [
+                ...$this->present($unit),
+                'product_name' => $productNames[$unit->product_code] ?? null,
+            ];
+        }));
     }
 
     public function reconcile(Request $request, string $productCode)

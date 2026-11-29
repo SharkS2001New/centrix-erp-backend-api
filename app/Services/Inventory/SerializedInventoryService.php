@@ -12,6 +12,7 @@ use App\Models\SalesRepStockAllocation;
 use App\Models\SerializedInventoryIdentifier;
 use App\Models\SerializedInventoryMovement;
 use App\Models\SerializedInventoryUnit;
+use App\Models\StockTakeSession;
 use App\Models\User;
 use App\Services\Erp\CapabilityGate;
 use Illuminate\Support\Collection;
@@ -88,7 +89,7 @@ class SerializedInventoryService
     ): Collection {
         $this->assertTrackedProduct($product);
         $this->assertBranchForProduct($product, $branchId);
-        $this->assertLocation($location);
+        $this->assertLocationEnabledForOrganization((int) $product->organization_id, $location);
 
         return collect($rows)->map(function (array $row) use (
             $product,
@@ -120,6 +121,132 @@ class SerializedInventoryService
     }
 
     /**
+     * Resolve scanned identifiers to active devices for one stock-take line.
+     *
+     * @param  list<string>  $imeis
+     * @return list<int>
+     */
+    public function resolveStockTakeImeis(
+        Product $product,
+        int $branchId,
+        string $location,
+        array $imeis,
+    ): array {
+        $this->assertTrackedProduct($product);
+        $this->assertBranchForProduct($product, $branchId);
+        $this->assertLocation($location);
+
+        $normalized = [];
+        foreach ($imeis as $index => $imei) {
+            $normalized[] = $this->normalizeImei($imei, "counted_imeis.{$index}");
+        }
+        if (count($normalized) !== count(array_unique($normalized))) {
+            throw ValidationException::withMessages([
+                'counted_imeis' => ['A device IMEI can only be counted once.'],
+            ]);
+        }
+
+        if ($normalized === []) {
+            return [];
+        }
+
+        $identifiers = DB::table('serialized_inventory_identifiers as sii')
+            ->join('serialized_inventory_units as siu', 'siu.id', '=', 'sii.unit_id')
+            ->where('sii.organization_id', (int) $product->organization_id)
+            ->whereIn('sii.normalized_imei', $normalized)
+            ->orderBy('siu.id')
+            ->lockForUpdate()
+            ->get([
+                'sii.normalized_imei',
+                'siu.id as unit_id',
+                'siu.product_code',
+                'siu.branch_id',
+                'siu.stock_location',
+                'siu.status',
+            ]);
+
+        if ($identifiers->count() !== count($normalized)) {
+            throw ValidationException::withMessages([
+                'counted_imeis' => ['Unknown IMEIs must be entered through stock receiving before they can be counted.'],
+            ]);
+        }
+
+        $unitIds = [];
+        foreach ($identifiers as $identifier) {
+            if ((string) $identifier->product_code !== (string) $product->product_code
+                || (int) $identifier->branch_id !== $branchId
+                || (string) $identifier->stock_location !== $location
+                || ! in_array((string) $identifier->status, ['available', 'allocated'], true)) {
+                throw ValidationException::withMessages([
+                    'counted_imeis' => ['A scanned device is not active for this product, branch, and stock location.'],
+                ]);
+            }
+            $unitIds[] = (int) $identifier->unit_id;
+        }
+
+        if (count($unitIds) !== count(array_unique($unitIds))) {
+            throw ValidationException::withMessages([
+                'counted_imeis' => ['Use only one IMEI identifier for each physical device.'],
+            ]);
+        }
+
+        return $unitIds;
+    }
+
+    public function markStockTakeUnitUnaccounted(
+        int $unitId,
+        int $organizationId,
+        StockTakeSession $session,
+        User $actor,
+        string $disposition,
+    ): SerializedInventoryUnit {
+        if (! in_array($disposition, ['lost', 'damaged'], true)) {
+            throw new InvalidArgumentException('Stock take disposition must be lost or damaged.');
+        }
+
+        $unit = $this->lockUnits([$unitId], $organizationId)->sole();
+        if ((int) $unit->branch_id !== (int) $session->branch_id
+            || ! in_array($unit->status, ['available', 'allocated'], true)) {
+            throw ValidationException::withMessages([
+                'dispositions' => ['A missing device is no longer active at this branch. Refresh and recount stock.'],
+            ]);
+        }
+
+        $fromUserId = $unit->assigned_user_id ? (int) $unit->assigned_user_id : null;
+        if ($unit->status === 'allocated' && $fromUserId === null) {
+            throw new InvalidArgumentException('An allocated device must have an assigned sales representative.');
+        }
+        if ($unit->status === 'allocated') {
+            $allocation = SalesRepStockAllocation::query()
+                ->where('organization_id', $organizationId)
+                ->where('branch_id', $unit->branch_id)
+                ->where('product_code', $unit->product_code)
+                ->where('stock_location', $unit->stock_location)
+                ->where('user_id', $fromUserId)
+                ->first();
+            if (! $allocation) {
+                throw new InvalidArgumentException('The assigned device has no matching sales-rep stock allocation.');
+            }
+            app(SalesRepStockAllocationService::class)->release($actor, $allocation, 1);
+        }
+
+        $unit->update([
+            'status' => $disposition,
+            'assigned_user_id' => null,
+        ]);
+        $this->recordMovement($unit, $disposition, [
+            'from_branch_id' => (int) $unit->branch_id,
+            'from_location' => (string) $unit->stock_location,
+            'from_user_id' => $fromUserId,
+            'reference_type' => 'stock_take_session',
+            'reference_id' => (int) $session->id,
+            'created_by' => (int) $actor->id,
+        ]);
+
+        return $unit->fresh('identifiers');
+    }
+
+    /**
      * @param  list<array{imei: string, imei_2: ?string, branch_id: int, stock_location: string, assigned_user_id: ?int}>  $rows
      * @return Collection<int, SerializedInventoryUnit>
      */
@@ -139,7 +266,9 @@ class SerializedInventoryService
             ]);
         }
 
-        return DB::transaction(function () use ($product, $actor, $rows) {
+        $availableLocations = $this->availableStockLocationsForOrganization((int) $product->organization_id);
+
+        return DB::transaction(function () use ($product, $actor, $rows, $availableLocations) {
             $currentRows = CurrentStock::query()
                 ->where('product_code', $product->product_code)
                 ->whereIn(
@@ -187,6 +316,7 @@ class SerializedInventoryService
                 $location = (string) $row['stock_location'];
                 $assignedUserId = $row['assigned_user_id'] ?? null;
                 $this->assertLocation($location);
+                $this->assertLocationInAvailableLocations($location, $availableLocations);
                 $branchIds[$branchId] = true;
                 $stockKey = $this->stockKey($branchId, $location);
                 $actualStock[$stockKey] = ($actualStock[$stockKey] ?? 0) + 1;
@@ -266,7 +396,7 @@ class SerializedInventoryService
         string $productCode,
         string $location,
     ): Collection {
-        $this->assertLocation($location);
+        $this->assertLocationEnabledForOrganization((int) $actor->organization_id, $location);
         $query = SerializedInventoryUnit::query()
             ->where('organization_id', $organizationId)
             ->where('branch_id', $branchId)
@@ -776,6 +906,23 @@ class SerializedInventoryService
             && $units->every(static fn (SerializedInventoryUnit $unit): bool => $unit->status === 'sold')) {
             return;
         }
+        if ($referenceType === 'stock_take_session'
+            && $change < 0
+            && $transactionType === 'STOCK_TAKE'
+            && $units->every(static fn (SerializedInventoryUnit $unit): bool => in_array(
+                $unit->status,
+                ['lost', 'damaged'],
+                true,
+            ))
+            && $units->every(static fn (SerializedInventoryUnit $unit): bool => SerializedInventoryMovement::query()
+                ->where('organization_id', $organizationId)
+                ->where('unit_id', $unit->id)
+                ->where('movement_type', $unit->status)
+                ->where('reference_type', $referenceType)
+                ->where('reference_id', $referenceId)
+                ->exists())) {
+            return;
+        }
 
         throw new InvalidArgumentException(
             'This stock operation is not available for IMEI-tracked products. Use a serialized inventory workflow.',
@@ -906,6 +1053,41 @@ class SerializedInventoryService
         if (! in_array($location, ['shop', 'store'], true)) {
             throw ValidationException::withMessages([
                 'stock_location' => ['Choose either Shop or Store.'],
+            ]);
+        }
+    }
+
+    /**
+     * @return list<string>
+     */
+    protected function availableStockLocationsForOrganization(int $organizationId): array
+    {
+        $organization = Organization::query()->findOrFail($organizationId);
+        $storedSales = is_array($organization->module_settings['sales'] ?? null)
+            ? $organization->module_settings['sales']
+            : [];
+        $sales = array_merge(config('erp.module_settings_defaults.sales', []), $storedSales);
+
+        return StockLocationResolver::availableLocations($sales);
+    }
+
+    protected function assertLocationEnabledForOrganization(int $organizationId, string $location): void
+    {
+        $this->assertLocation($location);
+        $this->assertLocationInAvailableLocations(
+            $location,
+            $this->availableStockLocationsForOrganization($organizationId),
+        );
+    }
+
+    /**
+     * @param  list<string>  $availableLocations
+     */
+    protected function assertLocationInAvailableLocations(string $location, array $availableLocations): void
+    {
+        if (! in_array($location, $availableLocations, true)) {
+            throw ValidationException::withMessages([
+                'stock_location' => [ucfirst($location).' stock is not enabled for this organization.'],
             ]);
         }
     }

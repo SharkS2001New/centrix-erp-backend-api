@@ -282,6 +282,23 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('stock-take/{sessionId}/complete', [\App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController::class, 'complete']);
         });
 
+    Route::middleware([
+        'erp.module:inventory',
+        'erp.permission:inventory.stock_take.view|inventory.stock_take.create|inventory.stock_take.approve|inventory.manage',
+    ])->prefix('inventory')->group(function () {
+        Route::get('stock-take/{sessionId}/serial-variances', [\App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController::class, 'serialVariances']);
+    });
+
+    Route::middleware([
+        'erp.module:inventory',
+        'erp.permission:inventory.stock_take.create|inventory.stock_take.approve|inventory.manage',
+    ])
+        ->prefix('inventory')
+        ->post('stock-take/{sessionId}/resolve-missing-serials', [
+            \App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController::class,
+            'resolveMissingSerials',
+        ]);
+
     Route::middleware(['erp.module:inventory', 'erp.permission:inventory.stock_take.reset'])
         ->prefix('inventory')
         ->group(function () {

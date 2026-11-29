@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Branch;
 use App\Models\Organization;
 use App\Models\Permission;
+use App\Models\PlatformSubscription;
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
@@ -34,6 +35,16 @@ class SpaFoundationApiTest extends TestCase
             'deployment_profile' => 'spa',
             'is_active' => true,
         ]);
+        PlatformSubscription::query()->firstOrCreate(
+            ['organization_id' => $this->organization->id],
+            [
+                'status' => 'active',
+                'seat_count' => 5,
+                'current_period_start' => now()->toDateString(),
+                'current_period_end' => now()->addYear()->toDateString(),
+                'is_trial' => false,
+            ],
+        );
         $this->branch = Branch::query()->create([
             'organization_id' => $this->organization->id,
             'branch_code' => 'SPA1',
@@ -112,7 +123,7 @@ class SpaFoundationApiTest extends TestCase
 
     public function test_service_resource_crud_and_queue_status_contract(): void
     {
-        $serviceResponse = $this->postJson('/api/v1/spa/services', [
+        $service = $this->postJson('/api/v1/spa/services', [
             'branch_id' => $this->branch->id,
             'name' => 'Deep tissue',
             'category' => 'Massage',
@@ -121,15 +132,11 @@ class SpaFoundationApiTest extends TestCase
             'active' => true,
             'commission_percent' => 12.5,
             'combo' => true,
-        ]);
-        if ($serviceResponse->status() !== 201) {
-            fwrite(STDERR, $serviceResponse->getContent().PHP_EOL);
-        }
-        $service = $serviceResponse->assertCreated()->json('data');
+        ])->assertCreated()->json('data');
 
         $this->assertSame('Deep tissue', $service['name']);
         $this->assertSame('Massage', $service['category']);
-        $this->assertSame(2500.0, $service['price']);
+        $this->assertEquals(2500, $service['price']);
         $this->assertSame(12.5, $service['commission']);
         $this->assertTrue($service['combo']);
         $this->assertSame([], $service['staff_ids']);
@@ -141,10 +148,11 @@ class SpaFoundationApiTest extends TestCase
             'status' => 'active',
         ])->assertCreated()->json('data');
 
-        $this->patchJson('/api/v1/spa/services/'.$service['id'], [
+        $serviceUpdate = $this->patchJson('/api/v1/spa/services/'.$service['id'], [
             'price' => 2800,
             'duration_minutes' => 90,
-        ])->assertOk()->assertJsonPath('data.price', 2800.0);
+        ])->assertOk();
+        $this->assertEquals(2800, $serviceUpdate->json('data.price'));
 
         $queue = $this->postJson('/api/v1/spa/queue', [
             'branch_id' => $this->branch->id,

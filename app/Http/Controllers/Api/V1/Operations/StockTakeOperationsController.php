@@ -13,6 +13,7 @@ use App\Models\CurrentStock;
 use App\Models\Product;
 use App\Models\StockTakeLine;
 use App\Models\StockTakeSession;
+use App\Models\SerializedInventoryUnit;
 use App\Models\User;
 use App\Services\Accounting\StockTakeJournalService;
 use App\Services\Background\BackgroundTaskService;
@@ -22,6 +23,7 @@ use App\Services\Erp\ErpContext;
 use App\Services\Inventory\StockTakeApprovalService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 
 class StockTakeOperationsController extends Controller
@@ -71,6 +73,8 @@ class StockTakeOperationsController extends Controller
             'lines' => ['required', 'array', 'min:1', 'max:5000'],
             'lines.*.id' => ['required', 'integer'],
             'lines.*.counted_quantity' => ['required', 'numeric'],
+            'lines.*.counted_imeis' => ['sometimes', 'array', 'max:5000'],
+            'lines.*.counted_imeis.*' => ['string'],
         ]);
 
         $session = $this->findScopedStockTakeSession($sessionId, $request->user());
@@ -101,33 +105,210 @@ class StockTakeOperationsController extends Controller
     /** @param  list<array{id: int, counted_quantity: float|int|string}>  $lines */
     public function saveCountsSync(StockTakeSession $session, array $lines): array
     {
-        $allowedIds = StockTakeLine::query()
-            ->where('session_id', $session->id)
-            ->pluck('id')
-            ->map(fn ($id) => (int) $id)
-            ->all();
-        $allowedMap = array_fill_keys($allowedIds, true);
+        return DB::transaction(function () use ($session, $lines) {
+            $branchOrganizationId = (int) DB::table('branches')
+                ->where('id', $session->branch_id)
+                ->value('organization_id');
+            $organizationId = (int) ($session->organization_id ?? $branchOrganizationId);
+            $updated = 0;
 
-        $updated = 0;
-        foreach ($lines as $line) {
-            $lineId = (int) ($line['id'] ?? 0);
-            if ($lineId <= 0 || ! isset($allowedMap[$lineId])) {
-                continue;
+            foreach ($lines as $data) {
+                $lineId = (int) ($data['id'] ?? 0);
+                $line = StockTakeLine::query()
+                    ->where('session_id', $session->id)
+                    ->whereKey($lineId)
+                    ->lockForUpdate()
+                    ->first();
+                if (! $line) {
+                    continue;
+                }
+
+                $product = Product::query()
+                    ->where('organization_id', $organizationId)
+                    ->where('product_code', $line->product_code)
+                    ->first(['organization_id', 'product_code', 'manage_stock', 'track_imei']);
+                $countedQuantity = (float) ($data['counted_quantity'] ?? 0);
+                $update = [
+                    'counted_quantity' => $countedQuantity,
+                    'is_counted' => true,
+                ];
+
+                if ($product?->track_imei) {
+                    $imeis = $data['counted_imeis'] ?? null;
+                    if (! is_array($imeis)) {
+                        throw ValidationException::withMessages([
+                            'counted_imeis' => ['Scan or import the IMEIs for this tracked product.'],
+                        ]);
+                    }
+                    if (abs($countedQuantity - round($countedQuantity)) > 0.0001) {
+                        throw ValidationException::withMessages([
+                            'counted_quantity' => ['IMEI-tracked stock must be counted in whole devices.'],
+                        ]);
+                    }
+
+                    $unitIds = app(\App\Services\Inventory\SerializedInventoryService::class)
+                        ->resolveStockTakeImeis(
+                            $product,
+                            (int) $session->branch_id,
+                            (string) $line->stock_location,
+                            $imeis,
+                        );
+                    if (count($unitIds) !== (int) round($countedQuantity)) {
+                        throw ValidationException::withMessages([
+                            'counted_imeis' => ['Enter one IMEI for each whole device counted.'],
+                        ]);
+                    }
+                    $update['counted_serial_unit_ids'] = $unitIds;
+                } elseif (! empty($data['counted_imeis'])) {
+                    throw ValidationException::withMessages([
+                        'counted_imeis' => ['IMEI counts are only available for IMEI-tracked products.'],
+                    ]);
+                }
+
+                $line->update($update);
+                $updated++;
+            }
+
+            return [
+                'session_id' => $session->id,
+                'updated' => $updated,
+            ];
+        }, 5);
+    }
+
+    public function serialVariances(Request $request, int $sessionId)
+    {
+        $session = $this->findScopedStockTakeSession($sessionId, $request->user());
+
+        return response()->json([
+            'session_id' => (int) $session->id,
+            'variances' => $this->serialVarianceRows($session, $request->user()),
+        ]);
+    }
+
+    public function resolveMissingSerials(Request $request, int $sessionId)
+    {
+        $session = $this->findScopedStockTakeSession($sessionId, $request->user());
+        if ($session->status === 'completed') {
+            throw new InvalidArgumentException('Session already completed.');
+        }
+        if (! app(StockTakeApprovalService::class)->canApprove($request->user())) {
+            abort(403, 'Only a stock take approver can mark missing devices lost or damaged.');
+        }
+
+        $data = $request->validate([
+            'dispositions' => ['required', 'array', 'min:1', 'max:5000'],
+            'dispositions.*.line_id' => ['required', 'integer'],
+            'dispositions.*.unit_id' => ['required', 'integer', 'distinct'],
+            'dispositions.*.disposition' => ['required', 'in:lost,damaged'],
+        ]);
+
+        return DB::transaction(function () use ($session, $request, $data) {
+            $session = StockTakeSession::query()
+                ->whereKey($session->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+            if ($session->status === 'completed') {
+                throw new InvalidArgumentException('Session already completed.');
             }
 
             StockTakeLine::query()
-                ->where('id', $lineId)
-                ->update([
-                    'counted_quantity' => (float) ($line['counted_quantity'] ?? 0),
-                    'is_counted' => true,
+                ->where('session_id', $session->id)
+                ->lockForUpdate()
+                ->get();
+            $variances = $this->serialVarianceRows($session, $request->user());
+            if (collect($variances)->contains(fn ($row) => count($row['stale_devices']) > 0)) {
+                throw ValidationException::withMessages([
+                    'dispositions' => ['Stock changed after the device count. Refresh and recount before resolving missing devices.'],
                 ]);
-            $updated++;
-        }
+            }
 
-        return [
-            'session_id' => $session->id,
-            'updated' => $updated,
-        ];
+            $missingByLine = collect($variances)->mapWithKeys(fn ($row) => [
+                (int) $row['line_id'] => collect($row['missing_devices'])->keyBy('id'),
+            ]);
+            $seen = [];
+            foreach ($data['dispositions'] as $entry) {
+                $lineId = (int) $entry['line_id'];
+                $unitId = (int) $entry['unit_id'];
+                if (! isset($missingByLine[$lineId][$unitId]) || isset($seen[$unitId])) {
+                    throw ValidationException::withMessages([
+                        'dispositions' => ['Each disposition must refer to a currently missing device in this stock take.'],
+                    ]);
+                }
+                $seen[$unitId] = true;
+            }
+
+            $missingIds = $missingByLine->flatMap(fn ($units) => $units->keys())
+                ->map(fn ($id) => (int) $id)
+                ->sort()
+                ->values()
+                ->all();
+            $providedIds = array_keys($seen);
+            sort($providedIds);
+            if ($missingIds !== $providedIds) {
+                throw ValidationException::withMessages([
+                    'dispositions' => ['Choose lost or damaged for every registered device missing from the count.'],
+                ]);
+            }
+
+            $linesById = StockTakeLine::query()
+                ->where('session_id', $session->id)
+                ->whereIn('id', collect($data['dispositions'])->pluck('line_id')->unique())
+                ->get()
+                ->keyBy('id');
+            $resolvedByLine = [];
+            $inventory = app(\App\Services\Inventory\SerializedInventoryService::class);
+            $organizationId = (int) ($request->user()->organization_id
+                ?? DB::table('branches')->where('id', $session->branch_id)->value('organization_id'));
+
+            foreach ($data['dispositions'] as $entry) {
+                $line = $linesById->get((int) $entry['line_id']);
+                if (! $line) {
+                    throw ValidationException::withMessages([
+                        'dispositions' => ['A stock take line was not found. Refresh and try again.'],
+                    ]);
+                }
+                $this->lockCurrentStockForUpdate((string) $line->product_code, (int) $session->branch_id);
+                $unit = $inventory->markStockTakeUnitUnaccounted(
+                    (int) $entry['unit_id'],
+                    $organizationId,
+                    $session,
+                    $request->user(),
+                    (string) $entry['disposition'],
+                );
+                if ((string) $unit->product_code !== (string) $line->product_code
+                    || (string) $unit->stock_location !== (string) $line->stock_location) {
+                    throw ValidationException::withMessages([
+                        'dispositions' => ['The missing device does not match its stock take line.'],
+                    ]);
+                }
+                $resolvedByLine[$line->id]['line'] = $line;
+                $resolvedByLine[$line->id]['unit_ids'][] = (int) $unit->id;
+            }
+
+            foreach ($resolvedByLine as $resolved) {
+                /** @var StockTakeLine $line */
+                $line = $resolved['line'];
+                $unitIds = $resolved['unit_ids'];
+                $this->postStockLedger([
+                    'branch_id' => $session->branch_id,
+                    'product_code' => $line->product_code,
+                    'stock_location' => $line->stock_location,
+                    'transaction_type' => 'STOCK_TAKE',
+                    'reference_type' => 'stock_take_session',
+                    'reference_id' => $session->id,
+                    'quantity_change' => -count($unitIds),
+                    'serial_unit_ids' => $unitIds,
+                    'created_by' => $request->user()->id,
+                    'notes' => 'Stock take missing devices marked lost or damaged',
+                ]);
+            }
+
+            return response()->json([
+                'session_id' => (int) $session->id,
+                'resolved' => count($data['dispositions']),
+            ]);
+        }, 5);
     }
 
     public function initializeStockTakeLines(StockTakeSession $session, Request $request): array
@@ -311,7 +492,7 @@ class StockTakeOperationsController extends Controller
                 $product = Product::query()
                     ->where('organization_id', $orgId)
                     ->where('product_code', $line->product_code)
-                    ->first(['manage_stock']);
+                    ->first(['manage_stock', 'track_imei']);
                 if (! $product || ! $product->manage_stock) {
                     continue;
                 }
@@ -327,6 +508,11 @@ class StockTakeOperationsController extends Controller
                 );
 
                 if (abs($liveQty) >= 0.0001) {
+                    if ($product->track_imei) {
+                        throw new InvalidArgumentException(
+                            'IMEI-tracked stock cannot be reset to zero. Count the devices and explicitly mark missing units lost or damaged.',
+                        );
+                    }
                     $unitCost = max(0, (float) (Product::query()
                         ->where('organization_id', $orgId)
                         ->where('product_code', $line->product_code)
@@ -351,6 +537,7 @@ class StockTakeOperationsController extends Controller
                     'system_quantity' => 0,
                     'counted_quantity' => 0,
                     'is_counted' => false,
+                    'counted_serial_unit_ids' => null,
                 ]);
                 $linesUpdated++;
             }
@@ -361,6 +548,102 @@ class StockTakeOperationsController extends Controller
                 'ledger_adjustments' => $ledgerPosts,
             ];
         });
+    }
+
+    /**
+     * @return list<array{
+     *   line_id: int,
+     *   product_code: string,
+     *   product_name: string,
+     *   stock_location: string,
+     *   missing_devices: list<array<string, mixed>>,
+     *   stale_devices: list<array<string, mixed>>
+     * }>
+     */
+    private function serialVarianceRows(StockTakeSession $session, User $user): array
+    {
+        $organizationId = (int) ($user->organization_id
+            ?? DB::table('branches')->where('id', $session->branch_id)->value('organization_id'));
+        $lines = StockTakeLine::query()
+            ->where('session_id', $session->id)
+            ->where('is_counted', true)
+            ->get();
+        $productByCode = Product::query()
+            ->where('organization_id', $organizationId)
+            ->whereIn('product_code', $lines->pluck('product_code')->unique())
+            ->get(['product_code', 'product_name', 'track_imei'])
+            ->keyBy('product_code');
+
+        $variances = [];
+        foreach ($lines as $line) {
+            $product = $productByCode->get($line->product_code);
+            if (! $product?->track_imei) {
+                continue;
+            }
+
+            $countedIds = collect((array) $line->counted_serial_unit_ids)
+                ->map(fn ($id) => (int) $id)
+                ->filter(fn ($id) => $id > 0)
+                ->unique()
+                ->values();
+            $activeUnits = SerializedInventoryUnit::query()
+                ->where('organization_id', $organizationId)
+                ->where('product_code', $line->product_code)
+                ->where('branch_id', $session->branch_id)
+                ->where('stock_location', $line->stock_location)
+                ->whereIn('status', ['available', 'allocated'])
+                ->with(['identifiers', 'assignedUser'])
+                ->orderBy('id')
+                ->get();
+            $activeIds = $activeUnits->pluck('id')->map(fn ($id) => (int) $id);
+            $missing = $activeUnits
+                ->filter(fn (SerializedInventoryUnit $unit) => ! $countedIds->contains((int) $unit->id))
+                ->map(fn (SerializedInventoryUnit $unit) => [
+                    'id' => (int) $unit->id,
+                    'imei' => $unit->imei,
+                    'imei_2' => $unit->imei_2,
+                    'status' => (string) $unit->status,
+                    'assigned_user_id' => $unit->assigned_user_id ? (int) $unit->assigned_user_id : null,
+                    'assigned_user_name' => $unit->assignedUser?->full_name,
+                ])
+                ->values()
+                ->all();
+
+            $staleIds = $countedIds->diff($activeIds)->values();
+            $stale = $staleIds->isEmpty()
+                ? []
+                : SerializedInventoryUnit::query()
+                    ->where('organization_id', $organizationId)
+                    ->whereIn('id', $staleIds)
+                    ->with(['identifiers', 'assignedUser'])
+                    ->orderBy('id')
+                    ->get()
+                    ->map(fn (SerializedInventoryUnit $unit) => [
+                        'id' => (int) $unit->id,
+                        'imei' => $unit->imei,
+                        'imei_2' => $unit->imei_2,
+                        'status' => (string) $unit->status,
+                        'branch_id' => (int) $unit->branch_id,
+                        'stock_location' => (string) $unit->stock_location,
+                        'assigned_user_id' => $unit->assigned_user_id ? (int) $unit->assigned_user_id : null,
+                        'assigned_user_name' => $unit->assignedUser?->full_name,
+                    ])
+                    ->values()
+                    ->all();
+
+            if ($missing !== [] || $stale !== []) {
+                $variances[] = [
+                    'line_id' => (int) $line->id,
+                    'product_code' => (string) $line->product_code,
+                    'product_name' => (string) ($product->product_name ?? $line->product_code),
+                    'stock_location' => (string) $line->stock_location,
+                    'missing_devices' => $missing,
+                    'stale_devices' => $stale,
+                ];
+            }
+        }
+
+        return $variances;
     }
 
     public function completeStockTakeSession(StockTakeSession $session, User $user): StockTakeSession
@@ -385,7 +668,7 @@ class StockTakeOperationsController extends Controller
                 $product = Product::query()
                     ->where('organization_id', $orgId)
                     ->where('product_code', $line->product_code)
-                    ->first(['manage_stock']);
+                    ->first(['manage_stock', 'track_imei']);
                 if (! $product || ! $product->manage_stock) {
                     continue;
                 }
@@ -405,6 +688,48 @@ class StockTakeOperationsController extends Controller
                     (int) $lockedSession->branch_id,
                     (string) $line->stock_location,
                 );
+                if ($product->track_imei) {
+                    $countedIds = collect((array) $line->counted_serial_unit_ids)
+                        ->map(fn ($id) => (int) $id)
+                        ->filter(fn ($id) => $id > 0)
+                        ->unique()
+                        ->values();
+                    if ($countedIds->count() !== (int) round((float) $line->counted_quantity)) {
+                        throw ValidationException::withMessages([
+                            'counted_imeis' => ['Save one scanned IMEI for each whole device before closing the stock take.'],
+                        ]);
+                    }
+
+                    $activeIds = SerializedInventoryUnit::query()
+                        ->where('organization_id', $orgId)
+                        ->where('product_code', $line->product_code)
+                        ->where('branch_id', $lockedSession->branch_id)
+                        ->where('stock_location', $line->stock_location)
+                        ->whereIn('status', ['available', 'allocated'])
+                        ->orderBy('id')
+                        ->lockForUpdate()
+                        ->pluck('id')
+                        ->map(fn ($id) => (int) $id);
+                    if ($countedIds->diff($activeIds)->isNotEmpty()) {
+                        throw ValidationException::withMessages([
+                            'counted_imeis' => ['A scanned device changed stock status after it was counted. Refresh and recount.'],
+                        ]);
+                    }
+                    if ($activeIds->diff($countedIds)->isNotEmpty()) {
+                        throw ValidationException::withMessages([
+                            'counted_imeis' => ['Choose lost or damaged for every registered device missing from the count.'],
+                        ]);
+                    }
+                    if (abs($liveQty - $activeIds->count()) >= 0.0001) {
+                        throw ValidationException::withMessages([
+                            'counted_imeis' => ['The stock ledger does not match registered IMEI devices. Reconcile inventory before closing this stock take.'],
+                        ]);
+                    }
+
+                    $line->system_quantity = $liveQty;
+                    $line->save();
+                    continue;
+                }
                 $variance = (float) $line->counted_quantity - $liveQty;
 
                 $line->system_quantity = $liveQty;

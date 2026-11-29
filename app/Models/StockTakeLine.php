@@ -20,12 +20,14 @@ class StockTakeLine extends Model
         'system_quantity',
         'counted_quantity',
         'is_counted',
+        'counted_serial_unit_ids',
     ];
 
     protected $casts = [
         'system_quantity' => 'float',
         'counted_quantity' => 'float',
         'is_counted' => 'boolean',
+        'counted_serial_unit_ids' => 'array',
     ];
 
     public function session()
