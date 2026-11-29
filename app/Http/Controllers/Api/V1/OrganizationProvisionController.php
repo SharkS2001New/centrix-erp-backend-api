@@ -54,7 +54,12 @@ class OrganizationProvisionController extends Controller
 
         $data = $organizations->map(function (Organization $org) use ($setupLabels) {
             $gate = app(\App\Services\Erp\CapabilityGate::class)->forOrganization($org);
-            $effectiveModules = $gate->allModules();
+            // Only the admin flag is needed per row. allModules() evaluated enabled() for
+            // every ModuleRegistry key per org (~34 module decisions) just to read ['admin'].
+            // enabled('admin') is exactly allModules()['admin'] (allModules builds
+            // out[key] = enabled(key), and 'admin' is always a registry key), so this returns
+            // the identical boolean while doing one module evaluation per org instead of all.
+            $administrationEnabled = $gate->enabled('admin');
             $industry = IndustryRegistry::summaryForOrganization($org->deployment_profile);
 
             return array_merge($org->only([
@@ -65,7 +70,7 @@ class OrganizationProvisionController extends Controller
                 'deployment_profile_label' => data_get($setupLabels->get($org->deployment_profile), 'label')
                     ?? config("erp.profiles.{$org->deployment_profile}.label")
                     ?? $org->deployment_profile,
-                'administration_enabled' => (bool) ($effectiveModules['admin'] ?? false),
+                'administration_enabled' => (bool) $administrationEnabled,
             ]);
         });
 
