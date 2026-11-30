@@ -32,7 +32,7 @@ class Organization extends Model
         'company_code', 'company_code_aliases', 'logo', 'primary_color', 'org_name', 'org_email', 'primary_tel',
         'secondary_tel', 'addn_tel1', 'addn_tel2', 'org_address', 'org_pin', 'vat_regno', 'additional_info', 'business_type',
         'business_category',
-        'deployment_profile', 'enabled_modules', 'module_settings', 'is_active',
+        'deployment_profile', 'enabled_modules', 'module_settings', 'is_active', 'is_live',
         'registration_source',
     ];
 
@@ -41,6 +41,7 @@ class Organization extends Model
         'enabled_modules' => 'array',
         'module_settings' => 'array',
         'is_active' => 'boolean',
+        'is_live' => 'boolean',
     ];
 
     public static function normalizeCompanyCodeIdentifier(string $code): string
@@ -94,6 +95,7 @@ class Organization extends Model
             'enabled_modules',
             'module_settings',
             'is_active',
+            'is_live',
             'business_category',
         ];
     }
@@ -196,6 +198,7 @@ class Organization extends Model
             'registration_source',
             'module_settings',
             'is_active',
+            'is_live',
             'created_at',
             'updated_at',
         ]);

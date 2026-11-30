@@ -196,4 +196,73 @@ class LpoSupplierInvoiceTest extends TestCase
             $this->assertEqualsWithDelta(100.0, (float) $receipt->original_cost_price, 0.001);
         }
     }
+
+    public function test_imei_lpo_receipts_reconcile_device_count_through_partial_and_full_receipt(): void
+    {
+        $supplier = Supplier::where('supplier_code', 'SUP-001')->firstOrFail();
+        $product = Product::query()->where('manage_stock', true)->firstOrFail();
+        $uom = $product->unit;
+        $this->assertNotNull($uom);
+        $uom->update(['conversion_factor' => 2]);
+        $product->forceFill(['track_imei' => true])->save();
+        $organization = $this->user->organization;
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['serialized_inventory_enabled'] = true;
+        $organization->update(['module_settings' => $settings]);
+
+        $lpo = $this->createLpo($supplier);
+        $txn = LpoTxn::create([
+            'lpo_no' => $lpo->lpo_no,
+            'product_code' => $product->product_code,
+            'ordered_qty' => 2,
+            'received_qty' => 0,
+            'cost_price' => 100,
+            'uom' => $uom->full_name,
+        ]);
+        $makeSerialRows = static fn (int $offset): array => [
+            ['imei' => (string) (700000000000000 + $offset)],
+            ['imei' => (string) (700000000000000 + $offset + 1)],
+        ];
+        $receiptPayload = [
+            'product_code' => $product->product_code,
+            'branch_id' => $this->user->branch_id,
+            'units_received' => 2,
+            'pack_qty' => 1,
+            'stock_location' => 'store',
+            'cost_price' => 100,
+            'invoice_number' => 'GRN-IMEI-LPO',
+            'lpo_no' => $lpo->lpo_no,
+            'lpo_txn_id' => $txn->id,
+        ];
+
+        $this->postJson('/api/v1/inventory/receive', [
+            ...$receiptPayload,
+            'pack_qty' => 2,
+            'serial_units' => $makeSerialRows(1),
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['pack_qty']);
+        $this->assertSame(0.0, (float) $txn->fresh()->received_qty);
+
+        $this->postJson('/api/v1/inventory/receive', [
+            ...$receiptPayload,
+            'serial_units' => $makeSerialRows(1),
+        ])->assertCreated();
+
+        $txn->refresh();
+        $lpo->refresh();
+        $this->assertSame(1.0, (float) $txn->received_qty);
+        $this->assertSame(4, (int) $lpo->lpo_status_code);
+
+        $this->postJson('/api/v1/inventory/receive', [
+            ...$receiptPayload,
+            'serial_units' => $makeSerialRows(3),
+            'invoice_number' => 'GRN-IMEI-LPO-2',
+        ])->assertCreated();
+
+        $txn->refresh();
+        $lpo->refresh();
+        $this->assertSame(2.0, (float) $txn->received_qty);
+        $this->assertSame(5, (int) $lpo->lpo_status_code);
+        $this->assertDatabaseCount('serialized_inventory_units', 4);
+    }
 }

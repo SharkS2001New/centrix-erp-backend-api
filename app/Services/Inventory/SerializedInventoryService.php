@@ -121,6 +121,231 @@ class SerializedInventoryService
     }
 
     /**
+     * @param  list<array{imei: string, imei_2: ?string}>  $rows
+     * @return Collection<int, SerializedInventoryUnit>
+     */
+    public function registerAdjustmentUnits(
+        Product $product,
+        int $branchId,
+        string $location,
+        array $rows,
+        int $createdBy,
+    ): Collection {
+        $this->assertTrackedProduct($product);
+        $this->assertBranchForProduct($product, $branchId);
+        $this->assertLocationEnabledForOrganization((int) $product->organization_id, $location);
+
+        return collect($rows)->map(function (array $row) use ($product, $branchId, $location, $createdBy) {
+            $unit = SerializedInventoryUnit::query()->create([
+                'organization_id' => (int) $product->organization_id,
+                'product_code' => (string) $product->product_code,
+                'branch_id' => $branchId,
+                'stock_location' => $location,
+                'status' => 'adjustment_pending',
+                'created_by' => $createdBy,
+            ]);
+            $this->createIdentifiers($unit, $row);
+            $this->recordMovement($unit, 'received', [
+                'to_branch_id' => $branchId,
+                'to_location' => $location,
+                'reference_type' => 'adjustment',
+                'created_by' => $createdBy,
+            ]);
+
+            return $unit;
+        });
+    }
+
+    /**
+     * Validate the selected serialized devices before posting an adjustment.
+     *
+     * @param  list<array<string, mixed>>  $serialRows
+     * @param  list<int>  $unitIds
+     * @return list<int>
+     */
+    public function prepareAdjustmentUnits(
+        Product $product,
+        int $branchId,
+        string $location,
+        float $quantityChange,
+        array $serialRows,
+        array $unitIds,
+        int $createdBy,
+        ?string $serialDisposition = null,
+    ): array {
+        $this->assertAdjustmentPayload(
+            $product,
+            $quantityChange,
+            $serialRows,
+            $unitIds,
+            $serialDisposition,
+        );
+        if (! $product->track_imei) {
+            return [];
+        }
+
+        if ($quantityChange > 0) {
+            $rows = $this->normalizeRows($serialRows);
+            return $this->registerAdjustmentUnits(
+                $product,
+                $branchId,
+                $location,
+                $rows,
+                $createdBy,
+            )->pluck('id')->map(static fn ($id): int => (int) $id)->all();
+        }
+
+        $ids = array_values(array_map('intval', $unitIds));
+        $units = $this->lockUnits($ids, (int) $product->organization_id);
+        foreach ($units as $unit) {
+            if ((int) $unit->branch_id !== $branchId
+                || $unit->product_code !== (string) $product->product_code
+                || $unit->stock_location !== $location
+                || $unit->status !== 'available'
+                || $unit->assigned_user_id !== null) {
+                throw ValidationException::withMessages([
+                    'serial_unit_ids' => ['Select only unassigned available devices at the chosen branch and location.'],
+                ]);
+            }
+        }
+
+        return $ids;
+    }
+
+    /**
+     * @param  list<int>  $unitIds
+     */
+    public function completeAdjustmentUnits(
+        array $unitIds,
+        int $organizationId,
+        int $actorId,
+        float $quantityChange,
+        int $transactionId,
+        string $disposition = 'lost',
+    ): void {
+        if ($unitIds === []) {
+            return;
+        }
+
+        $units = $this->lockUnits($unitIds, $organizationId);
+        if ($quantityChange > 0) {
+            if ($units->contains(static fn (SerializedInventoryUnit $unit): bool => $unit->status !== 'adjustment_pending')) {
+                throw ValidationException::withMessages([
+                    'serial_units' => ['The newly imported devices could not be activated. Retry the adjustment.'],
+                ]);
+            }
+            foreach ($units as $unit) {
+                $unit->update(['status' => 'available']);
+                SerializedInventoryMovement::query()
+                    ->where('organization_id', $organizationId)
+                    ->where('unit_id', $unit->id)
+                    ->where('movement_type', 'received')
+                    ->where('reference_type', 'adjustment')
+                    ->whereNull('reference_id')
+                    ->update(['reference_id' => $transactionId]);
+            }
+
+            return;
+        }
+
+        if (! in_array($disposition, ['lost', 'damaged'], true)) {
+            throw ValidationException::withMessages([
+                'serial_disposition' => ['Choose whether removed devices are lost or damaged.'],
+            ]);
+        }
+
+        $this->assertUnitsMatch(
+            $units,
+            (int) $units->first()->branch_id,
+            (string) $units->first()->product_code,
+            (string) $units->first()->stock_location,
+            ['available'],
+        );
+        foreach ($units as $unit) {
+            if ($unit->assigned_user_id !== null) {
+                throw ValidationException::withMessages([
+                    'serial_unit_ids' => ['Only unassigned available devices can be removed by stock adjustment.'],
+                ]);
+            }
+            $unit->update(['status' => $disposition]);
+            $this->recordMovement($unit, $disposition, [
+                'from_branch_id' => (int) $unit->branch_id,
+                'from_location' => (string) $unit->stock_location,
+                'reference_type' => 'adjustment',
+                'reference_id' => $transactionId,
+                'created_by' => $actorId,
+            ]);
+        }
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $serialRows
+     * @param  list<int>  $unitIds
+     */
+    public function assertAdjustmentPayload(
+        Product $product,
+        float $quantityChange,
+        array $serialRows,
+        array $unitIds,
+        ?string $serialDisposition = null,
+    ): void {
+        if (! $product->track_imei) {
+            if ($serialRows !== [] || $unitIds !== []) {
+                throw ValidationException::withMessages([
+                    'serial_units' => ['IMEI devices can only be adjusted for an IMEI-tracked product.'],
+                ]);
+            }
+            if ($serialDisposition !== null) {
+                throw ValidationException::withMessages([
+                    'serial_disposition' => ['A device disposition can only be used for IMEI-tracked stock.'],
+                ]);
+            }
+
+            return;
+        }
+
+        if (abs($quantityChange - round($quantityChange)) > 0.0001) {
+            throw ValidationException::withMessages([
+                'quantity_change' => ['IMEI-tracked stock must be adjusted in whole devices.'],
+            ]);
+        }
+
+        if ($quantityChange > 0) {
+            $rows = $this->normalizeRows($serialRows);
+            if (
+                count($rows) !== (int) round($quantityChange)
+                || $unitIds !== []
+            ) {
+                throw ValidationException::withMessages([
+                    'serial_units' => ['Import one new IMEI record for each whole device being added.'],
+                ]);
+            }
+            if ($serialDisposition !== null) {
+                throw ValidationException::withMessages([
+                    'serial_disposition' => ['A disposition is only used when removing serialized devices.'],
+                ]);
+            }
+
+            return;
+        }
+
+        if ($serialDisposition !== null
+            && ! in_array($serialDisposition, ['lost', 'damaged'], true)) {
+            throw ValidationException::withMessages([
+                'serial_disposition' => ['Choose whether removed devices are lost or damaged.'],
+            ]);
+        }
+
+        if (count($unitIds) !== (int) round(abs($quantityChange))
+            || count($unitIds) !== count(array_unique(array_map('intval', $unitIds)))
+            || $serialRows !== []) {
+            throw ValidationException::withMessages([
+                'serial_unit_ids' => ['Select one distinct available IMEI device for each whole unit being removed.'],
+            ]);
+        }
+    }
+
+    /**
      * Resolve scanned identifiers to active devices for one stock-take line.
      *
      * @param  list<string>  $imeis
@@ -487,9 +712,70 @@ class SerializedInventoryService
         return DB::transaction(function () use ($actor, $rep, $branchId, $productCode, $location, $ids) {
             $units = $this->lockUnits($ids, (int) $actor->organization_id);
             $this->assertUnitsMatch($units, $branchId, $productCode, $location, ['available']);
-            if ($units->contains(fn (SerializedInventoryUnit $unit) => $unit->assigned_user_id !== null)) {
+            return $this->transferLockedUnits($actor, $rep, $branchId, $productCode, $location, $units);
+        }, 5);
+    }
+
+    public function transferAvailableToRep(
+        User $actor,
+        User $rep,
+        int $branchId,
+        string $productCode,
+        string $location,
+        int $quantity,
+    ): int {
+        $this->assertLocation($location);
+        if ($quantity < 1) {
+            throw ValidationException::withMessages([
+                'quantity' => ['Enter a whole number of devices greater than zero.'],
+            ]);
+        }
+
+        return DB::transaction(function () use ($actor, $rep, $branchId, $productCode, $location, $quantity): int {
+            $organizationId = (int) $actor->organization_id;
+            $availableUnits = SerializedInventoryUnit::query()
+                ->where('organization_id', $organizationId)
+                ->where('branch_id', $branchId)
+                ->where('product_code', $productCode)
+                ->whereRaw('BINARY product_code = BINARY ?', [$productCode])
+                ->where('stock_location', $location)
+                ->where('status', 'available')
+                ->whereNull('assigned_user_id');
+            $availableCount = (clone $availableUnits)->count();
+            if ($quantity > $availableCount) {
                 throw ValidationException::withMessages([
-                    'unit_ids' => ['One or more selected devices are already assigned.'],
+                    'quantity' => [
+                        "Only {$availableCount} unassigned device(s) are available at this branch and location.",
+                    ],
+                ]);
+            }
+
+            $unitIds = [];
+            $lastId = 0;
+
+            while (count($unitIds) < $quantity) {
+                $batch = (clone $availableUnits)
+                    ->where('id', '>', $lastId)
+                    ->orderBy('id')
+                    ->limit(min(500, $quantity - count($unitIds)))
+                    ->lockForUpdate()
+                    ->pluck('id')
+                    ->map(static fn ($id): int => (int) $id)
+                    ->all();
+
+                if ($batch === []) {
+                    break;
+                }
+
+                $unitIds = [...$unitIds, ...$batch];
+                $lastId = end($batch);
+            }
+
+            if (count($unitIds) !== $quantity) {
+                throw ValidationException::withMessages([
+                    'quantity' => [
+                        'Only '.count($unitIds).' unassigned device(s) are available at this branch and location.',
+                    ],
                 ]);
             }
 
@@ -499,26 +785,111 @@ class SerializedInventoryService
                 $branchId,
                 $productCode,
                 $location,
-                (float) $units->count(),
+                (float) $quantity,
             );
 
-            foreach ($units as $unit) {
-                $unit->update([
-                    'status' => 'allocated',
-                    'assigned_user_id' => (int) $rep->id,
-                ]);
-                $this->recordMovement($unit, 'rep_transfer', [
+            $now = now();
+            foreach (array_chunk($unitIds, 500) as $batchIds) {
+                $updatedCount = SerializedInventoryUnit::query()
+                    ->where('organization_id', $organizationId)
+                    ->whereIn('id', $batchIds)
+                    ->where('status', 'available')
+                    ->whereNull('assigned_user_id')
+                    ->update([
+                        'status' => 'allocated',
+                        'assigned_user_id' => (int) $rep->id,
+                        'updated_at' => $now,
+                    ]);
+                if ($updatedCount !== count($batchIds)) {
+                    throw ValidationException::withMessages([
+                        'quantity' => ['One or more devices were already transferred. Refresh the available stock and try again.'],
+                    ]);
+                }
+
+                $movements = array_map(static fn (int $unitId): array => [
+                    'organization_id' => $organizationId,
+                    'unit_id' => $unitId,
+                    'movement_type' => 'rep_transfer',
                     'from_branch_id' => $branchId,
                     'to_branch_id' => $branchId,
                     'from_location' => $location,
                     'to_location' => $location,
                     'to_user_id' => (int) $rep->id,
                     'created_by' => (int) $actor->id,
-                ]);
+                    'created_at' => $now,
+                ], $batchIds);
+                SerializedInventoryMovement::query()->insert($movements);
             }
 
-            return $units->load('identifiers');
+            return $quantity;
         }, 5);
+    }
+
+    /**
+     * @param  Collection<int, SerializedInventoryUnit>  $units
+     * @return Collection<int, SerializedInventoryUnit>
+     */
+    protected function transferLockedUnits(
+        User $actor,
+        User $rep,
+        int $branchId,
+        string $productCode,
+        string $location,
+        Collection $units,
+    ): Collection {
+        if ($units->contains(fn (SerializedInventoryUnit $unit) => $unit->assigned_user_id !== null)) {
+            throw ValidationException::withMessages([
+                'unit_ids' => ['One or more selected devices are already assigned.'],
+            ]);
+        }
+
+        app(SalesRepStockAllocationService::class)->allocate(
+            $actor,
+            $rep,
+            $branchId,
+            $productCode,
+            $location,
+            (float) $units->count(),
+        );
+
+        $now = now();
+        $unitIds = $units->pluck('id')->map(static fn ($id): int => (int) $id)->all();
+        $updatedCount = SerializedInventoryUnit::query()
+            ->where('organization_id', (int) $actor->organization_id)
+            ->whereIn('id', $unitIds)
+            ->where('status', 'available')
+            ->whereNull('assigned_user_id')
+            ->update([
+                'status' => 'allocated',
+                'assigned_user_id' => (int) $rep->id,
+                'updated_at' => $now,
+            ]);
+        if ($updatedCount !== count($unitIds)) {
+            throw ValidationException::withMessages([
+                'unit_ids' => ['One or more devices were already transferred. Refresh the available stock and try again.'],
+            ]);
+        }
+
+        $movements = array_map(static fn (int $unitId): array => [
+            'organization_id' => (int) $actor->organization_id,
+            'unit_id' => $unitId,
+            'movement_type' => 'rep_transfer',
+            'from_branch_id' => $branchId,
+            'to_branch_id' => $branchId,
+            'from_location' => $location,
+            'to_location' => $location,
+            'to_user_id' => (int) $rep->id,
+            'created_by' => (int) $actor->id,
+            'created_at' => $now,
+        ], $unitIds);
+        foreach (array_chunk($movements, 500) as $batch) {
+            SerializedInventoryMovement::query()->insert($batch);
+        }
+
+        return $units->each(static function (SerializedInventoryUnit $unit) use ($rep): void {
+            $unit->status = 'allocated';
+            $unit->assigned_user_id = (int) $rep->id;
+        })->load('identifiers');
     }
 
     /**
@@ -846,6 +1217,105 @@ class SerializedInventoryService
     }
 
     /**
+     * Mark the exact available devices removed by an approved supplier return.
+     *
+     * @param  list<int>  $ids
+     */
+    public function markSupplierReturnedUnits(
+        Product $product,
+        int $branchId,
+        string $location,
+        array $ids,
+        int $createdBy,
+        int $documentId,
+    ): void {
+        $this->assertTrackedProduct($product);
+        $units = $this->lockUnits($ids, (int) $product->organization_id);
+        foreach ($units as $unit) {
+            if ($unit->product_code !== (string) $product->product_code
+                || (int) $unit->branch_id !== $branchId
+                || $unit->stock_location !== $location
+                || $unit->status !== 'available'
+                || $unit->assigned_user_id !== null) {
+                throw ValidationException::withMessages([
+                    'lines' => ['Selected IMEI devices must be unassigned and available at the return branch and location.'],
+                ]);
+            }
+
+            $unit->update(['status' => 'returned_to_supplier']);
+            $this->recordMovement($unit, 'supplier_return', [
+                'from_branch_id' => $branchId,
+                'from_location' => $location,
+                'reference_type' => 'supplier_return_document',
+                'reference_id' => $documentId,
+                'created_by' => $createdBy,
+            ]);
+        }
+    }
+
+    /**
+     * Verify supplier-return selections without changing their stock status.
+     *
+     * @param  list<int>  $ids
+     */
+    public function assertSupplierReturnUnitsAvailable(
+        Product $product,
+        int $branchId,
+        string $location,
+        array $ids,
+    ): void {
+        $this->assertTrackedProduct($product);
+        $units = $this->lockUnits($ids, (int) $product->organization_id);
+        foreach ($units as $unit) {
+            if ($unit->product_code !== (string) $product->product_code
+                || (int) $unit->branch_id !== $branchId
+                || $unit->stock_location !== $location
+                || $unit->status !== 'available'
+                || $unit->assigned_user_id !== null) {
+                throw ValidationException::withMessages([
+                    'serial_unit_ids' => ['Select only unassigned available devices at the chosen branch and location.'],
+                ]);
+            }
+        }
+    }
+
+    /**
+     * Restore the exact devices when an approved supplier return is reversed.
+     *
+     * @param  list<int>  $ids
+     */
+    public function restoreSupplierReturnedUnits(
+        Product $product,
+        int $branchId,
+        string $location,
+        array $ids,
+        int $createdBy,
+        int $documentId,
+    ): void {
+        $this->assertTrackedProduct($product);
+        $units = $this->lockUnits($ids, (int) $product->organization_id);
+        foreach ($units as $unit) {
+            if ($unit->product_code !== (string) $product->product_code
+                || (int) $unit->branch_id !== $branchId
+                || $unit->stock_location !== $location
+                || $unit->status !== 'returned_to_supplier') {
+                throw ValidationException::withMessages([
+                    'lines' => ['The supplier-returned IMEI devices can no longer be restored to this stock location.'],
+                ]);
+            }
+
+            $unit->update(['status' => 'available']);
+            $this->recordMovement($unit, 'supplier_return_reversal', [
+                'to_branch_id' => $branchId,
+                'to_location' => $location,
+                'reference_type' => 'supplier_return_document_reversal',
+                'reference_id' => $documentId,
+                'created_by' => $createdBy,
+            ]);
+        }
+    }
+
+    /**
      * Ensure every ledger movement for an IMEI-managed SKU is tied to the exact
      * physical units in that movement.
      *
@@ -904,6 +1374,28 @@ class SerializedInventoryService
             && $change < 0
             && $transactionType === 'RETURN'
             && $units->every(static fn (SerializedInventoryUnit $unit): bool => $unit->status === 'sold')) {
+            return;
+        }
+        if ($referenceType === 'supplier_return_document'
+            && $change < 0
+            && $units->every(static fn (SerializedInventoryUnit $unit): bool => $unit->status === 'available'
+                && $unit->assigned_user_id === null)) {
+            return;
+        }
+        if ($referenceType === 'supplier_return_document_reversal'
+            && $change > 0
+            && $units->every(static fn (SerializedInventoryUnit $unit): bool => $unit->status === 'returned_to_supplier')) {
+            return;
+        }
+        if ($referenceType === 'adjustment'
+            && $change > 0
+            && $units->every(static fn (SerializedInventoryUnit $unit): bool => $unit->status === 'adjustment_pending')) {
+            return;
+        }
+        if ($referenceType === 'adjustment'
+            && $change < 0
+            && $units->every(static fn (SerializedInventoryUnit $unit): bool => $unit->status === 'available'
+                && $unit->assigned_user_id === null)) {
             return;
         }
         if ($referenceType === 'stock_take_session'

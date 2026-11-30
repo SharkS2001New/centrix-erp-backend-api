@@ -49,7 +49,7 @@ class OrganizationProvisionController extends Controller
         $organizations = Organization::query()
             ->where('company_code', '!=', $platformCode)
             ->orderBy('org_name')
-            ->get(['id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'deployment_profile', 'registration_source', 'is_active', 'created_at', 'enabled_modules']);
+            ->get(['id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'deployment_profile', 'registration_source', 'is_active', 'is_live', 'created_at', 'enabled_modules']);
         $setupLabels = collect(app(SetupProfileMenuService::class)->all())->keyBy('key');
 
         $data = $organizations->map(function (Organization $org) use ($setupLabels) {
@@ -63,7 +63,7 @@ class OrganizationProvisionController extends Controller
             $industry = IndustryRegistry::summaryForOrganization($org->deployment_profile);
 
             return array_merge($org->only([
-                'id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'deployment_profile', 'registration_source', 'is_active', 'created_at',
+                'id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'deployment_profile', 'registration_source', 'is_active', 'is_live', 'created_at',
             ]), [
                 'industry' => $industry['id'],
                 'industry_label' => $industry['label'],
@@ -264,6 +264,7 @@ class OrganizationProvisionController extends Controller
             $this->applicationRules(),
             [
                 'is_active' => 'sometimes|boolean',
+                'is_live' => 'sometimes|boolean',
                 'enabled_modules' => 'sometimes|array',
                 'enabled_modules.*' => 'boolean',
                 // When true, replace applications / sales / payroll with the setup type baseline.
@@ -327,6 +328,9 @@ class OrganizationProvisionController extends Controller
                     ->where('organization_id', $org->id)
                     ->each(fn (User $user) => app(UserLoginService::class)->disableLogin($user));
             }
+        }
+        if (array_key_exists('is_live', $data)) {
+            $org->is_live = (bool) $data['is_live'];
         }
         $org->save();
 
@@ -424,6 +428,29 @@ class OrganizationProvisionController extends Controller
         $result = app(PlatformDemoDataService::class)->clearOrganization($org);
 
         return response()->json($result);
+    }
+
+    /** POST /api/v1/admin/organizations/{organization}/reset */
+    public function resetOrganization(Request $request, int $organization)
+    {
+        $org = $this->findTenantOrganization($organization);
+        $data = $request->validate([
+            'confirmation' => 'required|string|max:200',
+            'confirm_live' => 'sometimes|boolean',
+        ]);
+
+        if (trim($data['confirmation']) !== trim((string) $org->org_name)) {
+            throw ValidationException::withMessages([
+                'confirmation' => ['Type the organization name exactly to confirm reset.'],
+            ]);
+        }
+        if ($org->is_live && ! ($data['confirm_live'] ?? false)) {
+            throw ValidationException::withMessages([
+                'confirm_live' => ['Explicitly confirm that you understand this live organization will be reset.'],
+            ]);
+        }
+
+        return response()->json(app(\App\Services\Platform\OrganizationResetService::class)->reset($org));
     }
 
     /** DELETE /api/v1/admin/organizations/{organization} */

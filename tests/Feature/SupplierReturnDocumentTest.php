@@ -9,6 +9,7 @@ use App\Models\LpoTxn;
 use App\Models\Product;
 use App\Models\Supplier;
 use App\Models\User;
+use App\Services\Inventory\SerializedInventoryService;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
@@ -106,6 +107,113 @@ class SupplierReturnDocumentTest extends TestCase
             'product_code' => $productCode,
             'transaction_type' => 'SUPPLIER_RETURN',
             'reference_type' => 'supplier_return_document',
+            'reference_id' => $docId,
+        ]);
+    }
+
+    public function test_imei_supplier_return_requires_exact_units_and_reverses_the_same_units(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+
+        $supplier = Supplier::where('supplier_code', 'SUP-001')->firstOrFail();
+        $product = Product::where('manage_stock', true)->firstOrFail();
+        $product->forceFill(['track_imei' => true, 'sell_by_amount' => false])->save();
+        $organization = $admin->organization;
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['serialized_inventory_enabled'] = true;
+        $organization->update(['module_settings' => $settings]);
+
+        DB::table('current_stock')->updateOrInsert(
+            ['product_code' => $product->product_code, 'branch_id' => $admin->branch_id],
+            ['shop_quantity' => 2, 'store_quantity' => 0],
+        );
+        $units = app(SerializedInventoryService::class)->registerReceivedUnits(
+            $product->fresh(),
+            (int) $admin->branch_id,
+            'shop',
+            [
+                ['imei' => '912345678901234', 'imei_2' => null],
+                ['imei' => '912345678901235', 'imei_2' => null],
+            ],
+            (int) $admin->id,
+            'stock_receipt',
+        );
+        $unitIds = $units->pluck('id')->map(static fn ($id): int => (int) $id)->all();
+
+        $invalid = [
+            'supplier_id' => $supplier->id,
+            'branch_id' => $admin->branch_id,
+            'source_type' => 'manual',
+            'reason_scope' => 'order',
+            'return_reason' => 'Damaged units returned to supplier',
+            'lines' => [[
+                'product_code' => $product->product_code,
+                'quantity' => 2,
+                'package_type' => 'pieces',
+                'stock_location' => 'shop',
+                'serial_unit_ids' => [$unitIds[0]],
+            ]],
+        ];
+        $this->postJson('/api/v1/supplier-return-documents', $invalid)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['lines.0.serial_unit_ids']);
+
+        $docId = $this->postJson('/api/v1/supplier-return-documents', [
+            ...$invalid,
+            'lines' => [[...$invalid['lines'][0], 'serial_unit_ids' => $unitIds]],
+        ])->assertCreated()
+            ->assertJsonPath('data.lines.0.serial_unit_ids', $unitIds)
+            ->assertJsonPath('data.lines.0.serial_units.0.imei', '912345678901234')
+            ->json('data.id');
+
+        $this->assertSame(2.0, (float) DB::table('current_stock')
+            ->where('product_code', $product->product_code)
+            ->where('branch_id', $admin->branch_id)
+            ->value('shop_quantity'));
+        $this->assertDatabaseHas('serialized_inventory_units', [
+            'id' => $unitIds[0],
+            'status' => 'available',
+        ]);
+
+        $this->postJson("/api/v1/supplier-return-documents/{$docId}/approve")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'approved');
+        $this->assertSame(0.0, (float) DB::table('current_stock')
+            ->where('product_code', $product->product_code)
+            ->where('branch_id', $admin->branch_id)
+            ->value('shop_quantity'));
+        foreach ($unitIds as $unitId) {
+            $this->assertDatabaseHas('serialized_inventory_units', [
+                'id' => $unitId,
+                'status' => 'returned_to_supplier',
+            ]);
+        }
+        $this->assertDatabaseHas('serialized_inventory_movements', [
+            'unit_id' => $unitIds[0],
+            'movement_type' => 'supplier_return',
+            'reference_type' => 'supplier_return_document',
+            'reference_id' => $docId,
+        ]);
+
+        $this->postJson("/api/v1/supplier-return-documents/{$docId}/reject", [
+            'rejection_reason' => 'Return cancelled by supplier',
+        ])->assertOk()
+            ->assertJsonPath('data.status', 'rejected');
+        $this->assertSame(2.0, (float) DB::table('current_stock')
+            ->where('product_code', $product->product_code)
+            ->where('branch_id', $admin->branch_id)
+            ->value('shop_quantity'));
+        foreach ($unitIds as $unitId) {
+            $this->assertDatabaseHas('serialized_inventory_units', [
+                'id' => $unitId,
+                'status' => 'available',
+            ]);
+        }
+        $this->assertDatabaseHas('serialized_inventory_movements', [
+            'unit_id' => $unitIds[0],
+            'movement_type' => 'supplier_return_reversal',
+            'reference_type' => 'supplier_return_document_reversal',
             'reference_id' => $docId,
         ]);
     }

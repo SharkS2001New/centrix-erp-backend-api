@@ -5,11 +5,15 @@ namespace App\Http\Controllers\Api\V1\Operations;
 use App\Http\Controllers\Api\V1\Operations\Concerns\HandlesInventory;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Inventory\StockAdjustRequest;
+use App\Models\Product;
 use App\Services\Accounting\InventoryMovementJournalService;
+use App\Services\Audit\OperationalAuditService;
 use App\Services\Auth\UserAccessService;
 use App\Services\Erp\ErpContext;
+use App\Services\Inventory\SerializedInventoryService;
 use App\Services\Inventory\StockAdjustmentApprovalService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class StockOperationsController extends Controller
@@ -51,15 +55,18 @@ class StockOperationsController extends Controller
         $user = $request->user();
         abort_unless($user, 401);
 
-        $product = \App\Models\Product::query()
+        $product = Product::query()
             ->where('organization_id', $user->organization_id)
             ->where('product_code', $data['product_code'])
-            ->first(['manage_stock']);
+            ->first(['manage_stock', 'track_imei', 'product_code', 'organization_id']);
         if (! $product || ! $product->manage_stock) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
+            throw ValidationException::withMessages([
                 'product_code' => ['This product does not manage stock. Stock cannot be reconciled.'],
             ]);
         }
+        $serializedInventory = app(SerializedInventoryService::class);
+        $serialRows = $data['serial_units'] ?? [];
+        $serialUnitIds = $data['serial_unit_ids'] ?? [];
 
         $gate = $this->erp->gateForUser($user);
 
@@ -71,41 +78,72 @@ class StockOperationsController extends Controller
 
         $this->access->assertBranchAccess($user, (int) $data['branch_id']);
 
-        $allowBelowStock = $this->organizationAllowsBelowStock($user->organization_id);
-        $ledgerData = $this->withProductUnitCost([
-            ...$data,
-            'transaction_type' => 'ADJUSTMENT',
-            'reference_type' => 'adjustment',
-            'created_by' => $user->id,
-        ], (int) $user->organization_id);
-
-        $txn = $this->postStockLedger($ledgerData, $allowBelowStock);
-
-        $qtyChange = (float) $data['quantity_change'];
-        $movementType = $qtyChange >= 0
-            ? InventoryMovementJournalService::MOVEMENT_INCREASE
-            : InventoryMovementJournalService::MOVEMENT_SHRINKAGE;
-        $this->postInventoryMovementJournal(
+        $txn = DB::transaction(function () use (
+            $data,
             $user,
             $gate,
-            $movementType,
-            abs($qtyChange),
-            isset($ledgerData['unit_cost']) ? (float) $ledgerData['unit_cost'] : null,
-            'ADJ-'.$txn->id,
-            'Stock adjustment #'.$txn->id,
-            (int) $data['branch_id'],
-            'adjustment',
-            (int) $txn->id,
-            (string) $data['product_code'],
-        );
+            $product,
+            $serializedInventory,
+            $serialRows,
+            $serialUnitIds,
+        ) {
+            $unitIds = $serializedInventory->prepareAdjustmentUnits(
+                $product,
+                (int) $data['branch_id'],
+                (string) $data['stock_location'],
+                (float) $data['quantity_change'],
+                $serialRows,
+                $serialUnitIds,
+                (int) $user->id,
+                $data['serial_disposition'] ?? null,
+            );
+            $allowBelowStock = $this->organizationAllowsBelowStock($user->organization_id);
+            $ledgerData = $this->withProductUnitCost([
+                ...$data,
+                'serial_unit_ids' => $unitIds,
+                'transaction_type' => 'ADJUSTMENT',
+                'reference_type' => 'adjustment',
+                'created_by' => $user->id,
+            ], (int) $user->organization_id);
 
-        app(\App\Services\Audit\OperationalAuditService::class)->logStockMovement($user, 'adjustment', [
-            'product_code' => $data['product_code'],
-            'branch_id' => (int) $data['branch_id'],
-            'stock_location' => $data['stock_location'] ?? 'shop',
-            'quantity_change' => (float) $data['quantity_change'],
-            'transaction_id' => (int) $txn->id,
-        ]);
+            $txn = $this->postStockLedger($ledgerData, $allowBelowStock);
+            $qtyChange = (float) $data['quantity_change'];
+            $serializedInventory->completeAdjustmentUnits(
+                $unitIds,
+                (int) $user->organization_id,
+                (int) $user->id,
+                $qtyChange,
+                (int) $txn->id,
+                $data['serial_disposition'] ?? 'lost',
+            );
+
+            $movementType = $qtyChange >= 0
+                ? InventoryMovementJournalService::MOVEMENT_INCREASE
+                : InventoryMovementJournalService::MOVEMENT_SHRINKAGE;
+            $this->postInventoryMovementJournal(
+                $user,
+                $gate,
+                $movementType,
+                abs($qtyChange),
+                isset($ledgerData['unit_cost']) ? (float) $ledgerData['unit_cost'] : null,
+                'ADJ-'.$txn->id,
+                'Stock adjustment #'.$txn->id,
+                (int) $data['branch_id'],
+                'adjustment',
+                (int) $txn->id,
+                (string) $data['product_code'],
+            );
+
+            app(OperationalAuditService::class)->logStockMovement($user, 'adjustment', [
+                'product_code' => $data['product_code'],
+                'branch_id' => (int) $data['branch_id'],
+                'stock_location' => $data['stock_location'] ?? 'shop',
+                'quantity_change' => (float) $data['quantity_change'],
+                'transaction_id' => (int) $txn->id,
+            ]);
+
+            return $txn;
+        });
 
         return response()->json($txn, 201);
     }
@@ -115,8 +153,9 @@ class StockOperationsController extends Controller
         $user = $request->user();
         abort_unless($user, 401);
 
+        $data = $request->validated();
         $gate = $this->erp->gateForUser($user);
-        $actionRequest = $this->approval->requestAdjustment($user, $request->validated(), $gate);
+        $actionRequest = $this->approval->requestAdjustment($user, $data, $gate);
 
         return response()->json([
             'message' => 'Stock adjustment submitted for manager approval.',

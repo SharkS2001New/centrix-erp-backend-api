@@ -476,15 +476,22 @@ class SqlLikeSearch
         }
 
         self::abortIfTooLong($term);
+        $compactImei = preg_replace('/[\s-]+/', '', $term) ?? '';
+        $imeiSearch = preg_match('/^\d{15}$/', $compactImei) ? $compactImei : null;
+        $isEloquent = $query instanceof EloquentBuilder;
 
         if (preg_match('/^#?S0*(\d+)$/i', $term, $matches) || ctype_digit($term)) {
             // S1554 and 1554 must resolve identically (org order_num). Also accept the
             // same integer as Cash Sales / pos_order_num so either form finds the ticket.
             $orderNum = ctype_digit($term) ? (int) $term : (int) $matches[1];
             if ($orderNum > 0) {
-                $query->where(function ($sub) use ($orderNum) {
+                $query->where(function ($sub) use ($orderNum, $imeiSearch, $isEloquent) {
                     $sub->where('sales.order_num', $orderNum)
                         ->orWhere('sales.pos_order_num', $orderNum);
+
+                    if ($imeiSearch !== null && $isEloquent) {
+                        self::orWhereSalesImei($sub, $imeiSearch);
+                    }
                 });
 
                 return;
@@ -514,7 +521,6 @@ class SqlLikeSearch
         $prefix = $escaped.'%';
         $isDigits = ctype_digit($term);
         $amount = self::parseAmountSearchTerm($term);
-        $isEloquent = $query instanceof EloquentBuilder;
 
         $query->where(function ($sub) use (
             $term,
@@ -522,6 +528,7 @@ class SqlLikeSearch
             $prefix,
             $isDigits,
             $amount,
+            $imeiSearch,
             $includeCustomerRelation,
             $isEloquent,
         ) {
@@ -573,7 +580,26 @@ class SqlLikeSearch
                                 ->orWhere('product_code', 'like', $like);
                         });
                 });
+
+                if ($imeiSearch !== null) {
+                    self::orWhereSalesImei($sub, $imeiSearch);
+                }
             }
+        });
+    }
+
+    private static function orWhereSalesImei(EloquentBuilder $query, string $imei): void
+    {
+        $query->orWhereHas('items.serialUnit', function ($unit) use ($imei) {
+            $unit->where('serialized_inventory_units.status', 'sold')
+                ->whereColumn('serialized_inventory_units.organization_id', 'sales.organization_id')
+                ->whereColumn('serialized_inventory_units.branch_id', 'sales.branch_id')
+                ->whereColumn('serialized_inventory_units.sale_id', 'sale_items.sale_id')
+                ->whereColumn('serialized_inventory_units.sale_item_id', 'sale_items.id')
+                ->whereHas(
+                    'identifiers',
+                    fn ($identifier) => $identifier->where('normalized_imei', $imei),
+                );
         });
     }
 

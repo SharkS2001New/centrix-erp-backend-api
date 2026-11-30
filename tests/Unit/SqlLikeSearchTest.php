@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use App\Models\Sale;
 use App\Support\SqlLikeSearch;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Exceptions\HttpResponseException;
@@ -115,6 +116,21 @@ class SqlLikeSearchTest extends TestCase
         $bindings = $query->getBindings();
         // Bare digits match the same as S42: order_num or pos_order_num.
         $this->assertSame([42, 42], $bindings);
+    }
+
+    public function test_apply_sales_order_search_matches_a_full_imei(): void
+    {
+        $imei = '123456789012345';
+        $query = Sale::query();
+        SqlLikeSearch::applySalesOrderSearch($query, $imei);
+
+        $this->assertStringContainsString('serialized_inventory_identifiers', $query->toSql());
+        $this->assertContains($imei, $query->getBindings());
+
+        $formattedQuery = Sale::query();
+        SqlLikeSearch::applySalesOrderSearch($formattedQuery, '123 456-789 012345');
+        $this->assertStringContainsString('serialized_inventory_identifiers', $formattedQuery->toSql());
+        $this->assertContains($imei, $formattedQuery->getBindings());
     }
 
     public function test_apply_sales_order_search_s_prefix_matches_digits_path(): void

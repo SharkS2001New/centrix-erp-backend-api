@@ -10,6 +10,7 @@ use App\Services\Auth\UserAccessService;
 use App\Services\Inventory\SalesRepStockAllocationService;
 use App\Services\Inventory\SerializedInventoryService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class SerializedInventoryController extends Controller
@@ -194,6 +195,105 @@ class SerializedInventoryController extends Controller
         ]);
     }
 
+    public function exportAllocatedToRep(Request $request)
+    {
+        $actor = $request->user();
+        abort_unless($actor, 401);
+        $this->allocations->assertEnabled($actor);
+
+        $filters = $request->validate([
+            'branch_id' => ['required', 'integer', 'min:1'],
+            'user_id' => ['nullable', 'integer', 'min:1'],
+            'product_code' => ['required', 'string', 'max:100'],
+            'stock_location' => ['required', 'in:shop,store'],
+        ]);
+        $organizationId = (int) $this->access->organizationId($actor, $request);
+        $branchId = (int) $filters['branch_id'];
+        $this->access->assertBranchInOrganization($actor, $branchId, $request);
+        if (! $this->allocations->isOrganizationAdmin($actor)
+            && isset($filters['user_id'])
+            && (int) $filters['user_id'] !== (int) $actor->id) {
+            abort(403, 'You can only export your own allocated devices.');
+        }
+
+        $repId = $this->allocations->isOrganizationAdmin($actor)
+            ? (int) ($filters['user_id'] ?? 0)
+            : (int) $actor->id;
+        if ($repId <= 0) {
+            throw ValidationException::withMessages([
+                'user_id' => ['Select the sales rep whose allocated devices should be exported.'],
+            ]);
+        }
+        $rep = User::query()
+            ->where('organization_id', $organizationId)
+            ->whereKey($repId)
+            ->firstOrFail();
+        if ($rep->is_admin || ($rep->branch_id && (int) $rep->branch_id !== $branchId)) {
+            throw ValidationException::withMessages([
+                'user_id' => ['Choose a sales rep assigned to this branch.'],
+            ]);
+        }
+        $product = $this->product($organizationId, (string) $filters['product_code']);
+        $this->inventory->assertTrackedProduct($product);
+
+        $query = DB::table('serialized_inventory_units as unit')
+            ->join('serialized_inventory_identifiers as identifier', function ($join) {
+                $join->on('identifier.unit_id', '=', 'unit.id')
+                    ->on('identifier.organization_id', '=', 'unit.organization_id')
+                    ->where('identifier.slot', 1);
+            })
+            ->join('products as product', function ($join) use ($organizationId) {
+                $join->whereRaw('BINARY product.product_code = BINARY unit.product_code')
+                    ->where('product.organization_id', $organizationId);
+            })
+            ->leftJoin('branches as branch', 'branch.id', '=', 'unit.branch_id')
+            ->leftJoin('users as rep', function ($join) use ($organizationId) {
+                $join->on('rep.id', '=', 'unit.assigned_user_id')
+                    ->where('rep.organization_id', $organizationId);
+            })
+            ->where('unit.organization_id', $organizationId)
+            ->where('unit.branch_id', $branchId)
+            ->where('unit.product_code', $product->product_code)
+            ->whereRaw('BINARY unit.product_code = BINARY ?', [$product->product_code])
+            ->where('unit.stock_location', $filters['stock_location'])
+            ->where('unit.status', 'allocated')
+            ->where('unit.assigned_user_id', $repId)
+            ->select([
+                'unit.product_code',
+                'product.product_name',
+                'branch.branch_name',
+                'unit.stock_location',
+                'rep.full_name as rep_name',
+                'rep.username as rep_username',
+                'identifier.imei',
+            ])
+            ->orderBy('unit.id');
+
+        $filename = sprintf(
+            'allocated-devices-%s-%d-%s.csv',
+            preg_replace('/[^A-Za-z0-9._-]/', '-', (string) $product->product_code),
+            $repId,
+            $filters['stock_location'],
+        );
+
+        return response()->streamDownload(static function () use ($query): void {
+            $output = fopen('php://output', 'wb');
+            fputcsv($output, ['Product code', 'Product', 'Branch', 'Location', 'Sales rep', 'Username', 'IMEI']);
+            foreach ($query->cursor() as $row) {
+                fputcsv($output, [
+                    self::csvSafeCell($row->product_code),
+                    self::csvSafeCell($row->product_name),
+                    self::csvSafeCell($row->branch_name),
+                    $row->stock_location,
+                    self::csvSafeCell($row->rep_name),
+                    self::csvSafeCell($row->rep_username),
+                    $row->imei,
+                ]);
+            }
+            fclose($output);
+        }, $filename, ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+
     protected function product(int $organizationId, string $productCode): Product
     {
         return Product::query()
@@ -220,5 +320,14 @@ class SerializedInventoryController extends Controller
             'imei' => $unit->identifiers->firstWhere('slot', 1)?->imei,
             'imei_2' => $unit->identifiers->firstWhere('slot', 2)?->imei,
         ];
+    }
+
+    protected static function csvSafeCell(?string $value): ?string
+    {
+        if ($value !== null && preg_match('/^\s*[=+\-@]/u', $value) === 1) {
+            return "'".$value;
+        }
+
+        return $value;
     }
 }

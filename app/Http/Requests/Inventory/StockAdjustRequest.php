@@ -31,6 +31,12 @@ class StockAdjustRequest extends FormRequest
             'stock_location' => 'required|in:shop,store',
             'quantity_change' => 'required|numeric|not_in:0',
             'notes' => 'nullable|string|max:500',
+            'serial_units' => 'sometimes|array|max:5000',
+            'serial_units.*.imei' => 'required|string|max:32',
+            'serial_units.*.imei_2' => 'nullable|string|max:32',
+            'serial_unit_ids' => 'sometimes|array|max:5000',
+            'serial_unit_ids.*' => 'required|integer|min:1|distinct',
+            'serial_disposition' => 'nullable|in:lost,damaged',
             'batch_no' => 'prohibited',
             'expiry_date' => 'prohibited',
         ];

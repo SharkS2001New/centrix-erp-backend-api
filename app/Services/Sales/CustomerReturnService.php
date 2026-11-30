@@ -752,7 +752,7 @@ class CustomerReturnService
 
     public function linesFromSale(Sale $sale, ?string $mode = null): array
     {
-        $sale->loadMissing(['items.product.unit']);
+        $sale->loadMissing(['items.product.unit', 'items.serialUnit.identifiers']);
         $returned = $this->approvedReturnQuantities((int) $sale->id);
         // Hoist once — was N+1 (one pendingReturnQuantities query per sale line).
         $pending = $this->pendingReturnQuantities((int) $sale->id);
@@ -803,6 +803,11 @@ class CustomerReturnService
                 'amount' => $returnAmount,
                 'line_no' => $item->line_no,
                 'on_wholesale_retail' => (int) ($item->on_wholesale_retail ?? 0),
+                'serial_unit' => $item->serialUnit ? [
+                    'id' => (int) $item->serialUnit->id,
+                    'imei' => $item->serialUnit->imei,
+                    'imei_2' => $item->serialUnit->imei_2,
+                ] : null,
                 'display_uom_mode' => $legacy ? 'legacy' : 'centrix',
                 'full_return' => $legacy,
             ];

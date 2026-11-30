@@ -8,6 +8,7 @@ use App\Models\Product;
 use App\Models\User;
 use App\Services\Auth\UserAccessService;
 use App\Services\Inventory\SalesRepStockAllocationService;
+use App\Services\Inventory\SerializedInventoryService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -18,6 +19,7 @@ class SalesRepStockAllocationController extends Controller
     public function __construct(
         protected SalesRepStockAllocationService $allocations,
         protected UserAccessService $access,
+        protected SerializedInventoryService $serializedInventory,
     ) {}
 
     public function index(Request $request)
@@ -27,7 +29,7 @@ class SalesRepStockAllocationController extends Controller
 
         $query = SalesRepStockAllocation::query()
             ->where('organization_id', $this->access->organizationId($actor, $request))
-            ->with(['user:id,full_name,username', 'product:product_code,product_name']);
+            ->with(['user:id,full_name,username', 'product:product_code,product_name,track_imei']);
 
         if (! $this->allocations->isOrganizationAdmin($actor)) {
             $query->where('user_id', $actor->id);
@@ -207,9 +209,48 @@ class SalesRepStockAllocationController extends Controller
             ->where('product_code', trim($data['product_code']))
             ->first();
         if ($product?->track_imei) {
-            throw ValidationException::withMessages([
-                'unit_ids' => ['Select the individual devices to transfer for this IMEI-tracked product.'],
-            ]);
+            $this->serializedInventory->assertTrackedProduct($product);
+            $branchId = (int) $data['branch_id'];
+            $this->access->assertBranchInOrganization($actor, $branchId, $request);
+            $organizationId = (int) $product->organization_id;
+            $rep = User::query()
+                ->where('organization_id', $organizationId)
+                ->whereKey((int) $data['user_id'])
+                ->firstOrFail();
+            if ($rep->is_admin || ($rep->branch_id && (int) $rep->branch_id !== $branchId)) {
+                throw ValidationException::withMessages([
+                    'user_id' => ['Choose a sales rep assigned to this branch.'],
+                ]);
+            }
+
+            $requestedQuantity = (float) $data['quantity'];
+            if (! is_finite($requestedQuantity)
+                || floor($requestedQuantity) !== $requestedQuantity
+                || $requestedQuantity > PHP_INT_MAX) {
+                throw ValidationException::withMessages([
+                    'quantity' => ['IMEI-tracked stock must be allocated as a whole number of devices.'],
+                ]);
+            }
+
+            try {
+                $allocatedCount = $this->serializedInventory->transferAvailableToRep(
+                    $actor,
+                    $rep,
+                    $branchId,
+                    (string) $product->product_code,
+                    $data['stock_location'],
+                    (int) round($requestedQuantity),
+                );
+            } catch (InvalidArgumentException $exception) {
+                throw ValidationException::withMessages([
+                    'quantity' => [$exception->getMessage()],
+                ]);
+            }
+
+            return response()->json([
+                'message' => 'Devices transferred to sales rep.',
+                'allocated_count' => $allocatedCount,
+            ], 201);
         }
         $rep = User::query()->findOrFail((int) $data['user_id']);
 
@@ -228,7 +269,10 @@ class SalesRepStockAllocationController extends Controller
             ]);
         }
 
-        return response()->json($this->present($allocation->load(['user:id,full_name,username', 'product:product_code,product_name'])), 201);
+        return response()->json($this->present($allocation->load([
+            'user:id,full_name,username',
+            'product:product_code,product_name,track_imei',
+        ])), 201);
     }
 
     public function release(Request $request, int $allocationId)
@@ -261,7 +305,10 @@ class SalesRepStockAllocationController extends Controller
             ]);
         }
 
-        return response()->json($this->present($allocation->load(['user:id,full_name,username', 'product:product_code,product_name'])));
+        return response()->json($this->present($allocation->load([
+            'user:id,full_name,username',
+            'product:product_code,product_name,track_imei',
+        ])));
     }
 
     protected function present(SalesRepStockAllocation $allocation): array
@@ -272,6 +319,7 @@ class SalesRepStockAllocationController extends Controller
             'branch_id' => (int) $allocation->branch_id,
             'product_code' => $allocation->product_code,
             'product_name' => $allocation->product?->product_name,
+            'track_imei' => (bool) ($allocation->product?->track_imei ?? false),
             'stock_location' => $allocation->stock_location,
             'user_id' => (int) $allocation->user_id,
             'user' => $allocation->user ? [

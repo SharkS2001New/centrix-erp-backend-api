@@ -310,6 +310,12 @@ class PlatformDemoDataService
 
     public function seedOrganization(Organization $org): array
     {
+        if ($org->is_live) {
+            throw ValidationException::withMessages([
+                'demo' => ['Demo data generation is disabled for live organizations.'],
+            ]);
+        }
+
         $profile = (string) $org->deployment_profile;
         $branch = Branch::query()->where('organization_id', $org->id)->orderBy('id')->first();
         $admin = User::query()

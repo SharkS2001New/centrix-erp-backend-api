@@ -54,6 +54,8 @@ class SupplierReturnDocumentController extends Controller
             'lines.*.uom_label' => 'nullable|string|max:45',
             'lines.*.stock_location' => 'nullable|in:shop,store',
             'lines.*.reason' => 'nullable|string',
+            'lines.*.serial_unit_ids' => 'nullable|array',
+            'lines.*.serial_unit_ids.*' => 'integer|min:1|distinct',
         ]);
 
         $doc = $this->service->create($request->user(), $data, $request->file('proof'));
@@ -96,6 +98,8 @@ class SupplierReturnDocumentController extends Controller
             'lines.*.uom_label' => 'nullable|string|max:45',
             'lines.*.stock_location' => 'nullable|in:shop,store',
             'lines.*.reason' => 'nullable|string',
+            'lines.*.serial_unit_ids' => 'sometimes|array',
+            'lines.*.serial_unit_ids.*' => 'integer|min:1|distinct',
         ]);
 
         $updated = $this->service->update($doc, $request->user(), $data, $request->file('proof'));

@@ -311,3 +311,111 @@ ordinary products continuing through the existing quantity-based paths.
   focused evidence for the two inventory modes.
 - No commit or push was made. Oracle validation is still required before any
   code commit.
+
+## 2026-11-30 — Web opening IMEI quantity and create failure
+
+- The product form now derives Shop and enabled Store opening-stock fields from
+  their respective IMEI lists. The screenshot's “Full package only — pcs” UOM
+  exposed a separate count conversion bug: for a full-package-only UOM with a
+  conversion factor of 1, the visible full-package field was populated, but
+  `stockBaseFromForm` read only the hidden small-unit field. The request thus
+  saw zero quantity versus 42 IMEIs and failed client-side before the API call.
+- Updated the stock conversion to include full-package-only UOMs and made the
+  product-create form surface ordinary validation exceptions instead of
+  replacing them with “Failed to save product.” The Store IMEI input remains
+  limited to organizations with Store enabled.
+- Verification passed: product form tests (8 tests), targeted frontend ESLint,
+  and backend serialized opening-stock API test (1 test, 4 assertions).
+- No commit or push was made.
+
+## 2026-11-30 — Shop-only web IMEI visibility
+
+- The web stock-location helper now enforces the `small_shop` deployment
+  profile as Shop-only, even if stale or conflicting sales flags permit Store.
+  It also parses string boolean flags explicitly, so `"false"` cannot enable
+  Store controls. Product opening-stock quantities and serialized IMEI inputs
+  both use this shared helper.
+- Verification passed: inventory-settings and product-form tests (13 tests),
+  targeted frontend ESLint, and `git diff --check`.
+- No commit or push was made.
+
+## 2026-11-30 — Automatic IMEI rep allocation and export
+
+- The sales-rep quantity allocation endpoint now detects IMEI-tracked products
+  server-side and automatically transfers the requested number of available,
+  unassigned devices. Selection is organization-, branch-, product-, and
+  location-scoped, locked in deterministic ID order, and committed with the
+  aggregate rep allocation and per-device movement history in one transaction.
+  Unit updates and movement inserts are batched in groups of 500. The existing
+  exact-unit transfer endpoint remains available for compatibility.
+- The web allocation dialog now accepts a device count instead of requiring
+  IMEI checkbox selection. It no longer preloads the complete stock list;
+  allocated devices are searched and paginated server-side, with a streamed CSV
+  download for each rep/product/location allocation.
+- The mobile allocation dialog uses the same automatic quantity transfer and
+  pages/searches allocated devices server-side. Exact-device release remains
+  available.
+- Verification passed: auto-allocation/short-stock/export regression (1 test,
+  16 assertions), existing exact transfer/release regression (1 test,
+  13 assertions), PHP syntax checks, targeted web ESLint, mobile analysis, and
+  `git diff --check`. The full serialized-inventory suite was not run.
+- No commit or push was made. Oracle validation remains required before any
+  code commit.
+
+### Verification follow-up
+
+- The final auto-allocation test rerun could not start because another PHPUnit
+  process was concurrently running a database-reset feature test and the shared
+  `pos_erp_test` database no longer had its `migrations` table. Do not run
+  additional database tests until that process finishes and the test database
+  is healthy. The auto-allocation/export regression had passed before the final
+  query-count guard was added; PHP lint, web ESLint, and mobile analysis remain
+  clean after that guard.
+
+### Duplicate-transfer guard
+
+- Both automatic and exact-unit transfers now conditionally update units only
+  when their status is still available and they have no assigned rep. The
+  transaction verifies every requested unit changed before writing transfer
+  movements, so a stale or competing transfer rolls back the aggregate
+  allocation as well.
+- Extended the exact-transfer regression to assert that a rejected second
+  transfer leaves the original rep assignment intact and records only one
+  transfer movement. PHP lint and `git diff --check` passed. The test is not
+  being run while the concurrent database-reset PHPUnit process is active.
+
+## 2026-12-01 — IMEI-searchable customer returns
+
+- Sales search now recognizes an exact 15-digit primary or secondary IMEI and
+  matches only serialized units whose organization and branch match the sale.
+  Invoice-number search remains available, including numeric invoice numbers.
+- Return-line data now includes the original serialized unit and its IMEI.
+  The web return form accepts a full IMEI in the invoice lookup, identifies the
+  matching sold line, and displays its IMEI; mobile past-sales search accepts an
+  IMEI and its return dialog displays the device identifier.
+- Return approval continues to use the submitted original `sale_item_id` and
+  restores that sale item's exact serialized unit. Extended the serialized
+  return/reversal feature test to verify IMEI search and return-line identity.
+- Verification passed: `SqlLikeSearchTest` (25 tests, 72 assertions), web
+  return helper tests (3 tests), PHP syntax checks, targeted ESLint (0 errors;
+  one existing hook-dependency warning), mobile `flutter analyze`, and
+  `git diff --check`. The database-backed serialized-inventory test was not run
+  because another PHPUnit process was actively resetting shared `pos_erp_test`.
+- No commit or push was made.
+
+### Verification follow-up
+
+- After the competing reset process finished, the focused serialized return
+  regression passed against `pos_erp_test` (1 test, 15 assertions), including
+  finding the sale by IMEI, returning the original sale line, restoring that
+  exact device, and reversing the return.
+
+### IMEI search scope follow-up
+
+- Tightened the sales lookup to match only the unit's current sold sale/line
+  association, in the same organization and branch. Once the return is
+  approved and the unit is back in stock, its old sale no longer appears as an
+  IMEI search result, preventing a repeat return lookup.
+- Verified both normalized and formatted full-IMEI query paths. The focused
+  serialized return regression now passes with 17 assertions, including that
+  an approved-return device is no longer returned by the sales IMEI search.

@@ -931,6 +931,8 @@ Route::prefix('v1')->group(function () {
             ->middleware(['erp.super_admin']);
         Route::delete('admin/organizations/{organization}/demo-data', [OrganizationProvisionController::class, 'removeOrganizationDemoData'])
             ->middleware(['erp.super_admin']);
+        Route::post('admin/organizations/{organization}/reset', [OrganizationProvisionController::class, 'resetOrganization'])
+            ->middleware(['erp.super_admin']);
         Route::post('admin/organizations/{organization}/hospitality/seed-demo-data', [OrganizationProvisionController::class, 'seedHospitalityDemoData'])
             ->middleware(['erp.super_admin']);
         Route::post('admin/organizations/{organization}/hospitality/remove-demo-data', [OrganizationProvisionController::class, 'removeHospitalityDemoData'])
@@ -1808,6 +1810,7 @@ Route::prefix('v1')->group(function () {
         ])->prefix('sales/rep-stock-allocations')->group(function () {
             Route::get('/', [SalesRepStockAllocationController::class, 'index']);
             Route::get('movements', [SalesRepStockAllocationController::class, 'movements']);
+            Route::get('serialized-export', [SerializedInventoryController::class, 'exportAllocatedToRep']);
             Route::post('/', [SalesRepStockAllocationController::class, 'store'])
                 ->middleware('erp.permission:inventory.manage');
             Route::post('serialized', [SerializedInventoryController::class, 'transferToRep'])

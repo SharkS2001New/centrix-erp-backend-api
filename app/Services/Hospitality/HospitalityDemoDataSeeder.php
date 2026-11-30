@@ -49,6 +49,12 @@ class HospitalityDemoDataSeeder
      */
     public function seedForOrganization(Organization $org, ?User $actor = null): array
     {
+        if ($org->is_live) {
+            throw ValidationException::withMessages([
+                'demo' => ['Demo data generation is disabled for live organizations.'],
+            ]);
+        }
+
         if (($org->deployment_profile ?? '') !== 'hotel_bar') {
             throw ValidationException::withMessages([
                 'organization' => ['Demo Hotel POS data can only be seeded for Hotel & Bar organizations.'],

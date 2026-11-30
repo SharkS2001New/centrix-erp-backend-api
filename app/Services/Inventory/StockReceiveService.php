@@ -23,7 +23,8 @@ class StockReceiveService
             $product = Product::query()
                 ->where('organization_id', $user->organization_id)
                 ->where('product_code', $data['product_code'])
-                ->first(['product_code', 'organization_id', 'manage_stock', 'track_imei']);
+                ->with('unit')
+                ->first(['product_code', 'organization_id', 'manage_stock', 'track_imei', 'unit_id']);
             if (! $product || ! $product->manage_stock) {
                 throw ValidationException::withMessages([
                     'product_code' => ['This product does not manage stock. Stock cannot be received or reconciled.'],
@@ -49,7 +50,30 @@ class StockReceiveService
 
             $txn = null;
             if (! empty($data['lpo_txn_id'])) {
-                $txn = LpoTxn::query()->lockForUpdate()->find($data['lpo_txn_id']);
+                $txnQuery = LpoTxn::query()
+                    ->whereKey($data['lpo_txn_id'])
+                    ->whereHas('lpo', static fn ($lpo) => $lpo
+                        ->where('organization_id', (int) $user->organization_id));
+                if (! empty($data['lpo_no'])) {
+                    $txnQuery->where('lpo_no', (int) $data['lpo_no']);
+                }
+                $txn = $txnQuery->lockForUpdate()->first();
+                if (! $txn || (string) $txn->product_code !== (string) $product->product_code) {
+                    throw ValidationException::withMessages([
+                        'lpo_txn_id' => ['This purchase-order line does not match the product being received.'],
+                    ]);
+                }
+            }
+
+            if ($product->track_imei && $txn) {
+                $conversionFactor = (float) ($product->unit?->conversion_factor ?? 1);
+                $expectedPackQty = $qty / ($conversionFactor > 0 ? $conversionFactor : 1);
+                if (isset($data['pack_qty']) && abs((float) $data['pack_qty'] - $expectedPackQty) > 0.0001) {
+                    throw ValidationException::withMessages([
+                        'pack_qty' => ['The purchase-order quantity must match the imported device count.'],
+                    ]);
+                }
+                $data['pack_qty'] = $expectedPackQty;
             }
 
             $costResolution = $this->resolveReceiveUnitCost($data, $txn);

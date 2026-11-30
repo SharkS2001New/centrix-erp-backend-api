@@ -7,6 +7,7 @@ use App\Models\InventoryTransaction;
 use App\Models\LpoMst;
 use App\Models\LpoTxn;
 use App\Models\Product;
+use App\Models\SerializedInventoryUnit;
 use App\Models\Supplier;
 use App\Models\SupplierReturn;
 use App\Models\SupplierReturnDocument;
@@ -222,6 +223,13 @@ class SupplierReturnDocumentService
                     continue;
                 }
 
+                $product = Product::query()
+                    ->where('organization_id', $doc->organization_id)
+                    ->where('product_code', $line->product_code)
+                    ->first();
+                $serialUnitIds = $product?->track_imei
+                    ? array_map('intval', $line->serialized_unit_ids ?? [])
+                    : [];
                 $ledgerData = $this->withProductUnitCost([
                     'branch_id' => $doc->branch_id,
                     'product_code' => $line->product_code,
@@ -230,11 +238,23 @@ class SupplierReturnDocumentService
                     'reference_type' => 'supplier_return_document',
                     'reference_id' => $doc->id,
                     'quantity_change' => -abs($deductQty),
+                    'serial_unit_ids' => $serialUnitIds,
                     'notes' => $line->reason ?: $doc->return_reason,
                     'created_by' => $user->id,
                 ], (int) $user->organization_id);
 
                 $this->postStockLedger($ledgerData, allowBelowStock: false);
+                if ($serialUnitIds !== [] && $product) {
+                    app(\App\Services\Inventory\SerializedInventoryService::class)
+                        ->markSupplierReturnedUnits(
+                            $product,
+                            (int) $doc->branch_id,
+                            (string) $line->stock_location,
+                            $serialUnitIds,
+                            (int) $user->id,
+                            (int) $doc->id,
+                        );
+                }
 
                 $unitCost = isset($ledgerData['unit_cost']) ? (float) $ledgerData['unit_cost'] : null;
                 $factor = \App\Services\Inventory\StockCostCalculation::conversionFactorForOrganizationProduct(
@@ -419,6 +439,10 @@ class SupplierReturnDocumentService
                 'stock_location' => $line->stock_location,
                 'reason' => $line->reason,
                 'stock_deduct_qty' => $line->stock_deduct_qty !== null ? (float) $line->stock_deduct_qty : null,
+                'track_imei' => (bool) ($line->product?->track_imei ?? false),
+                'conversion_factor' => \App\Services\Inventory\StockCostCalculation::conversionFactorForProduct($line->product),
+                'serial_unit_ids' => array_map('intval', $line->serialized_unit_ids ?? []),
+                'serial_units' => $this->formatSerializedUnits($doc, $line),
             ])->values()->all(),
         ];
     }
@@ -491,10 +515,34 @@ class SupplierReturnDocumentService
                 ]);
             }
 
-            $product = Product::query()->where('product_code', $productCode)->first();
+            $product = Product::query()
+                ->where('organization_id', $user->organization_id)
+                ->where('product_code', $productCode)
+                ->first();
             $packageType = in_array($row['package_type'] ?? '', ['full_package', 'pieces', 'partial'], true)
                 ? $row['package_type']
                 : 'partial';
+            $serialUnitIds = array_values(array_unique(array_map(
+                'intval',
+                $row['serial_unit_ids'] ?? [],
+            )));
+
+            if ($product?->track_imei) {
+                $factor = \App\Services\Inventory\StockCostCalculation::conversionFactorForProduct($product);
+                $expectedDeviceCount = $sourceType === 'lpo' ? $qty * $factor : $qty;
+                if ($serialUnitIds === []
+                    || abs(count($serialUnitIds) - $expectedDeviceCount) > 0.0001) {
+                    throw ValidationException::withMessages([
+                        "lines.{$i}.serial_unit_ids" => [
+                            'Select exactly one available IMEI device for each returned stock unit.',
+                        ],
+                    ]);
+                }
+            } elseif ($serialUnitIds !== []) {
+                throw ValidationException::withMessages([
+                    "lines.{$i}.serial_unit_ids" => ['IMEI devices can only be selected for IMEI-tracked products.'],
+                ]);
+            }
 
             if ($sourceType === 'lpo' && $lpoNo) {
                 $txn = $lpoLines->get($productCode);
@@ -515,6 +563,19 @@ class SupplierReturnDocumentService
                 }
             }
 
+            $stockLocation = in_array($row['stock_location'] ?? '', ['shop', 'store'], true)
+                ? $row['stock_location']
+                : 'store';
+            if ($product?->track_imei) {
+                app(\App\Services\Inventory\SerializedInventoryService::class)
+                    ->assertSupplierReturnUnitsAvailable(
+                        $product,
+                        (int) ($data['branch_id'] ?? $existing?->branch_id),
+                        $stockLocation,
+                        $serialUnitIds,
+                    );
+            }
+
             $lineReason = $reasonScope === 'per_product'
                 ? trim((string) ($row['reason'] ?? ''))
                 : $docNotes;
@@ -532,11 +593,10 @@ class SupplierReturnDocumentService
                 'package_type' => $packageType,
                 'package_type_label' => $this->packageTypeLabel($packageType, $row['uom_label'] ?? null),
                 'uom_label' => $row['uom_label'] ?? null,
-                'stock_location' => in_array($row['stock_location'] ?? '', ['shop', 'store'], true)
-                    ? $row['stock_location']
-                    : 'store',
+                'stock_location' => $stockLocation,
                 'reason' => $lineReason,
                 'lpo_txn_id' => $lpoLines->get($productCode)?->id,
+                'serialized_unit_ids' => $product?->track_imei ? $serialUnitIds : null,
             ];
         }
 
@@ -559,6 +619,52 @@ class SupplierReturnDocumentService
         $qty = (float) $line->quantity;
         if ($qty <= 0) {
             return 0;
+        }
+
+        $product = Product::query()
+            ->where('organization_id', $doc->organization_id)
+            ->where('product_code', $line->product_code)
+            ->first();
+        if ($product?->track_imei) {
+            $serialUnitIds = array_values(array_unique(array_map(
+                'intval',
+                $line->serialized_unit_ids ?? [],
+            )));
+            $factor = \App\Services\Inventory\StockCostCalculation::conversionFactorForProduct($product);
+            $expectedDeviceCount = $doc->source_type === 'lpo' ? $qty * $factor : $qty;
+            if ($serialUnitIds === [] || abs(count($serialUnitIds) - $expectedDeviceCount) > 0.0001) {
+                throw ValidationException::withMessages([
+                    'lines' => ["{$line->product_name} must have one selected IMEI for each stock unit returned."],
+                ]);
+            }
+
+            if ($doc->source_type === 'lpo' && $doc->lpo_no) {
+                $txn = LpoTxn::query()
+                    ->where('lpo_no', $doc->lpo_no)
+                    ->where('product_code', $line->product_code)
+                    ->lockForUpdate()
+                    ->first();
+                if ($txn) {
+                    $received = (float) ($txn->received_qty ?? 0);
+                    $offer = (float) ($txn->offer_qty ?? max(0, $received - (float) ($txn->ordered_qty ?? 0)));
+                    $approvedOther = (float) SupplierReturnDocumentLine::query()
+                        ->where('product_code', $line->product_code)
+                        ->where('id', '!=', $line->id)
+                        ->whereHas('document', fn ($q) => $q
+                            ->where('lpo_no', $doc->lpo_no)
+                            ->where('status', 'approved')
+                            ->where('id', '!=', $doc->id))
+                        ->sum('quantity');
+                    $available = max(0, min($received - $offer, (float) ($txn->ordered_qty ?? 0)) - $approvedOther);
+                    if ($qty > $available + 0.0001) {
+                        throw ValidationException::withMessages([
+                            'lines' => ["{$line->product_name} exceeds the remaining returnable quantity on its LPO."],
+                        ]);
+                    }
+                }
+            }
+
+            return (float) count($serialUnitIds);
         }
 
         if ($doc->source_type === 'lpo' && $doc->lpo_no) {
@@ -615,11 +721,28 @@ class SupplierReturnDocumentService
                 'reference_type' => 'supplier_return_document_reversal',
                 'reference_id' => $doc->id,
                 'quantity_change' => abs($deductQty),
+                'serial_unit_ids' => array_map('intval', $line->serialized_unit_ids ?? []),
                 'unit_cost' => $unitCost > 0 ? $unitCost : null,
                 'notes' => 'Reversal of supplier return '.$this->documentLabel($doc),
                 'created_by' => $user->id,
                 'lot_source_transaction_id' => $sourceTransaction?->id,
             ], allowBelowStock: true);
+            $serialUnitIds = array_map('intval', $line->serialized_unit_ids ?? []);
+            if ($serialUnitIds !== []) {
+                $product = Product::query()
+                    ->where('organization_id', $doc->organization_id)
+                    ->where('product_code', $line->product_code)
+                    ->firstOrFail();
+                app(\App\Services\Inventory\SerializedInventoryService::class)
+                    ->restoreSupplierReturnedUnits(
+                        $product,
+                        (int) $doc->branch_id,
+                        (string) $line->stock_location,
+                        $serialUnitIds,
+                        (int) $user->id,
+                        (int) $doc->id,
+                    );
+            }
 
             $factor = \App\Services\Inventory\StockCostCalculation::conversionFactorForOrganizationProduct(
                 (int) $user->organization_id,
@@ -653,6 +776,30 @@ class SupplierReturnDocumentService
             ->where('reference_type', 'supplier_return_document')
             ->where('reference_id', $doc->id)
             ->delete();
+    }
+
+    /** @return list<array{id: int, imei: ?string, imei_2: ?string}> */
+    protected function formatSerializedUnits(
+        SupplierReturnDocument $doc,
+        SupplierReturnDocumentLine $line,
+    ): array {
+        $ids = array_values(array_unique(array_map('intval', $line->serialized_unit_ids ?? [])));
+        if ($ids === []) {
+            return [];
+        }
+
+        return SerializedInventoryUnit::query()
+            ->with('identifiers')
+            ->where('organization_id', $doc->organization_id)
+            ->whereIn('id', $ids)
+            ->get()
+            ->map(static fn (SerializedInventoryUnit $unit): array => [
+                'id' => (int) $unit->id,
+                'imei' => $unit->imei,
+                'imei_2' => $unit->imei_2,
+            ])
+            ->values()
+            ->all();
     }
 
     protected function assertSupplierInOrg(User $user, int $supplierId): void

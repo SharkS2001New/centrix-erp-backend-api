@@ -19,11 +19,13 @@ class SupplierReturnDocumentLine extends Model
         'reason',
         'lpo_txn_id',
         'stock_deduct_qty',
+        'serialized_unit_ids',
     ];
 
     protected $casts = [
         'quantity' => 'float',
         'stock_deduct_qty' => 'float',
+        'serialized_unit_ids' => 'array',
     ];
 
     public function document(): BelongsTo
