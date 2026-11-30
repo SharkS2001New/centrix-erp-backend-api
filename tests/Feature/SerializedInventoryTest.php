@@ -79,7 +79,10 @@ class SerializedInventoryTest extends TestCase
         $settings = $organization->module_settings ?? [];
         $settings['sales']['allow_sell_from_shop'] = true;
         $settings['sales']['allow_sell_from_store'] = true;
-        $organization->update(['module_settings' => $settings]);
+        $organization->update([
+            'deployment_profile' => 'wholesale_retail',
+            'module_settings' => $settings,
+        ]);
         $this->setStock(2, 1);
         $inventory = app(SerializedInventoryService::class);
         $rows = [
@@ -220,7 +223,10 @@ class SerializedInventoryTest extends TestCase
         $settings['sales']['retail_shop_wholesale_store_stock'] = false;
         $settings['sales']['allow_sell_from_shop'] = true;
         $settings['sales']['allow_sell_from_store'] = false;
-        $organization->update(['module_settings' => $settings]);
+        $organization->update([
+            'deployment_profile' => 'wholesale_retail',
+            'module_settings' => $settings,
+        ]);
         $this->setStock(0, 0);
 
         $this->postJson('/api/v1/products', [
@@ -238,6 +244,31 @@ class SerializedInventoryTest extends TestCase
                 'store_quantity' => 1,
                 'shop_units' => [],
                 'store_units' => [['imei' => '141414141414141']],
+            ],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['stock_location']);
+
+        $organization->update([
+            'deployment_profile' => 'small_shop',
+            'module_settings' => array_replace_recursive($settings, [
+                'sales' => ['retail_shop_wholesale_store_stock' => true],
+            ]),
+        ]);
+        $this->postJson('/api/v1/products', [
+            'product_code' => 'SERIAL-STORE-PROFILE-'.uniqid(),
+            'product_name' => 'Serialized small-shop opening stock test',
+            'subcategory_id' => $this->product->subcategory_id,
+            'unit_id' => $this->product->unit_id,
+            'vat_id' => $this->product->vat_id,
+            'unit_price' => 500,
+            'manage_stock' => true,
+            'track_imei' => true,
+            'opening_stock' => [
+                'branch_id' => $this->branchId,
+                'shop_quantity' => 0,
+                'store_quantity' => 1,
+                'shop_units' => [],
+                'store_units' => [['imei' => '151515151515151']],
             ],
         ])->assertUnprocessable()
             ->assertJsonValidationErrors(['stock_location']);

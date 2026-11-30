@@ -222,6 +222,19 @@ ordinary products continuing through the existing quantity-based paths.
   stocktake variance-resolution test received HTTP 404 at its resolve endpoint;
   it is unrelated to the stock-location change. No commit or push was made.
 
+## 2026-11-30 — Shop-only mobile and retail catalog visibility
+
+- Small-shop profile now restricts serialized stock to Shop in mobile product
+  creation, receipt, and rep-transfer controls, hiding the Store IMEI entry and
+  its CSV/Excel import. The backend rejects Store registration for that profile,
+  even if other stock-routing settings expose Store.
+- Product forms now hide the per-product “Sell on retail” checkbox and retail
+  tier editor when organization retail pricing is disabled. The products list,
+  column picker, and export also omit the pricing-mode column in that state.
+- Verification passed: 19 focused mobile tests and targeted analysis; all six
+  product-form tests and targeted frontend ESLint; and the shop-only backend
+  regression (one test, seven assertions). PHP syntax checks passed.
+
 ## 2026-11-30 — IMEI receipt and stocktake workflows
 
 - Added per-device IMEI entry and CSV/Excel import to the active manual and LPO

@@ -1063,6 +1063,10 @@ class SerializedInventoryService
     protected function availableStockLocationsForOrganization(int $organizationId): array
     {
         $organization = Organization::query()->findOrFail($organizationId);
+        if (($organization->deployment_profile ?? '') === 'small_shop') {
+            return ['shop'];
+        }
+
         $storedSales = is_array($organization->module_settings['sales'] ?? null)
             ? $organization->module_settings['sales']
             : [];
