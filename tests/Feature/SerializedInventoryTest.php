@@ -369,6 +369,48 @@ class SerializedInventoryTest extends TestCase
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.imei', '111111111112345')
             ->assertJsonPath('data.0.product_name', $this->product->product_name);
+
+        $this->getJson('/api/v1/inventory/serialized-units?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'q' => '2345',
+            'status' => 'available',
+        ]))->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.imei', '111111111112345');
+    }
+
+    public function test_product_scoped_imei_search_matches_last_digits_of_secondary_imei(): void
+    {
+        $this->setStock(1, 0);
+        $unit = app(SerializedInventoryService::class)->reconcileExistingStock(
+            $this->product->fresh(),
+            $this->admin,
+            [[
+                'imei' => '111111111112345',
+                'imei_2' => '999999999988888',
+                'branch_id' => $this->branchId,
+                'stock_location' => 'shop',
+            ]],
+        )->sole();
+        DB::table('serialized_inventory_units')
+            ->where('id', $unit->id)
+            ->update([
+                'status' => 'allocated',
+                'assigned_user_id' => $this->admin->id,
+            ]);
+
+        $this->getJson('/api/v1/inventory/serialized-units?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'q' => '8888',
+            'status' => 'allocated',
+        ]))->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $unit->id)
+            ->assertJsonPath('data.0.imei_2', '999999999988888');
     }
 
     public function test_serial_stock_take_counts_devices_and_requires_missing_unit_disposition(): void

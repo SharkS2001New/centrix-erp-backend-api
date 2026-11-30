@@ -419,3 +419,19 @@ ordinary products continuing through the existing quantity-based paths.
 - Verified both normalized and formatted full-IMEI query paths. The focused
   serialized return regression now passes with 17 assertions, including that
   an approved-return device is no longer returned by the sales IMEI search.
+
+## 2026-11-30 — Collation-safe serialized unit search
+
+- The reported serialized-inventory count failure was traced to the IMEI
+  search filtering `serialized_inventory_units.product_code` with a
+  `whereIn` subquery over `products.product_code`. These columns can inherit
+  different MySQL collations in existing deployments.
+- Replaced that comparison with a tenant-scoped `whereExists` that uses an
+  explicit binary SKU comparison, while retaining the product's soft-delete
+  scope. This is query-only; no schema or API changes were made.
+- PHP syntax, `SqlLikeSearchTest` (25 tests, 74 assertions), and
+  `git diff --check` pass. The serialized-inventory endpoint regression passed
+  once with the binary predicate (1 test, 4 assertions). A later rerun after
+  retaining the soft-delete scope failed during test DB migrations, before
+  assertions, because `pos_erp_test.users` was missing. Another PHPUnit process
+  is currently active, so no further DB tests are being started.

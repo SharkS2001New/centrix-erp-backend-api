@@ -58,10 +58,15 @@ class SerializedInventoryController extends Controller
                     'q' => ['Enter at least four IMEI digits.'],
                 ]);
             }
-            $query->whereIn('product_code', Product::query()
-                ->where('organization_id', $organizationId)
-                ->where('track_imei', true)
-                ->select('product_code'))
+            $query->whereExists(static function ($products) use ($organizationId): void {
+                $products->selectRaw('1')
+                    ->from('products')
+                    ->where('products.organization_id', $organizationId)
+                    ->where('products.track_imei', true)
+                    ->whereNull('products.deleted_at')
+                    // Legacy product tables may use a different collation from serialized inventory.
+                    ->whereRaw('BINARY products.product_code = BINARY serialized_inventory_units.product_code');
+            })
                 ->whereHas('identifiers', static fn ($identifiers) => $identifiers
                     ->where('normalized_imei', 'like', "%{$digits}%"));
             if (! empty($filters['stock_location'])) {
@@ -81,8 +86,14 @@ class SerializedInventoryController extends Controller
         }
         if (! empty($filters['product_code']) &&
             ($search = trim((string) ($filters['q'] ?? '')))) {
+            $digits = preg_replace('/\D+/', '', $search) ?? '';
+            if (strlen($digits) < 4) {
+                throw ValidationException::withMessages([
+                    'q' => ['Enter at least four IMEI digits.'],
+                ]);
+            }
             $query->whereHas('identifiers', static fn ($identifiers) => $identifiers
-                ->where('imei', 'like', "%{$search}%"));
+                ->where('normalized_imei', 'like', "%{$digits}%"));
         }
 
         $page = $query
