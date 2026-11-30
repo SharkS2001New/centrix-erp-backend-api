@@ -50,6 +50,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'erp.mobile_sales' => \App\Http\Middleware\EnsureMobileSalesAppEnabled::class,
             'erp.manager_app' => \App\Http\Middleware\EnsureManagerAppEnabled::class,
             'erp.mobile_driver' => \App\Http\Middleware\EnsureMobileDriverAppEnabled::class,
+            'erp.mobile_admin' => \App\Http\Middleware\EnsureMobileOrganizationAdmin::class,
             'erp.admin' => \App\Http\Middleware\EnsureAdmin::class,
             'erp.super_admin' => \App\Http\Middleware\EnsureSuperAdmin::class,
             'erp.org_provisioning' => \App\Http\Middleware\EnsureOrgProvisioningAllowed::class,

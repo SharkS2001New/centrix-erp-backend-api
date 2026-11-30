@@ -111,6 +111,68 @@ class MobileAppModuleAccessTest extends TestCase
         $this->assertFalse($payload['home_cards']['stock']['accessible']);
     }
 
+    public function test_mobile_user_and_role_admin_apis_require_an_organization_admin(): void
+    {
+        PermissionMatrixService::ensure();
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $org = Organization::findOrFail($admin->organization_id);
+        $modules = config('erp.profiles.small_shop.modules');
+        $modules['admin'] = true;
+        $org->update(['enabled_modules' => $modules]);
+
+        $permission = Permission::query()
+            ->where('permission_code', 'admin.view')
+            ->firstOrFail();
+        $role = Role::query()->create([
+            'role_name' => 'Mobile Admin API Guard '.uniqid(),
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => $permission->id,
+        ]);
+        $user = User::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $role->id,
+            'username' => 'mobile_admin_guard_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Mobile Admin Guard User',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['backoffice', 'centrix_as_mobile'],
+        ]);
+        $issueToken = function (User $tokenUser, string $channel): string {
+            $issued = $tokenUser->createToken('MOBILE_ADMIN_GUARD', ['*']);
+            $issued->accessToken->forceFill([
+                'organization_id' => $tokenUser->organization_id,
+                'login_channel' => $channel,
+            ])->save();
+
+            return $issued->plainTextToken;
+        };
+        $mobileToken = $issueToken($user, 'centrix_as_mobile');
+        $backofficeToken = $issueToken($user, 'backoffice');
+
+        $paths = [
+            '/api/v1/erp/organization/profile',
+            '/api/v1/users?per_page=1',
+            '/api/v1/roles?per_page=1',
+            '/api/v1/permissions?per_page=1',
+        ];
+        foreach ($paths as $path) {
+            $this->withToken($mobileToken)
+                ->getJson($path)
+                ->assertForbidden()
+                ->assertJsonPath('code', 'mobile_admin_required');
+
+            $this->withToken($backofficeToken)->getJson($path)->assertOk();
+        }
+
+    }
+
     public function test_non_admin_without_driver_permission_cannot_access_driver_api(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();

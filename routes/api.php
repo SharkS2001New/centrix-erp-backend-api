@@ -650,48 +650,48 @@ Route::prefix('v1')->group(function () {
 
             // Access management lives inside the module: users, roles, branches.
             Route::get('users', [UserController::class, 'index'])
-                ->middleware('erp.permission:driving.users.view');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.users.view']);
             Route::post('users', [UserController::class, 'store'])
-                ->middleware('erp.permission:driving.users.create');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.users.create']);
             Route::put('users/{user}', [UserController::class, 'update'])
                 ->whereNumber('user')
-                ->middleware('erp.permission:driving.users.edit');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.users.edit']);
             Route::delete('users/{user}', [UserController::class, 'destroy'])
                 ->whereNumber('user')
-                ->middleware('erp.permission:driving.users.delete');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.users.delete']);
             Route::post('users/{user}/clear-password-lock', [UserController::class, 'clearPasswordLock'])
                 ->whereNumber('user')
-                ->middleware('erp.permission:driving.users.edit');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.users.edit']);
             Route::post('users/{user}/clear-two-factor', [UserController::class, 'clearTwoFactor'])
                 ->whereNumber('user')
-                ->middleware('erp.permission:driving.users.edit');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.users.edit']);
             Route::get('users/{user}/permissions', [UserController::class, 'permissions'])
                 ->whereNumber('user')
-                ->middleware('erp.permission:driving.users.view');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.users.view']);
             Route::put('users/{user}/permissions', [UserController::class, 'syncPermissions'])
                 ->whereNumber('user')
-                ->middleware('erp.permission:driving.users.edit');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.users.edit']);
             Route::get('employees', [EmployeeController::class, 'index'])
                 ->middleware('erp.permission:driving.staff.view');
 
             Route::get('roles/permissions/matrix', [RoleController::class, 'permissionMatrix'])
-                ->middleware('erp.permission:driving.roles.view|driving.users.view');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.roles.view|driving.users.view']);
             Route::get('roles/{role}/permissions', [RoleController::class, 'permissions'])
                 ->whereNumber('role')
-                ->middleware('erp.permission:driving.roles.view|driving.users.view');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.roles.view|driving.users.view']);
             Route::put('roles/{role}/permissions', [RoleController::class, 'syncPermissions'])
                 ->whereNumber('role')
-                ->middleware('erp.permission:driving.roles.edit');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.roles.edit']);
             Route::get('roles', [RoleController::class, 'index'])
-                ->middleware('erp.permission:driving.roles.view|driving.users.view');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.roles.view|driving.users.view']);
             Route::post('roles', [RoleController::class, 'store'])
-                ->middleware('erp.permission:driving.roles.create');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.roles.create']);
             Route::put('roles/{role}', [RoleController::class, 'update'])
                 ->whereNumber('role')
-                ->middleware('erp.permission:driving.roles.edit');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.roles.edit']);
             Route::delete('roles/{role}', [RoleController::class, 'destroy'])
                 ->whereNumber('role')
-                ->middleware('erp.permission:driving.roles.delete');
+                ->middleware(['erp.mobile_admin', 'erp.permission:driving.roles.delete']);
 
             Route::get('settings', [DrivingSchoolController::class, 'settings'])
                 ->middleware('erp.permission:driving.settings.view');
@@ -775,17 +775,17 @@ Route::prefix('v1')->group(function () {
         Route::get('erp/capabilities', [ErpCapabilitiesController::class, 'show']);
         Route::get('erp/capabilities/version', [ErpCapabilitiesController::class, 'version']);
         Route::get('erp/organization/profile', [OrganizationController::class, 'currentProfile'])
-            ->middleware(['erp.module:admin', 'erp.permission:admin.company.view|admin.view']);
+            ->middleware(['erp.mobile_admin', 'erp.module:admin', 'erp.permission:admin.company.view|admin.view']);
         Route::patch('erp/organization/profile', [OrganizationController::class, 'updateCurrentProfile'])
-            ->middleware(['erp.module:admin', 'erp.permission:admin.company.edit|admin.manage']);
+            ->middleware(['erp.mobile_admin', 'erp.module:admin', 'erp.permission:admin.company.edit|admin.manage']);
         Route::post('erp/organization/logo', [OrganizationController::class, 'uploadCurrentLogo'])
-            ->middleware(['erp.module:admin', 'erp.permission:admin.company.edit|admin.manage']);
+            ->middleware(['erp.mobile_admin', 'erp.module:admin', 'erp.permission:admin.company.edit|admin.manage']);
         Route::get('erp/organization/logo/file', [OrganizationController::class, 'currentLogoFile'])
             ->middleware(['erp.module:admin', 'erp.permission:admin.company.view|admin.view']);
         Route::delete('erp/organization/logo', [OrganizationController::class, 'deleteCurrentLogo'])
-            ->middleware(['erp.module:admin', 'erp.permission:admin.company.edit|admin.manage']);
+            ->middleware(['erp.mobile_admin', 'erp.module:admin', 'erp.permission:admin.company.edit|admin.manage']);
         Route::get('erp/profiles', [ErpCapabilitiesController::class, 'profiles'])
-            ->middleware(['erp.module:admin', 'erp.permission:admin.manage']);
+            ->middleware(['erp.mobile_admin', 'erp.module:admin', 'erp.permission:admin.manage']);
         // Sales settings include Centrix ERP Themes (sidebar + primary buttons). Hotel orgs
         // store the same classic_pos_theme_* fields without enabling retail `sales`.
         Route::get('erp/settings/sales', [ErpSettingsController::class, 'sales'])
@@ -1443,29 +1443,31 @@ Route::prefix('v1')->group(function () {
 
         Route::middleware(['erp.module:admin'])->group(function () {
             Route::apiResource('organizations', OrganizationController::class)
+                ->middleware('erp.mobile_admin')
                 ->middlewareFor(['index', 'show'], ['erp.permission:admin.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:admin.manage']);
             Route::post('organizations/{organization}/logo', [OrganizationController::class, 'uploadLogo'])
-                ->middleware(['erp.permission:admin.company.edit|admin.manage']);
+                ->middleware(['erp.mobile_admin', 'erp.permission:admin.company.edit|admin.manage']);
             Route::get('organizations/{organization}/logo/file', [OrganizationController::class, 'logoFile'])
                 ->middleware(['erp.permission:admin.company.view|admin.view']);
             Route::delete('organizations/{organization}/logo', [OrganizationController::class, 'deleteLogo'])
-                ->middleware(['erp.permission:admin.company.edit|admin.manage']);
+                ->middleware(['erp.mobile_admin', 'erp.permission:admin.company.edit|admin.manage']);
             Route::apiResource('branches', BranchController::class)
                 ->only(['store', 'update', 'destroy'])
                 ->names('branches')
                 ->middleware(['erp.permission:admin.manage']);
             Route::get('roles/permissions/matrix', [RoleController::class, 'permissionMatrix'])
-                ->middleware('erp.permission:admin.view');
+                ->middleware(['erp.mobile_admin', 'erp.permission:admin.view']);
             Route::get('roles/{role}/permissions', [RoleController::class, 'permissions'])
-                ->middleware('erp.permission:admin.view');
+                ->middleware(['erp.mobile_admin', 'erp.permission:admin.view']);
             Route::put('roles/{role}/permissions', [RoleController::class, 'syncPermissions'])
-                ->middleware('erp.permission:admin.manage');
+                ->middleware(['erp.mobile_admin', 'erp.permission:admin.manage']);
             Route::apiResource('roles', RoleController::class)
+                ->middleware('erp.mobile_admin')
                 ->middlewareFor(['index', 'show'], ['erp.permission:admin.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:admin.manage']);
             Route::apiResource('permissions', PermissionController::class)
-                ->middleware('erp.permission:admin.view');
+                ->middleware(['erp.mobile_admin', 'erp.permission:admin.view']);
             Route::apiResource('audit-logs', AuditLogController::class)
                 ->middleware('erp.permission:admin.view');
             Route::apiResource('system-settings', SystemSettingController::class)
@@ -1500,22 +1502,23 @@ Route::prefix('v1')->group(function () {
             ->only(['index', 'show'])
             ->names('users.picker')
             ->middleware([
+                'erp.mobile_admin',
                 'erp.module:admin,hr_payroll',
                 'erp.permission:admin.view|hr.view|hr.manage',
             ]);
         Route::apiResource('users', UserController::class)
             ->only(['store', 'update', 'destroy'])
-            ->middleware(['erp.module:admin', 'erp.permission:admin.manage']);
+            ->middleware(['erp.mobile_admin', 'erp.module:admin', 'erp.permission:admin.manage']);
         Route::post('users/{user}/clear-password-lock', [UserController::class, 'clearPasswordLock'])
-            ->middleware(['erp.module:admin', 'erp.permission:admin.manage']);
+            ->middleware(['erp.mobile_admin', 'erp.module:admin', 'erp.permission:admin.manage']);
         Route::post('users/{user}/clear-two-factor', [UserController::class, 'clearTwoFactor'])
             ->middleware(['erp.super_admin']);
         Route::get('users/{user}/permissions', [UserController::class, 'permissions'])
-            ->middleware(['erp.module:admin', 'erp.permission:admin.view']);
+            ->middleware(['erp.mobile_admin', 'erp.module:admin', 'erp.permission:admin.view']);
         Route::put('users/{user}/permissions', [UserController::class, 'syncPermissions'])
-            ->middleware(['erp.module:admin', 'erp.permission:admin.manage']);
+            ->middleware(['erp.mobile_admin', 'erp.module:admin', 'erp.permission:admin.manage']);
         Route::post('users/{user}/memberships', [UserController::class, 'addMembership'])
-            ->middleware(['erp.module:admin', 'erp.permission:admin.manage']);
+            ->middleware(['erp.mobile_admin', 'erp.module:admin', 'erp.permission:admin.manage']);
 
         Route::middleware('erp.till_float')->group(function () {
             Route::get('pos/catalog-pricing-revision', PosCatalogPricingController::class)
