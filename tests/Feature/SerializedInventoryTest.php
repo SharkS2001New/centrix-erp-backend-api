@@ -812,6 +812,51 @@ class SerializedInventoryTest extends TestCase
         ]);
     }
 
+    public function test_bulk_cart_creation_preserves_selected_serial_unit_through_checkout(): void
+    {
+        $this->setStock(1, 0);
+        $unit = app(SerializedInventoryService::class)
+            ->reconcileExistingStock(
+                $this->product->fresh(),
+                $this->admin,
+                [[
+                    'imei' => '888888888888888',
+                    'branch_id' => $this->branchId,
+                    'stock_location' => 'shop',
+                ]],
+            )
+            ->sole();
+
+        $cart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'order_source' => 'mobile',
+            'branch_id' => $this->branchId,
+            'lines' => [[
+                'product_code' => $this->product->product_code,
+                'quantity' => 1,
+                'serial_unit_id' => $unit->id,
+            ]],
+        ])->assertCreated()
+            ->assertJsonPath('lines.0.serial_unit.id', $unit->id)
+            ->assertJsonPath('lines.0.serial_unit.imei', '888888888888888')
+            ->json();
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$cart['id']}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()->json();
+
+        $this->assertDatabaseHas('sale_items', [
+            'sale_id' => $sale['id'],
+            'serial_unit_id' => $unit->id,
+        ]);
+        $this->assertDatabaseHas('serialized_inventory_units', [
+            'id' => $unit->id,
+            'status' => 'sold',
+            'sale_id' => $sale['id'],
+        ]);
+    }
+
     private function createSerializedSale(string $imei): array
     {
         $this->setStock(1, 0);

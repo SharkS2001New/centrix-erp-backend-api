@@ -2,13 +2,37 @@
 
 namespace Tests\Unit;
 
+use App\Models\Sale;
+use App\Models\SaleItem;
 use App\Models\User;
 use App\Services\Erp\CapabilityGate;
 use App\Services\Sales\SameDayCustomerOrderService;
-use PHPUnit\Framework\TestCase;
+use Tests\TestCase;
 
 class SameDayCustomerOrderServiceTest extends TestCase
 {
+    public function test_prior_sale_checkout_lines_keep_optional_mixture_and_device_fields_safe(): void
+    {
+        $item = new SaleItem([
+            'product_code' => 'STANDARD',
+            'quantity' => 1,
+            'uom' => 'each',
+            'selling_price' => 10,
+            'amount' => 10,
+            'on_wholesale_retail' => 0,
+        ]);
+        $sale = new Sale();
+        $sale->setRelation('items', collect([$item]));
+
+        $line = app(SameDayCustomerOrderService::class)
+            ->priorItemsAsCheckoutLines($sale)
+            ->sole();
+
+        $this->assertNull($line->mixture_group_id);
+        $this->assertNull($line->mixture_group_label);
+        $this->assertNull($line->serial_unit_id);
+    }
+
     public function test_enabled_defaults_off(): void
     {
         $service = new SameDayCustomerOrderService();

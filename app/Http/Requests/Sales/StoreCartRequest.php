@@ -27,6 +27,7 @@ class StoreCartRequest extends FormRequest
             'lines' => 'sometimes|array|min:1',
             'lines.*.product_code' => 'required_with:lines|string|max:200',
             'lines.*.quantity' => 'required_with:lines|numeric|gt:0',
+            'lines.*.serial_unit_id' => 'nullable|integer|min:1',
             'lines.*.unit_price' => 'nullable|numeric|min:0',
             'lines.*.display_unit_price' => 'nullable|numeric|min:0',
             'lines.*.uom' => 'nullable|string|max:64',

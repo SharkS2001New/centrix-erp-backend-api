@@ -190,6 +190,36 @@ class ProductMixturesCartTest extends TestCase
             ->value('shop_quantity'));
     }
 
+    public function test_checkout_rejects_mixture_if_organization_setting_was_disabled(): void
+    {
+        $this->setMixturesEnabled(true);
+        $first = $this->createAmountProduct('Mixture setting first', 100);
+        $second = $this->createAmountProduct('Mixture setting second', 500);
+        $cartId = $this->createCart();
+
+        $mixture = $this->postJson("/api/v1/sales/carts/{$cartId}/mixtures", [
+            'components' => [
+                ['product_code' => $first->product_code, 'amount' => 100],
+                ['product_code' => $second->product_code, 'amount' => 50],
+            ],
+        ])->assertCreated()->json();
+
+        $this->setMixturesEnabled(false);
+
+        $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertUnprocessable()
+            ->assertJsonFragment([
+                'message' => 'Product mixtures are not enabled for this organization.',
+            ]);
+
+        $this->assertDatabaseHas('cart_lines', [
+        'cart_id' => $cartId,
+        'mixture_group_id' => $mixture['lines'][0]['mixture_group_id'],
+        ]);
+    }
+
     public function test_regular_amount_sale_cannot_override_a_below_minimum_total(): void
     {
         $this->setMixturesEnabled(false);

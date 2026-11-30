@@ -594,6 +594,14 @@ class CheckoutController extends Controller
                     ->concat($lines)
                     ->values();
             }
+            if (
+                $lines->contains(fn ($line) => ($line->mixture_group_id ?? null) !== null)
+                && ! filter_var($salesSettings['enable_product_mixtures'] ?? false, FILTER_VALIDATE_BOOLEAN)
+            ) {
+                throw new InvalidArgumentException(
+                    'Product mixtures are not enabled for this organization.',
+                );
+            }
 
             $customSales = is_array($gate->organization()?->module_settings['sales'] ?? null)
                 ? $gate->organization()->module_settings['sales']
@@ -1268,9 +1276,9 @@ class CheckoutController extends Controller
                     'product_vat' => $line->product_vat ?? 0,
                     'amount' => $line->amount,
                     'on_wholesale_retail' => $line->on_wholesale_retail,
-                    'mixture_group_id' => $line->mixture_group_id,
-                    'mixture_group_label' => $line->mixture_group_label,
-                    'serial_unit_id' => $line->serial_unit_id !== null
+                    'mixture_group_id' => $line->mixture_group_id ?? null,
+                    'mixture_group_label' => $line->mixture_group_label ?? null,
+                    'serial_unit_id' => ($line->serial_unit_id ?? null) !== null
                         ? (int) $line->serial_unit_id
                         : null,
                 ];

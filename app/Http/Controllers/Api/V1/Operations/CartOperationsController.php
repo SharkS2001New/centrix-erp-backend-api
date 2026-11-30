@@ -275,7 +275,7 @@ class CartOperationsController extends Controller
             $line = $this->addCartLine($locked, $request->validated(), $user, $gate);
 
             return [$locked, $line];
-        }, 8);
+        }, 12);
 
         // The mobile app needs only the new line reference; avoid reloading and
         // presenting the full cart on this hot path.
@@ -1847,6 +1847,7 @@ class CartOperationsController extends Controller
         $lineNo = (int) CartLine::where('cart_id', $cart->id)->max('line_no');
         $rows = [];
         $reserveJobs = [];
+        $serialUnitIds = [];
 
         foreach ($lines as $line) {
             $code = strtolower(trim((string) ($line['product_code'] ?? '')));
@@ -1861,6 +1862,44 @@ class CartOperationsController extends Controller
             }
 
             $onWholesaleRetailFlag = (bool) ($line['on_wholesale_retail'] ?? 0);
+            $serialUnitId = isset($line['serial_unit_id']) ? (int) $line['serial_unit_id'] : null;
+            if ($product->track_imei) {
+                if (
+                    abs($qty - 1.0) > 0.0001
+                    || $serialUnitId === null
+                    || ! empty($line['mixture_group_id'])
+                ) {
+                    throw ValidationException::withMessages([
+                        'serial_unit_id' => ['IMEI-tracked products must be sold as one whole device per sale line.'],
+                    ]);
+                }
+                if (isset($serialUnitIds[$serialUnitId])) {
+                    throw ValidationException::withMessages([
+                        'serial_unit_id' => ['Select a distinct IMEI-tracked device for each sale line.'],
+                    ]);
+                }
+                $serialUnitIds[$serialUnitId] = true;
+                $location = $this->resolveSaleLineStockLocation(
+                    $cart->channel,
+                    $inventorySettings,
+                    $salesSettings,
+                    $product,
+                    $onWholesaleRetailFlag,
+                );
+                app(\App\Services\Inventory\SerializedInventoryService::class)
+                    ->assertSelectableForCart(
+                        $product,
+                        $user,
+                        (int) ($cart->branch_id ?? $user->branch_id),
+                        $location,
+                        $serialUnitId,
+                        (int) $cart->id,
+                    );
+            } elseif ($serialUnitId !== null) {
+                throw ValidationException::withMessages([
+                    'serial_unit_id' => ['Select an IMEI only for a product configured for IMEI tracking.'],
+                ]);
+            }
             $isRetail = $this->isRetailLine($product, $onWholesaleRetailFlag);
             $discountGiven = $this->resolveLineDiscountGiven(
                 $salesSettings,
@@ -1939,6 +1978,7 @@ class CartOperationsController extends Controller
                 'update_code' => $updateCode,
                 'mixture_group_id' => $line['mixture_group_id'] ?? null,
                 'mixture_group_label' => $line['mixture_group_label'] ?? null,
+                'serial_unit_id' => $serialUnitId,
             ];
 
             if ($reserveOnCart && (empty($line['mixture_group_id']) || $product->manage_stock)) {
