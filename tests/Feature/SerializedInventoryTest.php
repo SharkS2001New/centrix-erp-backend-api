@@ -557,6 +557,77 @@ class SerializedInventoryTest extends TestCase
         ]);
     }
 
+    public function test_checkout_sells_two_imei_units_of_the_same_product_and_restores_both_on_cancellation(): void
+    {
+        $this->setStock(2, 0);
+        $units = app(SerializedInventoryService::class)->reconcileExistingStock(
+            $this->product->fresh(),
+            $this->admin,
+            [
+                ['imei' => '717171717171717', 'branch_id' => $this->branchId, 'stock_location' => 'shop'],
+                ['imei' => '727272727272727', 'branch_id' => $this->branchId, 'stock_location' => 'shop'],
+            ],
+        );
+
+        $cart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->branchId,
+        ])->assertCreated()->json();
+
+        foreach ($units as $unit) {
+            $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+                'product_code' => $this->product->product_code,
+                'quantity' => 1,
+                'serial_unit_id' => $unit->id,
+            ])->assertCreated();
+        }
+
+        $this->assertSame(2, DB::table('cart_lines')->where('cart_id', $cart['id'])->count());
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$cart['id']}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()->json();
+
+        $this->assertSame(0.0, $this->stockQuantity('shop'));
+        foreach ($units as $unit) {
+            $this->assertDatabaseHas('sale_items', [
+                'sale_id' => $sale['id'],
+                'serial_unit_id' => $unit->id,
+            ]);
+            $this->assertDatabaseHas('serialized_inventory_units', [
+                'id' => $unit->id,
+                'status' => 'sold',
+                'sale_id' => $sale['id'],
+            ]);
+        }
+
+        $saleDetail = $this->getJson("/api/v1/sales/{$sale['id']}")
+            ->assertOk()
+            ->assertJsonCount(2, 'items');
+        $this->assertEqualsCanonicalizing(
+            ['717171717171717', '727272727272727'],
+            array_map(
+                static fn (array $item): ?string => $item['serial_unit']['imei'] ?? null,
+                $saleDetail->json('items'),
+            ),
+        );
+
+        $this->postJson("/api/v1/sales/orders/{$sale['id']}/cancel")
+            ->assertOk()
+            ->assertJsonPath('status', 'cancelled');
+
+        $this->assertSame(2.0, $this->stockQuantity('shop'));
+        foreach ($units as $unit) {
+            $this->assertDatabaseHas('serialized_inventory_units', [
+                'id' => $unit->id,
+                'status' => 'available',
+                'sale_id' => null,
+                'sale_item_id' => null,
+            ]);
+        }
+    }
+
     public function test_admin_can_transfer_and_release_exact_serial_units(): void
     {
         $this->setStock(1, 0);

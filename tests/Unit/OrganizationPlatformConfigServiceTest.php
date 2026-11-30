@@ -307,6 +307,23 @@ class OrganizationPlatformConfigServiceTest extends TestCase
         $this->assertFalse($config['receipt_show_all_payment_methods']);
     }
 
+    public function test_org_manager_can_change_print_rows_without_changing_platform_payment_rows(): void
+    {
+        $payload = app(OrganizationPlatformConfigService::class)->filterOrgManagerSalesPayload([
+            'receipt_print_show_all_payment_methods' => false,
+            'show_receipt_payment_section' => false,
+            'receipt_show_all_payment_methods' => false,
+        ]);
+
+        $this->assertSame(
+            [
+                'receipt_print_show_all_payment_methods' => false,
+                'show_receipt_payment_section' => false,
+            ],
+            $payload,
+        );
+    }
+
     public function test_sales_platform_config_exposes_pos_touch_search_keypad_default_on(): void
     {
         $service = app(OrganizationPlatformConfigService::class);
