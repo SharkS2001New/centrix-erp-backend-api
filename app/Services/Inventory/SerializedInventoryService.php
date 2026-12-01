@@ -716,6 +716,93 @@ class SerializedInventoryService
         }, 5);
     }
 
+    /**
+     * @return Collection<int, SerializedInventoryUnit>
+     */
+    public function transferAllocatedQuantityBetweenReps(
+        User $actor,
+        User $fromRep,
+        User $toRep,
+        int $branchId,
+        string $productCode,
+        string $location,
+        int $quantity,
+    ): Collection {
+        $this->assertLocation($location);
+        if ($quantity < 1) {
+            throw ValidationException::withMessages([
+                'quantity' => ['Enter a whole number of devices greater than zero.'],
+            ]);
+        }
+
+        return DB::transaction(function () use ($actor, $fromRep, $toRep, $branchId, $productCode, $location, $quantity) {
+            $units = SerializedInventoryUnit::query()
+                ->where('organization_id', (int) $actor->organization_id)
+                ->where('branch_id', $branchId)
+                ->where('product_code', $productCode)
+                ->whereRaw('BINARY product_code = BINARY ?', [$productCode])
+                ->where('stock_location', $location)
+                ->where('status', 'allocated')
+                ->where('assigned_user_id', (int) $fromRep->id)
+                ->orderBy('id')
+                ->limit($quantity)
+                ->lockForUpdate()
+                ->get();
+            if ($units->count() !== $quantity) {
+                throw ValidationException::withMessages([
+                    'quantity' => [
+                        'The source rep does not have enough unreserved devices at this branch and location.',
+                    ],
+                ]);
+            }
+
+            return $this->transferAllocatedUnitsBetweenRepsLocked(
+                $actor,
+                $fromRep,
+                $toRep,
+                $branchId,
+                $productCode,
+                $location,
+                $units,
+            );
+        }, 5);
+    }
+
+    /**
+     * @param  list<int>  $unitIds
+     * @return Collection<int, SerializedInventoryUnit>
+     */
+    public function transferAllocatedUnitsBetweenReps(
+        User $actor,
+        User $fromRep,
+        User $toRep,
+        int $branchId,
+        string $productCode,
+        string $location,
+        array $unitIds,
+    ): Collection {
+        $this->assertLocation($location);
+        $ids = array_values(array_unique(array_map('intval', $unitIds)));
+        if ($ids === [] || count($ids) !== count($unitIds)) {
+            throw ValidationException::withMessages([
+                'unit_ids' => ['Select one or more distinct devices.'],
+            ]);
+        }
+
+        return DB::transaction(function () use ($actor, $fromRep, $toRep, $branchId, $productCode, $location, $ids) {
+            $units = $this->lockUnits($ids, (int) $actor->organization_id);
+            return $this->transferAllocatedUnitsBetweenRepsLocked(
+                $actor,
+                $fromRep,
+                $toRep,
+                $branchId,
+                $productCode,
+                $location,
+                $units,
+            );
+        }, 5);
+    }
+
     public function transferAvailableToRep(
         User $actor,
         User $rep,
@@ -823,6 +910,54 @@ class SerializedInventoryService
 
             return $quantity;
         }, 5);
+    }
+
+    /**
+     * @param  Collection<int, SerializedInventoryUnit>  $units
+     * @return Collection<int, SerializedInventoryUnit>
+     */
+    protected function transferAllocatedUnitsBetweenRepsLocked(
+        User $actor,
+        User $fromRep,
+        User $toRep,
+        int $branchId,
+        string $productCode,
+        string $location,
+        Collection $units,
+    ): Collection {
+        $this->assertUnitsMatch($units, $branchId, $productCode, $location, ['allocated']);
+        if ($units->contains(
+            fn (SerializedInventoryUnit $unit) => (int) $unit->assigned_user_id !== (int) $fromRep->id,
+        )) {
+            throw ValidationException::withMessages([
+                'unit_ids' => ['One or more selected devices are not assigned to the source sales rep.'],
+            ]);
+        }
+
+        app(SalesRepStockAllocationService::class)->transferBetweenReps(
+            $actor,
+            $fromRep,
+            $toRep,
+            $branchId,
+            $productCode,
+            $location,
+            (float) $units->count(),
+        );
+
+        foreach ($units as $unit) {
+            $unit->update(['assigned_user_id' => (int) $toRep->id]);
+            $this->recordMovement($unit, 'rep_transfer', [
+                'from_branch_id' => $branchId,
+                'to_branch_id' => $branchId,
+                'from_location' => $location,
+                'to_location' => $location,
+                'from_user_id' => (int) $fromRep->id,
+                'to_user_id' => (int) $toRep->id,
+                'created_by' => (int) $actor->id,
+            ]);
+        }
+
+        return $units->load(['identifiers', 'assignedUser']);
     }
 
     /**

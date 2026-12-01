@@ -435,3 +435,41 @@ ordinary products continuing through the existing quantity-based paths.
   retaining the soft-delete scope failed during test DB migrations, before
   assertions, because `pos_erp_test.users` was missing. Another PHPUnit process
   is currently active, so no further DB tests are being started.
+
+## 2026-11-30 — Expand allocated IMEIs in mobile stock list
+
+- Tracked-product rows in Centrix AS Mobile now expand to show allocated IMEIs.
+  Admins see the paginated results grouped by assigned sales rep; sales reps see
+  only their own allocated devices. The app requests 100 devices at a time and
+  loads more on demand rather than loading large inventories into memory.
+- The mobile list uses the selected branch, or requests each accessible branch
+  for organization admins viewing all branches, and respects the selected
+  Shop/Store location. The existing serialized-unit API accepts an optional
+  `user_id` filter for admins; non-admins remain restricted to their own units
+  and receive 403 when requesting another user's devices.
+- Mobile verification passed: serialized-unit grouping tests (2 tests) and
+  targeted `flutter analyze` (no issues). PHP syntax and diff checks pass.
+  A PHPUnit process covering `SerializedInventoryTest.php` was already active,
+  so the updated feature test was not started concurrently against the shared
+  test database.
+- No commit or push was made.
+
+## 2026-12-01 — Expand allocated IMEIs in ERP stock list
+
+- Added the product IMEI-tracking flag to the stock-on-hand report response as
+  an additive field. Tracked products in the ERP stock table now expand on row
+  click or via an explicit control to show allocated device IMEIs.
+- Admins see loaded devices grouped by assigned rep; sales reps see their own
+  devices through the existing server-side ownership restriction. The UI uses
+  the selected branch and enabled Shop/Store locations, loads 100 devices per
+  page on demand, and preserves product navigation and allocation actions.
+  Searching by at least four IMEI digits filters devices server-side across the
+  selected stock locations; it is separate from the stock-allocation action.
+- Verification passed: frontend grouping/search tests (3 tests), targeted ESLint,
+  backend stock-report regression (1 test, 6 assertions), PHP syntax checks,
+  and `git diff --check`.
+- The full serialized-inventory feature suite completed with 16 tests passing
+  and 1 known stocktake variance-resolution test failing at its resolve endpoint
+  with HTTP 404 (`SerializedInventoryTest.php:471`), consistent with the earlier
+  work-log entry. The rep-transfer and non-admin ownership checks passed.
+- No commit or push was made.

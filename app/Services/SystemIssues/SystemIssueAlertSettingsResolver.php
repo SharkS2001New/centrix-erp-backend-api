@@ -62,6 +62,7 @@ class SystemIssueAlertSettingsResolver
             'scope' => 'platform',
             'settings' => $settings,
             'effective' => [
+                'digest_emails' => self::digestEmails(),
                 'digest_email' => self::digestEmail(),
                 'whatsapp_number_e164' => self::whatsappNumberE164(),
                 'email_digest_enabled' => (bool) $settings['email_digest_enabled'],
@@ -92,6 +93,7 @@ class SystemIssueAlertSettingsResolver
             'from_name' => trim((string) ($auth['from_name'] ?? 'Centrix')) ?: 'Centrix',
             'smtp_host' => trim((string) ($auth['smtp_host'] ?? '')),
             'ready' => \App\Services\Platform\PlatformMailSettingsResolver::canDeliverAuthMail(),
+            'to_emails' => self::digestEmails(),
             'to_email' => self::digestEmail(),
         ];
     }
@@ -109,6 +111,9 @@ class SystemIssueAlertSettingsResolver
 
         $moduleSettings = $org->module_settings ?? [];
         $current = self::forPlatform();
+        if (array_key_exists('digest_email', $incoming) && ! array_key_exists('digest_emails', $incoming)) {
+            $incoming['digest_emails'] = self::normalizeEmailList($incoming['digest_email']);
+        }
         $moduleSettings[self::MODULE_KEY] = self::normalize(array_merge($current, $incoming));
         $org->update(['module_settings' => $moduleSettings]);
         self::platformOrganization(refresh: true);
@@ -116,15 +121,20 @@ class SystemIssueAlertSettingsResolver
         return self::describe();
     }
 
-    public static function digestEmail(): string
+    /** @return list<string> */
+    public static function digestEmails(): array
     {
         $settings = self::forPlatform();
-        $email = trim((string) ($settings['digest_email'] ?? ''));
-        if ($email === '') {
-            $email = trim((string) config('system_issues.digest_email', ''));
-        }
+        $emails = self::normalizeEmailList($settings['digest_emails'] ?? []);
 
-        return $email;
+        return $emails !== []
+            ? $emails
+            : self::normalizeEmailList(config('system_issues.digest_email', ''));
+    }
+
+    public static function digestEmail(): string
+    {
+        return self::digestEmails()[0] ?? '';
     }
 
     public static function whatsappNumberE164(): ?string
@@ -146,12 +156,34 @@ class SystemIssueAlertSettingsResolver
      */
     public static function normalize(array $settings): array
     {
+        $emails = array_key_exists('digest_emails', $settings)
+            ? self::normalizeEmailList($settings['digest_emails'])
+            : self::normalizeEmailList($settings['digest_email'] ?? '');
+
         return [
             'email_digest_enabled' => (bool) ($settings['email_digest_enabled'] ?? true),
-            'digest_email' => trim((string) ($settings['digest_email'] ?? '')),
+            'digest_emails' => $emails,
+            'digest_email' => $emails[0] ?? '',
             'instant_email_enabled' => (bool) ($settings['instant_email_enabled'] ?? false),
             'whatsapp_instant_enabled' => (bool) ($settings['whatsapp_instant_enabled'] ?? false),
             'whatsapp_number' => trim((string) ($settings['whatsapp_number'] ?? '')),
         ];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function normalizeEmailList(mixed $value): array
+    {
+        $values = is_array($value)
+            ? $value
+            : preg_split('/[\s,;]+/', trim((string) $value), -1, PREG_SPLIT_NO_EMPTY);
+
+        return collect($values ?: [])
+            ->map(fn ($email) => strtolower(trim((string) $email)))
+            ->filter(fn ($email) => filter_var($email, FILTER_VALIDATE_EMAIL) !== false)
+            ->unique()
+            ->values()
+            ->all();
     }
 }

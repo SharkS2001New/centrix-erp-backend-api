@@ -20,24 +20,30 @@ class SendSystemIssueDigestCommand extends Command
             return self::SUCCESS;
         }
 
-        $recipient = $this->option('email')
-            ?: \App\Services\SystemIssues\SystemIssueAlertSettingsResolver::digestEmail();
+        $recipient = $this->option('email');
+        $recipients = $recipient
+            ? [$recipient]
+            : \App\Services\SystemIssues\SystemIssueAlertSettingsResolver::digestEmails();
 
-        if (trim((string) $recipient) === '') {
-            $this->warn('Set a digest email under Platform → System errors & reports (or SYSTEM_ISSUES_DIGEST_EMAIL).');
+        if ($recipients === []) {
+            $this->warn('Set at least one digest email under Platform → System errors & reports (or SYSTEM_ISSUES_DIGEST_EMAIL).');
 
             return self::SUCCESS;
         }
 
         try {
-            $digest->sendDailyDigest($recipient);
+            if (! $digest->sendDailyDigest($recipient ?: null)) {
+                $this->error('System issue digest was not sent. Check the email setting and notification SMTP configuration.');
+
+                return self::FAILURE;
+            }
         } catch (\Throwable $e) {
             $this->error('Failed to send system issue digest: '.$e->getMessage());
 
             return self::FAILURE;
         }
 
-        $this->info('System issue digest sent to '.$recipient);
+        $this->info('System issue digest sent to '.implode(', ', $recipients));
 
         return self::SUCCESS;
     }

@@ -72,6 +72,7 @@ class StockValuationSummaryTest extends TestCase
     public function test_stock_on_hand_includes_available_after_reservations(): void
     {
         $product = Product::query()->firstOrFail();
+        $product->update(['track_imei' => true]);
         $branchId = (int) $this->user->branch_id;
 
         CurrentStock::query()->updateOrCreate(
@@ -104,6 +105,7 @@ class StockValuationSummaryTest extends TestCase
         $this->assertSame(10.0, (float) $row['reserved_store_quantity']);
         $this->assertSame(90.0, (float) $row['available_store_quantity']);
         $this->assertSame(40.0, (float) $row['available_shop_quantity']);
+        $this->assertSame(1, (int) $row['track_imei']);
     }
 
     public function test_stock_on_hand_includes_effective_unit_cost(): void

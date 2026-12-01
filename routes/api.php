@@ -1813,6 +1813,8 @@ Route::prefix('v1')->group(function () {
             Route::get('serialized-export', [SerializedInventoryController::class, 'exportAllocatedToRep']);
             Route::post('/', [SalesRepStockAllocationController::class, 'store'])
                 ->middleware('erp.permission:inventory.manage');
+            Route::post('transfer', [SalesRepStockAllocationController::class, 'transfer'])
+                ->middleware('erp.permission:inventory.manage');
             Route::post('serialized', [SerializedInventoryController::class, 'transferToRep'])
                 ->middleware('erp.permission:inventory.manage');
             Route::post('serialized-release', [SerializedInventoryController::class, 'releaseFromRep'])

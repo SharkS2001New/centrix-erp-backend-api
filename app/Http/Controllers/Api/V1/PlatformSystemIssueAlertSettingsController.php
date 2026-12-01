@@ -18,6 +18,8 @@ class PlatformSystemIssueAlertSettingsController extends Controller
     {
         $data = $request->validate([
             'email_digest_enabled' => 'sometimes|boolean',
+            'digest_emails' => 'sometimes|array|max:50',
+            'digest_emails.*' => 'email|max:190',
             'digest_email' => 'nullable|email|max:190',
             'instant_email_enabled' => 'sometimes|boolean',
             'whatsapp_instant_enabled' => 'sometimes|boolean',

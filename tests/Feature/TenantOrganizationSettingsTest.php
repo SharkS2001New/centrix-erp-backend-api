@@ -80,6 +80,30 @@ class TenantOrganizationSettingsTest extends TestCase
             ->assertJsonPath('sales.show_invoice_receipt_title', true);
     }
 
+    public function test_invoice_vat_visibility_and_receipt_title_alignment_can_be_saved(): void
+    {
+        $orgAdmin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($orgAdmin);
+
+        $this->getJson('/api/v1/erp/settings/sales')
+            ->assertOk()
+            ->assertJsonPath('sales.receipt_title_alignment', 'center')
+            ->assertJsonPath('sales.show_invoice_vat_details', true);
+
+        $this->patchJson('/api/v1/erp/settings/sales', [
+            'receipt_title_alignment' => 'right',
+            'show_invoice_vat_details' => false,
+        ])
+            ->assertOk()
+            ->assertJsonPath('sales.receipt_title_alignment', 'right')
+            ->assertJsonPath('sales.show_invoice_vat_details', false);
+
+        $this->getJson('/api/v1/erp/settings/sales')
+            ->assertOk()
+            ->assertJsonPath('sales.receipt_title_alignment', 'right')
+            ->assertJsonPath('sales.show_invoice_vat_details', false);
+    }
+
     public function test_customer_phone_checkout_setting_persists_and_requires_customer_name(): void
     {
         $orgAdmin = User::where('username', 'admin')->firstOrFail();

@@ -114,6 +114,80 @@ class SalesRepStockAllocationService
         }, 5);
     }
 
+    public function transferBetweenReps(
+        User $actor,
+        User $fromRep,
+        User $toRep,
+        int $branchId,
+        string $productCode,
+        string $location,
+        float $quantity,
+    ): SalesRepStockAllocation {
+        if ($quantity <= 0) {
+            throw new InvalidArgumentException('Transfer quantity must be greater than zero.');
+        }
+        if ((int) $fromRep->id === (int) $toRep->id) {
+            throw new InvalidArgumentException('Choose two different sales reps.');
+        }
+        $salesSettings = $this->erp->gateForUser($actor)->moduleSettings('sales');
+        if (! in_array($location, StockLocationResolver::availableLocations($salesSettings), true)) {
+            throw new InvalidArgumentException("The {$location} stock location is not enabled for this organization.");
+        }
+
+        return DB::transaction(function () use ($actor, $fromRep, $toRep, $branchId, $productCode, $location, $quantity) {
+            $this->lockStock($branchId, $productCode);
+            $this->assertAllocationTarget($actor, $fromRep, $branchId, $productCode);
+            $this->assertAllocationTarget($actor, $toRep, $branchId, $productCode);
+
+            $balances = SalesRepStockAllocation::query()
+                ->where('branch_id', $branchId)
+                ->where('product_code', $productCode)
+                ->where('stock_location', $location)
+                ->whereIn('user_id', [(int) $fromRep->id, (int) $toRep->id])
+                ->orderBy('user_id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('user_id');
+            $source = $balances->get((int) $fromRep->id);
+            if (! $source) {
+                throw new InvalidArgumentException('The source sales rep has no stock allocated for this product and location.');
+            }
+            $available = max(
+                0,
+                (float) $source->remaining_quantity - $this->activeReservationQuantity(
+                    $branchId,
+                    $productCode,
+                    $location,
+                    (int) $fromRep->id,
+                ),
+            );
+            if ($quantity > $available) {
+                throw new InvalidArgumentException("Cannot transfer {$quantity}; unreserved allocation is {$available}.");
+            }
+
+            $target = $balances->get((int) $toRep->id);
+            if (! $target) {
+                $target = SalesRepStockAllocation::query()->create([
+                    'organization_id' => (int) $actor->organization_id,
+                    'branch_id' => $branchId,
+                    'product_code' => $productCode,
+                    'stock_location' => $location,
+                    'user_id' => (int) $toRep->id,
+                    'remaining_quantity' => 0,
+                ]);
+            }
+
+            $source->remaining_quantity = (float) $source->remaining_quantity - $quantity;
+            $source->save();
+            $target->remaining_quantity = (float) $target->remaining_quantity + $quantity;
+            $target->save();
+            $this->recordMovement($source, 'transfer_out', -$quantity, null, (int) $actor->id);
+            $this->recordMovement($target, 'transfer_in', $quantity, null, (int) $actor->id);
+
+            return $target->refresh();
+        }, 5);
+    }
+
     public function assertCanReserve(
         User $seller,
         int $branchId,

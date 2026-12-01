@@ -22,7 +22,7 @@ class SystemIssueAlertService
      * Send a test system-error alert so platform admins can verify email / WhatsApp delivery.
      *
      * @param  list<string>  $channels  email, whatsapp
-     * @return array{ok: bool, channels: array<string, array{ok: bool, message: string}>, from_address: string, to_email: string}
+     * @return array{ok: bool, channels: array<string, array{ok: bool, message: string}>, from_address: string, to_email: string, to_emails: list<string>}
      */
     public function sendTest(array $channels = ['email']): array
     {
@@ -53,6 +53,7 @@ class SystemIssueAlertService
             'from_address' => $delivery['from_address'],
             'from_name' => $delivery['from_name'],
             'to_email' => $delivery['to_email'],
+            'to_emails' => $delivery['to_emails'],
         ];
     }
 
@@ -136,11 +137,11 @@ class SystemIssueAlertService
     /** @return array{ok: bool, message: string} */
     protected function sendTestEmail(string $plainBody, array $delivery): array
     {
-        $to = SystemIssueAlertSettingsResolver::digestEmail();
-        if ($to === '') {
+        $recipients = SystemIssueAlertSettingsResolver::digestEmails();
+        if ($recipients === []) {
             return [
                 'ok' => false,
-                'message' => 'No digest email is set. Save a recipient under Alert notifications first.',
+                'message' => 'No digest email addresses are set. Save recipients under Alert notifications first.',
             ];
         }
         if (! ($delivery['ready'] ?? false) || ($delivery['from_address'] ?? '') === '') {
@@ -150,25 +151,31 @@ class SystemIssueAlertService
             ];
         }
 
-        try {
-            PlatformMailSettingsResolver::sendRaw(
-                $to,
-                '[Centrix] TEST — System errors & reports',
-                $plainBody,
-                null,
-                ['kind' => 'system_issue_alert', 'no_reply' => true, 'purpose' => 'test'],
-            );
-
-            return [
-                'ok' => true,
-                'message' => "Sent from {$delivery['from_address']} to {$to}.",
-            ];
-        } catch (Throwable $e) {
-            return [
-                'ok' => false,
-                'message' => $e->getMessage(),
-            ];
+        $sent = [];
+        $failed = [];
+        foreach ($recipients as $to) {
+            try {
+                PlatformMailSettingsResolver::sendRaw(
+                    $to,
+                    '[Centrix] TEST — System errors & reports',
+                    $plainBody,
+                    null,
+                    ['kind' => 'system_issue_alert', 'no_reply' => true, 'purpose' => 'test'],
+                );
+                $sent[] = $to;
+            } catch (Throwable $e) {
+                $failed[] = "{$to}: {$e->getMessage()}";
+            }
         }
+
+        $message = $sent !== []
+            ? "Sent from {$delivery['from_address']} to ".implode(', ', $sent).'.'
+            : 'Failed to send to configured recipients.';
+        if ($failed !== []) {
+            $message .= ' Failed: '.implode('; ', $failed);
+        }
+
+        return ['ok' => $failed === [], 'message' => $message];
     }
 
     /** @return array{ok: bool, message: string} */
@@ -213,8 +220,8 @@ class SystemIssueAlertService
 
     protected function sendInstantEmail(SystemIssueReport $report, string $plainBody): bool
     {
-        $to = SystemIssueAlertSettingsResolver::digestEmail();
-        if ($to === '') {
+        $recipients = SystemIssueAlertSettingsResolver::digestEmails();
+        if ($recipients === []) {
             return false;
         }
 
@@ -234,11 +241,31 @@ class SystemIssueAlertService
             return false;
         }
 
-        PlatformMailSettingsResolver::sendRaw($to, $subject, $plainBody, null, [
-            'kind' => 'system_issue_alert',
-            'no_reply' => true,
-            'organization_id' => $report->organization_id,
-        ]);
+        $failedRecipients = [];
+        $lastFailure = null;
+        foreach ($recipients as $to) {
+            try {
+                PlatformMailSettingsResolver::sendRaw($to, $subject, $plainBody, null, [
+                    'kind' => 'system_issue_alert',
+                    'no_reply' => true,
+                    'organization_id' => $report->organization_id,
+                ]);
+            } catch (Throwable $e) {
+                $failedRecipients[] = $to;
+                $lastFailure = $e;
+                Log::warning('system_issue.instant_email_delivery_failed', [
+                    'report_id' => $report->id,
+                    'recipient' => $to,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+        if ($failedRecipients !== []) {
+            throw new \RuntimeException(
+                'Failed to send system issue alert to: '.implode(', ', $failedRecipients),
+                previous: $lastFailure,
+            );
+        }
 
         return true;
     }

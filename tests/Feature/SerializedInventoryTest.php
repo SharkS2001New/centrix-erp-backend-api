@@ -704,6 +704,31 @@ class SerializedInventoryTest extends TestCase
         $this->getJson('/api/v1/inventory/serialized-units?branch_id='.$this->branchId.'&q=8888')
             ->assertOk()
             ->assertJsonPath('data.0.assigned_user.id', $rep->id);
+        $this->getJson('/api/v1/inventory/serialized-units?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'status' => 'allocated',
+            'user_id' => $rep->id,
+        ]))->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.assigned_user.id', $rep->id);
+        $this->getJson('/api/v1/inventory/serialized-units?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'status' => 'allocated',
+            'user_id' => $otherRep->id,
+        ]))->assertOk()->assertJsonCount(0, 'data');
+        Sanctum::actingAs($rep);
+        $this->getJson('/api/v1/inventory/serialized-units?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'status' => 'allocated',
+            'user_id' => $otherRep->id,
+        ]))->assertForbidden();
+        Sanctum::actingAs($this->admin);
 
         $this->assertDatabaseHas('sales_rep_stock_allocations', [
             'organization_id' => $this->admin->organization_id,
@@ -726,6 +751,100 @@ class SerializedInventoryTest extends TestCase
             'user_id' => $rep->id,
             'remaining_quantity' => 0,
         ]);
+    }
+
+    public function test_admin_can_transfer_allocated_serial_units_between_reps(): void
+    {
+        $this->setStock(2, 0);
+        $units = app(SerializedInventoryService::class)->reconcileExistingStock(
+            $this->product->fresh(),
+            $this->admin,
+            [
+                ['imei' => '844444444444441', 'branch_id' => $this->branchId, 'stock_location' => 'shop'],
+                ['imei' => '844444444444442', 'branch_id' => $this->branchId, 'stock_location' => 'shop'],
+            ],
+        );
+
+        $organization = $this->admin->organization;
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['sales_rep_stock_enabled'] = true;
+        $organization->update(['module_settings' => $settings]);
+        $fromRep = User::query()->create([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'role_id' => $this->admin->role_id,
+            'username' => 'serial_transfer_from_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Source Serialized Rep',
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'is_mobile_user' => true,
+            'is_active' => true,
+        ]);
+        $toRep = User::query()->create([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'role_id' => $this->admin->role_id,
+            'username' => 'serial_transfer_to_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Receiving Serialized Rep',
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'is_mobile_user' => true,
+            'is_active' => true,
+        ]);
+
+        $this->postJson('/api/v1/sales/rep-stock-allocations/serialized', [
+            'branch_id' => $this->branchId,
+            'user_id' => $fromRep->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'unit_ids' => $units->pluck('id')->all(),
+        ])->assertCreated();
+
+        $this->postJson('/api/v1/sales/rep-stock-allocations/transfer', [
+            'branch_id' => $this->branchId,
+            'from_user_id' => $fromRep->id,
+            'to_user_id' => $toRep->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'quantity' => 1,
+        ])->assertCreated()
+            ->assertJsonPath('transferred_count', 1)
+            ->assertJsonPath('units.0.assigned_user_id', $toRep->id);
+
+        $this->assertSame(1, DB::table('serialized_inventory_units')
+            ->where('organization_id', $this->admin->organization_id)
+            ->where('product_code', $this->product->product_code)
+            ->where('assigned_user_id', $fromRep->id)
+            ->where('status', 'allocated')
+            ->count());
+        $this->assertSame(1, DB::table('serialized_inventory_units')
+            ->where('organization_id', $this->admin->organization_id)
+            ->where('product_code', $this->product->product_code)
+            ->where('assigned_user_id', $toRep->id)
+            ->where('status', 'allocated')
+            ->count());
+        $this->assertDatabaseHas('sales_rep_stock_allocations', [
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'user_id' => $fromRep->id,
+            'remaining_quantity' => 1,
+        ]);
+        $this->assertDatabaseHas('sales_rep_stock_allocations', [
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'user_id' => $toRep->id,
+            'remaining_quantity' => 1,
+        ]);
+        $this->assertSame(1, DB::table('serialized_inventory_movements')
+            ->where('organization_id', $this->admin->organization_id)
+            ->where('movement_type', 'rep_transfer')
+            ->where('from_user_id', $fromRep->id)
+            ->where('to_user_id', $toRep->id)
+            ->count());
     }
 
     public function test_admin_can_auto_allocate_serial_units_and_export_rep_imeis(): void

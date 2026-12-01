@@ -154,9 +154,11 @@ class SystemIssueDigestService
             if (! SystemIssueAlertSettingsResolver::forPlatform()['email_digest_enabled']) {
                 return false;
             }
-            $to = SystemIssueAlertSettingsResolver::digestEmail();
+            $recipients = SystemIssueAlertSettingsResolver::digestEmails();
+        } else {
+            $recipients = [$to];
         }
-        if ($to === '') {
+        if ($recipients === []) {
             return false;
         }
 
@@ -185,10 +187,29 @@ class SystemIssueDigestService
             return false;
         }
 
-        PlatformMailSettingsResolver::sendRaw($to, $subject, $body, null, [
-            'kind' => 'system_issue_digest',
-            'no_reply' => true,
-        ]);
+        $failedRecipients = [];
+        $lastFailure = null;
+        foreach ($recipients as $to) {
+            try {
+                PlatformMailSettingsResolver::sendRaw($to, $subject, $body, null, [
+                    'kind' => 'system_issue_digest',
+                    'no_reply' => true,
+                ]);
+            } catch (\Throwable $e) {
+                $failedRecipients[] = $to;
+                $lastFailure = $e;
+                Log::warning('system_issue.digest_email_delivery_failed', [
+                    'recipient' => $to,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+        if ($failedRecipients !== []) {
+            throw new \RuntimeException(
+                'Failed to send system issue digest to: '.implode(', ', $failedRecipients),
+                previous: $lastFailure,
+            );
+        }
 
         return true;
     }

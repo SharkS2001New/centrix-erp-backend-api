@@ -311,6 +311,128 @@ class SalesRepStockAllocationController extends Controller
         ])));
     }
 
+    public function transfer(Request $request)
+    {
+        $actor = $request->user();
+        $this->allocations->assertEnabled($actor);
+        abort_unless($this->allocations->isOrganizationAdmin($actor), 403, 'Only organization admins can transfer stock between sales reps.');
+
+        $data = $request->validate([
+            'branch_id' => ['required', 'integer', 'min:1'],
+            'from_user_id' => ['required', 'integer', 'min:1', 'different:to_user_id'],
+            'to_user_id' => ['required', 'integer', 'min:1'],
+            'product_code' => ['required', 'string', 'max:100'],
+            'stock_location' => ['required', 'in:shop,store'],
+            'quantity' => ['nullable', 'numeric', 'gt:0'],
+            'unit_ids' => ['nullable', 'array', 'min:1', 'max:500'],
+            'unit_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
+        ]);
+        if (array_key_exists('quantity', $data) === array_key_exists('unit_ids', $data)) {
+            throw ValidationException::withMessages([
+                'quantity' => ['Provide either a quantity or a list of serialized device IDs.'],
+            ]);
+        }
+
+        $organizationId = (int) $this->access->organizationId($actor, $request);
+        $branchId = (int) $data['branch_id'];
+        $this->access->assertBranchInOrganization($actor, $branchId, $request);
+        $product = Product::query()
+            ->where('organization_id', $organizationId)
+            ->where('product_code', trim($data['product_code']))
+            ->firstOrFail();
+        $fromRep = User::query()
+            ->where('organization_id', $organizationId)
+            ->whereKey((int) $data['from_user_id'])
+            ->firstOrFail();
+        $toRep = User::query()
+            ->where('organization_id', $organizationId)
+            ->whereKey((int) $data['to_user_id'])
+            ->firstOrFail();
+
+        foreach ([
+            'from_user_id' => $fromRep,
+            'to_user_id' => $toRep,
+        ] as $field => $rep) {
+            if ($rep->is_admin || ! $rep->is_active || ($rep->branch_id && (int) $rep->branch_id !== $branchId)) {
+                throw ValidationException::withMessages([
+                    $field => ['Choose an active sales rep assigned to this branch.'],
+                ]);
+            }
+        }
+
+        if ($product->track_imei) {
+            $this->serializedInventory->assertTrackedProduct($product);
+            if (isset($data['unit_ids'])) {
+                $units = $this->serializedInventory->transferAllocatedUnitsBetweenReps(
+                    $actor,
+                    $fromRep,
+                    $toRep,
+                    $branchId,
+                    (string) $product->product_code,
+                    $data['stock_location'],
+                    $data['unit_ids'],
+                );
+                $transferredCount = $units->count();
+            } else {
+                $quantity = (float) $data['quantity'];
+                if (! is_finite($quantity) || floor($quantity) !== $quantity || $quantity > PHP_INT_MAX) {
+                    throw ValidationException::withMessages([
+                        'quantity' => ['IMEI-tracked stock must be transferred as a whole number of devices.'],
+                    ]);
+                }
+                $units = $this->serializedInventory->transferAllocatedQuantityBetweenReps(
+                    $actor,
+                    $fromRep,
+                    $toRep,
+                    $branchId,
+                    (string) $product->product_code,
+                    $data['stock_location'],
+                    (int) $quantity,
+                );
+                $transferredCount = $units->count();
+            }
+
+            return response()->json([
+                'message' => 'Devices transferred between sales reps.',
+                'transferred_count' => $transferredCount,
+                'units' => $units->map(fn ($unit) => [
+                    'id' => (int) $unit->id,
+                    'assigned_user_id' => (int) $unit->assigned_user_id,
+                    'imei' => $unit->imei,
+                    'imei_2' => $unit->imei_2,
+                ]),
+            ], 201);
+        }
+
+        if (isset($data['unit_ids'])) {
+            throw ValidationException::withMessages([
+                'unit_ids' => ['Select a quantity when transferring non-IMEI stock.'],
+            ]);
+        }
+
+        try {
+            $allocation = $this->allocations->transferBetweenReps(
+                $actor,
+                $fromRep,
+                $toRep,
+                $branchId,
+                (string) $product->product_code,
+                $data['stock_location'],
+                (float) $data['quantity'],
+            );
+        } catch (InvalidArgumentException $exception) {
+            throw ValidationException::withMessages([
+                'quantity' => [$exception->getMessage()],
+            ]);
+        }
+
+        return response()->json([
+            'message' => 'Stock transferred between sales reps.',
+            'transferred_quantity' => (float) $data['quantity'],
+            'to_rep_remaining_quantity' => (float) $allocation->remaining_quantity,
+        ], 201);
+    }
+
     protected function present(SalesRepStockAllocation $allocation): array
     {
         return [

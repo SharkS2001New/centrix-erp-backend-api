@@ -157,6 +157,7 @@ class StockOnHandReportService
                 'br.id as branch_id',
                 'p.product_code',
                 'p.product_name',
+                'p.track_imei',
                 'p.unit_price as wholesale_price',
                 'p.last_cost_price',
                 DB::raw("({$unitCostSql}) as effective_unit_cost"),

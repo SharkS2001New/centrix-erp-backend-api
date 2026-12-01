@@ -150,6 +150,67 @@ class SalesRepStockAllocationTest extends TestCase
         ]))->assertOk();
     }
 
+    public function test_admin_can_transfer_allocated_stock_between_sales_reps(): void
+    {
+        $this->allocate(5);
+        $toRep = User::query()->create([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'role_id' => $this->admin->role_id,
+            'username' => 'rep_stock_to_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Receiving Stock Rep',
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'is_mobile_user' => true,
+            'is_active' => true,
+        ]);
+
+        $this->postJson('/api/v1/sales/rep-stock-allocations/transfer', [
+            'branch_id' => $this->branchId,
+            'from_user_id' => $this->rep->id,
+            'to_user_id' => $toRep->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'quantity' => 2,
+        ])->assertCreated()
+            ->assertJsonPath('message', 'Stock transferred between sales reps.')
+            ->assertJsonPath('transferred_quantity', 2)
+            ->assertJsonPath('to_rep_remaining_quantity', 2);
+
+        $this->assertSame(3.0, $this->allocationBalance());
+        $this->assertDatabaseHas('sales_rep_stock_allocations', [
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'user_id' => $toRep->id,
+            'remaining_quantity' => 2,
+        ]);
+        $this->assertSame(20.0, $this->physicalShop());
+        $this->assertDatabaseHas('sales_rep_stock_allocation_movements', [
+            'user_id' => $this->rep->id,
+            'movement_type' => 'transfer_out',
+            'quantity_change' => -2,
+        ]);
+        $this->assertDatabaseHas('sales_rep_stock_allocation_movements', [
+            'user_id' => $toRep->id,
+            'movement_type' => 'transfer_in',
+            'quantity_change' => 2,
+        ]);
+
+        $this->postJson('/api/v1/sales/rep-stock-allocations/transfer', [
+            'branch_id' => $this->branchId,
+            'from_user_id' => $this->rep->id,
+            'to_user_id' => $toRep->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'quantity' => 4,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['quantity']);
+
+        $this->assertSame(3.0, $this->allocationBalance());
+    }
+
     public function test_stock_on_hand_lists_fully_allocated_items_with_rep_totals_when_requested(): void
     {
         $this->allocate(20);

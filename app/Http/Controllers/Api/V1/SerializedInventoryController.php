@@ -30,6 +30,7 @@ class SerializedInventoryController extends Controller
             'branch_id' => ['nullable', 'integer', 'min:1'],
             'stock_location' => ['nullable', 'required_with:product_code', 'in:shop,store'],
             'status' => ['nullable', 'in:available,allocated,reserved,sold,damaged,lost'],
+            'user_id' => ['nullable', 'integer', 'min:1'],
             'q' => ['nullable', 'required_without:product_code', 'string', 'max:100'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
         ]);
@@ -75,6 +76,9 @@ class SerializedInventoryController extends Controller
         }
 
         if (! $actor->is_admin) {
+            if (isset($filters['user_id']) && (int) $filters['user_id'] !== (int) $actor->id) {
+                abort(403, 'You can only view your own allocated devices.');
+            }
             if ($this->allocations->enabledFor($actor)) {
                 $query->where('status', 'allocated')
                     ->where('assigned_user_id', $actor->id);
@@ -83,6 +87,9 @@ class SerializedInventoryController extends Controller
             }
         } elseif (! empty($filters['status'])) {
             $query->where('status', $filters['status']);
+        }
+        if ($actor->is_admin && ! empty($filters['user_id'])) {
+            $query->where('assigned_user_id', (int) $filters['user_id']);
         }
         if (! empty($filters['product_code']) &&
             ($search = trim((string) ($filters['q'] ?? '')))) {
