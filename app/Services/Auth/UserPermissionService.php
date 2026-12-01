@@ -167,6 +167,10 @@ class UserPermissionService
             return true;
         }
 
+        if ($this->hasCentrixMobileCardPermissionOverride($user)) {
+            return $this->permissionAllowedByGate($user, $permissionCode, $gate);
+        }
+
         if ($this->hasDirectPermission($user, $permissionCode)) {
             return $this->permissionAllowedByGate($user, $permissionCode, $gate);
         }
@@ -207,6 +211,16 @@ class UserPermissionService
         }
 
         return false;
+    }
+
+    protected function hasCentrixMobileCardPermissionOverride(User $user): bool
+    {
+        $request = request();
+        $token = \App\Support\SanctumTokenResolver::fromRequest($request);
+
+        return (int) $request->attributes->get('centrix_as_mobile_card_user_id', 0) === (int) $user->getKey()
+            && $token?->login_channel === 'centrix_as_mobile'
+            && (int) $token->tokenable_id === (int) $user->getKey();
     }
 
     /**

@@ -150,6 +150,51 @@ class SalesRepStockAllocationTest extends TestCase
         ]))->assertOk();
     }
 
+    public function test_sales_rep_catalog_can_be_limited_to_products_with_active_allocations(): void
+    {
+        $this->allocate(5);
+        $unassigned = Product::query()->create([
+            'product_code' => 'UNASSIGNED-'.uniqid(),
+            'product_name' => 'Unassigned product',
+            'subcategory_id' => $this->product->subcategory_id,
+            'unit_id' => $this->product->unit_id,
+            'unit_price' => 10,
+            'vat_id' => $this->product->vat_id,
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'manage_stock' => true,
+        ]);
+
+        $organization = $this->admin->organization->fresh();
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['sales_rep_stock_only_assigned_products'] = true;
+        $organization->update(['module_settings' => $settings]);
+
+        $query = [
+            'branch_id' => $this->branchId,
+            'product_codes' => implode(',', [
+                $this->product->product_code,
+                $unassigned->product_code,
+            ]),
+            'include_out_of_stock' => 1,
+        ];
+
+        Sanctum::actingAs($this->rep);
+        $this->getJson('/api/v1/products?'.http_build_query($query))
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.product_code', $this->product->product_code);
+        $this->getJson("/api/v1/products/{$unassigned->product_code}?branch_id={$this->branchId}")
+            ->assertNotFound();
+        $this->getJson("/api/v1/products/{$this->product->product_code}?branch_id={$this->branchId}")
+            ->assertOk();
+
+        Sanctum::actingAs($this->admin);
+        $this->getJson('/api/v1/products?'.http_build_query($query))
+            ->assertOk()
+            ->assertJsonCount(2, 'data');
+    }
+
     public function test_admin_can_transfer_allocated_stock_between_sales_reps(): void
     {
         $this->allocate(5);

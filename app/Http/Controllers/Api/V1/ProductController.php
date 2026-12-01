@@ -307,6 +307,9 @@ class ProductController extends BaseResourceController
         $repScopedStock = $user
             && $this->repStock->enabledFor($user)
             && ! $this->repStock->isOrganizationAdmin($user);
+        if ($user) {
+            $this->repStock->applyAssignedProductsOnlyFilter($query, $user, $branchIdForFilter);
+        }
 
         if ($stockStatus = (string) $request->input('stock_status', '')) {
             $stockLocation = strtolower(trim((string) $request->input('stock_location', '')));
@@ -712,6 +715,9 @@ class ProductController extends BaseResourceController
         }
 
         $branchId = $this->branchStock->resolveBranchIdOptional($user, $request);
+        if ($user) {
+            $this->repStock->applyAssignedProductsOnlyFilter($query, $user, $branchId);
+        }
         $stockLocation = strtolower(trim((string) $request->input('stock_location', '')));
         $location = in_array($stockLocation, ['shop', 'store'], true) ? $stockLocation : null;
         if ($location === null && $user) {
@@ -759,6 +765,10 @@ class ProductController extends BaseResourceController
         $user = $request->user();
         if ($user) {
             $this->catalogScope->scopeForUser($query, $user, $request);
+        }
+        $branchId = $this->branchStock->resolveBranchIdOptional($user, $request);
+        if ($user) {
+            $this->repStock->applyAssignedProductsOnlyFilter($query, $user, $branchId);
         }
 
         $bySubcategory = (clone $query)
@@ -987,6 +997,7 @@ class ProductController extends BaseResourceController
     public function show(Request $request, string $id)
     {
         $product = $this->resolveProductForRequest($request, $id);
+        $this->assertAssignedProductVisible($request, $product);
 
         return response()->json($this->presentProduct($product->load('branch:id,branch_code,branch_name'), $request));
     }
@@ -1211,6 +1222,20 @@ class ProductController extends BaseResourceController
         return $this->findScopedProduct($request, $id);
     }
 
+    protected function assertAssignedProductVisible(Request $request, Product $product): void
+    {
+        $user = $request->user();
+        if (! $user || ! $this->repStock->assignedProductsOnlyEnabledFor($user)) {
+            return;
+        }
+
+        $branchId = $this->branchStock->resolveBranchIdOptional($user, $request);
+        abort_unless(
+            $this->repStock->hasActiveProductAllocation($user, (string) $product->product_code, $branchId),
+            404,
+        );
+    }
+
     protected function logPriceChangeIfChanged(
         Product $product,
         float $prevUnit,
@@ -1252,6 +1277,7 @@ class ProductController extends BaseResourceController
     {
         $this->assertProductImagesEnabled($request);
         $model = $this->findScopedModel($request, $product);
+        $this->assertAssignedProductVisible($request, $model);
 
         // Honor Platform → Cloudflare R2 media vs local public disk for reads.
         \App\Services\Storage\PublicMediaR2SettingsResolver::applyToRuntime();

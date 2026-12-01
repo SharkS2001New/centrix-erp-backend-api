@@ -106,7 +106,7 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->assertTrue((bool) ($org->module_settings['sales']['allow_credit_pay_now'] ?? false));
     }
 
-    public function test_super_admin_controls_product_code_printing_per_organization(): void
+    public function test_super_admin_controls_sales_rep_catalog_visibility_and_receipt_codes_per_organization(): void
     {
         config(['erp.allow_org_provisioning' => true]);
         Sanctum::actingAs(User::where('username', 'superadmin')->firstOrFail());
@@ -128,15 +128,23 @@ class PlatformOrganizationSettingsTest extends TestCase
         $orgId = $create->json('organization.id');
         $this->getJson("/api/v1/admin/organizations/{$orgId}")
             ->assertOk()
-            ->assertJsonPath('sales_platform.show_product_code_on_receipt', false);
+            ->assertJsonPath('sales_platform.show_product_code_on_receipt', false)
+            ->assertJsonPath('sales_platform.sales_rep_stock_only_assigned_products', false);
 
         $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
-            'sales_platform' => ['show_product_code_on_receipt' => true],
+            'sales_platform' => [
+                'sales_rep_stock_enabled' => true,
+                'sales_rep_stock_only_assigned_products' => true,
+                'show_product_code_on_receipt' => true,
+            ],
         ])->assertOk()
-            ->assertJsonPath('sales_platform.show_product_code_on_receipt', true);
+            ->assertJsonPath('sales_platform.show_product_code_on_receipt', true)
+            ->assertJsonPath('sales_platform.sales_rep_stock_enabled', true)
+            ->assertJsonPath('sales_platform.sales_rep_stock_only_assigned_products', true);
 
         $org = Organization::findOrFail($orgId);
         $this->assertTrue((bool) ($org->module_settings['sales']['show_product_code_on_receipt'] ?? false));
+        $this->assertTrue((bool) ($org->module_settings['sales']['sales_rep_stock_only_assigned_products'] ?? false));
     }
 
     public function test_new_organization_has_tab_workspace_enabled_by_default(): void

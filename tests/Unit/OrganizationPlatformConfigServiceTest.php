@@ -222,6 +222,17 @@ class OrganizationPlatformConfigServiceTest extends TestCase
         $this->assertContains('serialized_inventory_enabled', $service->platformControlledSalesKeys());
     }
 
+    public function test_sales_rep_assigned_product_visibility_is_disabled_by_default_and_platform_controlled(): void
+    {
+        $service = app(OrganizationPlatformConfigService::class);
+
+        $this->assertFalse($service->defaultSalesPlatformConfig()['sales_rep_stock_only_assigned_products']);
+        $this->assertContains(
+            'sales_rep_stock_only_assigned_products',
+            $service->platformControlledSalesKeys(),
+        );
+    }
+
     public function test_sales_platform_config_reads_custom_action_status_lists(): void
     {
         $org = new Organization([

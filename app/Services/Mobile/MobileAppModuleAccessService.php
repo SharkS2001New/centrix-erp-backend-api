@@ -35,6 +35,14 @@ class MobileAppModuleAccessService
         'repayment' => 'centrix_as_mobile.repayment_card.view',
     ];
 
+    /** @var array<string, string> */
+    private const HOME_CARD_ACTIONS = [
+        'read' => 'view',
+        'create' => 'create',
+        'update' => 'edit',
+        'delete' => 'delete',
+    ];
+
     /** @var list<string> */
     public const HOME_MODULE_KEYS = [
         'menu_items',
@@ -201,15 +209,26 @@ class MobileAppModuleAccessService
             $cardEnabled = filter_var($setting, FILTER_VALIDATE_BOOLEAN);
             $permissionCode = self::HOME_CARD_PERMISSION_CODES[$key];
             $orgEnabled = $cardEnabled && (bool) ($module['org_enabled'] ?? false);
-            $cards[$key] = $this->modulePayload(
-                orgEnabled: $orgEnabled,
-                userAllowed: (bool) ($module['user_allowed'] ?? false)
-                    && ($user->is_admin || ($permissionMap[$permissionCode] ?? false)),
-                orgDisabledMessage: $cardEnabled
-                    ? (string) ($module['disabled_message'] ?? "$label is not enabled for this organization.")
-                    : "$label is disabled for this organization by Platform Admin.",
-                userDisabledMessage: "Your account is not authorized to view the $label card.",
-            );
+            $cardPermissions = [];
+            foreach (self::HOME_CARD_ACTIONS as $action => $permissionAction) {
+                $code = str_replace('.view', ".{$permissionAction}", $permissionCode);
+                $cardPermissions[$action] = $user->is_admin
+                    || $user->is_super_admin
+                    || ($permissionMap[$code] ?? false);
+            }
+
+            $cards[$key] = [
+                ...$this->modulePayload(
+                    orgEnabled: $orgEnabled,
+                    userAllowed: (bool) ($module['user_allowed'] ?? false)
+                        && $cardPermissions['read'],
+                    orgDisabledMessage: $cardEnabled
+                        ? (string) ($module['disabled_message'] ?? "$label is not enabled for this organization.")
+                        : "$label is disabled for this organization by Platform Admin.",
+                    userDisabledMessage: "Your account is not authorized to view the $label card.",
+                ),
+                'permissions' => $cardPermissions,
+            ];
         }
 
         return $cards;

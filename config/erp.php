@@ -300,6 +300,7 @@ return [
             'enable_centrix_as_mobile',
             'as_mobile_allow_org_switch',
             'sales_rep_stock_enabled',
+            'sales_rep_stock_only_assigned_products',
             'serialized_inventory_enabled',
             'show_product_code_on_receipt',
             'as_mobile_home_cards',
@@ -632,6 +633,7 @@ return [
             'enable_mobile_orders_expenses_card' => false,
             // Centrix AS Mobile (outlet shop app). Off only when Platform disables it for the org.
             'sales_rep_stock_enabled' => false,
+            'sales_rep_stock_only_assigned_products' => false,
             'enable_centrix_as_mobile' => true,
             'as_mobile_allow_org_switch' => false,
             'as_mobile_home_cards' => [

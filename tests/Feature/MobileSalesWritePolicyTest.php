@@ -1,0 +1,297 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Http\Middleware\EnsureOrganizationLicenseActive;
+use App\Models\Organization;
+use App\Models\PaymentMethod;
+use App\Models\Permission;
+use App\Models\Product;
+use App\Models\Role;
+use App\Models\Sale;
+use App\Models\User;
+use App\Services\Erp\ModuleRegistry;
+use App\Services\Erp\PermissionMatrixService;
+use Illuminate\Support\Facades\DB;
+use Tests\Concerns\RefreshesErpDatabase;
+use Tests\TestCase;
+
+class MobileSalesWritePolicyTest extends TestCase
+{
+    use RefreshesErpDatabase;
+
+    public function test_mobile_sales_user_can_create_orders_and_customers_but_cannot_manage_products(): void
+    {
+        $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::findOrFail($admin->organization_id);
+        $organization->forceFill([
+            'enabled_modules' => ModuleRegistry::cascade([
+                'sales' => true,
+                'sales.pos' => false,
+                'sales.backend' => true,
+                'inventory' => true,
+                'customers_suppliers' => true,
+            ]),
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $organization->id);
+
+        PermissionMatrixService::ensure();
+        $role = Role::query()->create([
+            'role_name' => 'Mobile Sales Write Policy '.uniqid(),
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        $permissionIds = Permission::query()
+            ->whereIn('permission_code', [
+                'sales.create',
+                'products.manage',
+                'customers.manage',
+                'sales.collect_payment.create',
+                'centrix_as_mobile.customers_card.create',
+                'centrix_as_mobile.orders_card.create',
+                'centrix_as_mobile.repayment_card.create',
+            ])
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $this->assertCount(7, $permissionIds);
+        foreach ($permissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
+
+        $user = User::query()->create([
+            'organization_id' => $organization->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $role->id,
+            'username' => 'mobile_sales_policy_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Mobile Sales User',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['backoffice', 'centrix_as_mobile'],
+        ]);
+        $issued = $user->createToken('MOBILE_SALES_POLICY', ['*']);
+        $issued->accessToken->forceFill([
+            'organization_id' => $user->organization_id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+        $token = $issued->plainTextToken;
+
+        $product = Product::query()->firstOrFail();
+        $this->withToken($token)
+            ->postJson('/api/v1/products', [])
+            ->assertForbidden()
+            ->assertJsonPath('code', 'mobile_card_permission_required');
+
+        $this->withToken($token)
+            ->postJson('/api/v1/suppliers', [])
+            ->assertForbidden()
+            ->assertJsonPath('code', 'mobile_card_permission_required');
+
+        $this->withToken($token)
+            ->postJson('/api/v1/expenses', [])
+            ->assertForbidden()
+            ->assertJsonPath('code', 'mobile_card_permission_required');
+
+        $this->withToken($token)
+            ->putJson("/api/v1/products/{$product->product_code}", [
+                'product_name' => 'Not allowed',
+            ])
+            ->assertForbidden()
+            ->assertJsonPath('code', 'mobile_card_permission_required');
+
+        $customerResponse = $this->withToken($token)
+            ->postJson('/api/v1/customers', [
+                'customer_name' => 'Mobile Sales Customer',
+                'customer_type' => 'regular',
+                'phone_number' => '0700999888',
+            ])
+            ->assertCreated();
+        $customerNumber = (int) $customerResponse->json('customer_num');
+
+        Sale::query()->create([
+            'order_num' => (int) Sale::query()->max('order_num') + 1,
+            'branch_id' => $user->branch_id,
+            'organization_id' => $user->organization_id,
+            'channel' => 'backend',
+            'cashier_id' => $user->id,
+            'customer_num' => $customerNumber,
+            'status' => 'processed',
+            'total_vat' => 0,
+            'order_total' => 100,
+            'payment_status' => 'unpaid',
+            'amount_paid' => 0,
+        ]);
+        $this->withToken($token)
+            ->postJson("/api/v1/customers/{$customerNumber}/payments", [
+                'payment_method_id' => PaymentMethod::query()->firstOrFail()->id,
+                'amount_paid' => 50,
+            ])
+            ->assertCreated();
+
+        $cart = $this->withToken($token)
+            ->postJson('/api/v1/sales/carts', [
+                'channel' => 'pos',
+                'order_source' => 'pos',
+                'branch_id' => $user->branch_id,
+            ])
+            ->assertCreated()
+            ->json();
+
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            'product_code' => $product->product_code,
+            'quantity' => 1,
+        ])->assertCreated();
+
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+            'sales_workspace' => 'centrix_as_mobile',
+        ])->assertCreated();
+
+        $backofficeToken = $user->createToken('BACKOFFICE_POLICY', ['*']);
+        $backofficeToken->accessToken->forceFill([
+            'organization_id' => $user->organization_id,
+            'login_channel' => 'backoffice',
+        ])->save();
+        $this->withToken($backofficeToken->plainTextToken)
+            ->putJson("/api/v1/products/{$product->product_code}", [
+                'product_name' => 'Backoffice edit remains available',
+            ])
+            ->assertSuccessful();
+    }
+
+    public function test_card_crud_permission_is_mobile_only_and_unlocks_the_granted_action(): void
+    {
+        $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
+
+        PermissionMatrixService::ensure();
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::findOrFail($admin->organization_id);
+        $organization->forceFill([
+            'enabled_modules' => ModuleRegistry::cascade([
+                'sales' => true,
+                'sales.pos' => true,
+                'sales.backend' => true,
+                'inventory' => true,
+            ]),
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $organization->id);
+
+        $role = Role::query()->create([
+            'role_name' => 'Mobile Card Edit '.uniqid(),
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        $permissionIds = Permission::query()
+            ->whereIn('permission_code', [
+                'centrix_as_mobile.app.access',
+                'centrix_as_mobile.products_card.edit',
+            ])
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $this->assertCount(2, $permissionIds);
+        foreach ($permissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
+
+        $user = User::query()->create([
+            'organization_id' => $organization->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $role->id,
+            'username' => 'mobile_card_edit_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Mobile Card Editor',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['backoffice', 'centrix_as_mobile'],
+        ]);
+        $mobileToken = $user->createToken('MOBILE_CARD_EDIT', ['*']);
+        $mobileToken->accessToken->forceFill([
+            'organization_id' => $user->organization_id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+        $product = Product::query()->firstOrFail();
+
+        $this->withToken($mobileToken->plainTextToken)
+            ->putJson("/api/v1/products/{$product->product_code}", [
+                'product_name' => 'Mobile card update allowed',
+            ])
+            ->assertSuccessful();
+
+        $backofficeToken = $user->createToken('BACKOFFICE_CARD_EDIT', ['*']);
+        $backofficeToken->accessToken->forceFill([
+            'organization_id' => $user->organization_id,
+            'login_channel' => 'backoffice',
+        ])->save();
+        $this->withToken($backofficeToken->plainTextToken)
+            ->putJson("/api/v1/products/{$product->product_code}", [
+                'product_name' => 'Backoffice still requires ERP permission',
+            ])
+            ->assertForbidden();
+    }
+
+    public function test_sales_write_policy_does_not_change_backoffice_writes_or_mobile_admins(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $product = Product::query()->firstOrFail();
+        PermissionMatrixService::ensure();
+
+        $role = Role::query()->create([
+            'role_name' => 'Mobile Non-sales Write Policy '.uniqid(),
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => Permission::query()
+                ->where('permission_code', 'products.manage')
+                ->value('id'),
+        ]);
+        $user = User::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $role->id,
+            'username' => 'mobile_non_sales_policy_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Mobile Non-sales User',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+        $mobileToken = $user->createToken('MOBILE_NON_SALES_POLICY', ['*']);
+        $mobileToken->accessToken->forceFill([
+            'organization_id' => $user->organization_id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+
+        $this->withToken($mobileToken->plainTextToken)
+            ->putJson("/api/v1/products/{$product->product_code}", [
+                'product_name' => 'Non-sales mobile edit remains available',
+            ])
+            ->assertSuccessful();
+
+        $issued = $admin->createToken('MOBILE_ADMIN_POLICY', ['*']);
+        $issued->accessToken->forceFill([
+            'organization_id' => $admin->organization_id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+
+        $this->withToken($issued->plainTextToken)
+            ->putJson("/api/v1/products/{$product->product_code}", [
+                'product_name' => 'Admin edit remains available',
+            ])
+            ->assertSuccessful();
+    }
+}

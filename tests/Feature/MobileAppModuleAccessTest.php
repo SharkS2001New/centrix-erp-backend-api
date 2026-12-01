@@ -78,12 +78,13 @@ class MobileAppModuleAccessTest extends TestCase
             ->whereIn('permission_code', [
                 'centrix_as_mobile.app.access',
                 'centrix_as_mobile.products_card.view',
+                'centrix_as_mobile.products_card.create',
                 'centrix_as_mobile.end_of_day_card.view',
             ])
             ->pluck('id')
             ->map(fn ($id) => (int) $id)
             ->all();
-        $this->assertCount(3, $permissionIds);
+        $this->assertCount(4, $permissionIds);
         foreach ($permissionIds as $permissionId) {
             DB::table('role_permissions')->insert([
                 'role_id' => $role->id,
@@ -107,6 +108,9 @@ class MobileAppModuleAccessTest extends TestCase
         $payload = app(MobileAppModuleAccessService::class)->capabilitiesForUser($user, $gate);
 
         $this->assertTrue($payload['home_cards']['products']['accessible']);
+        $this->assertTrue($payload['home_cards']['products']['permissions']['read']);
+        $this->assertTrue($payload['home_cards']['products']['permissions']['create']);
+        $this->assertFalse($payload['home_cards']['products']['permissions']['update']);
         $this->assertTrue($payload['home_cards']['end_of_day']['accessible']);
         $this->assertFalse($payload['home_cards']['stock']['accessible']);
     }
@@ -184,10 +188,15 @@ class MobileAppModuleAccessTest extends TestCase
         ]);
         $org->update(['module_settings' => $settings]);
 
+        $role = Role::query()->create([
+            'role_name' => 'Sales Only '.uniqid(),
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
         $clerk = User::query()->create([
             'organization_id' => $admin->organization_id,
             'branch_id' => $admin->branch_id,
-            'role_id' => $admin->role_id,
+            'role_id' => $role->id,
             'username' => 'sales_only_'.uniqid(),
             'email' => null,
             'password' => $admin->password,

@@ -10,6 +10,7 @@ use App\Services\Catalog\ProductCatalogFilterService;
 use App\Services\Erp\ErpContext;
 use Illuminate\Http\Request;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -30,6 +31,67 @@ class SalesRepStockAllocationService
     public function isOrganizationAdmin(User $user): bool
     {
         return (bool) $user->is_admin;
+    }
+
+    public function assignedProductsOnlyEnabledFor(User $user): bool
+    {
+        if ($this->isOrganizationAdmin($user)) {
+            return false;
+        }
+
+        $sales = $this->erp->gateForUser($user)->moduleSettings('sales');
+
+        return (bool) ($sales['sales_rep_stock_enabled'] ?? false)
+            && (bool) ($sales['sales_rep_stock_only_assigned_products'] ?? false);
+    }
+
+    /**
+     * Limit a catalogue query to products with a positive allocation to this rep.
+     *
+     * @param  Builder<Product>  $query
+     */
+    public function applyAssignedProductsOnlyFilter(
+        Builder $query,
+        User $user,
+        ?int $branchId,
+    ): void {
+        if (! $this->assignedProductsOnlyEnabledFor($user)) {
+            return;
+        }
+
+        $allocations = $this->activeAssignedProductAllocations($user, $branchId)
+            ->selectRaw('1')
+            ->whereRaw('BINARY assigned_stock.product_code = BINARY products.product_code');
+        $query->whereExists($allocations);
+    }
+
+    public function hasActiveProductAllocation(
+        User $user,
+        string $productCode,
+        ?int $branchId,
+    ): bool {
+        return $this->activeAssignedProductAllocations($user, $branchId)
+            ->where('assigned_stock.product_code', $productCode)
+            ->exists();
+    }
+
+    private function activeAssignedProductAllocations(
+        User $user,
+        ?int $branchId,
+    ): QueryBuilder {
+        return DB::table('sales_rep_stock_allocations as assigned_stock')
+            ->where('assigned_stock.user_id', $user->id)
+            ->where('assigned_stock.remaining_quantity', '>', 0)
+            ->whereIn(
+                'assigned_stock.branch_id',
+                DB::table('branches')
+                    ->where('organization_id', $user->organization_id)
+                    ->select('id'),
+            )
+            ->when(
+                $branchId !== null,
+                fn (QueryBuilder $query) => $query->where('assigned_stock.branch_id', $branchId),
+            );
     }
 
     public function allocate(
