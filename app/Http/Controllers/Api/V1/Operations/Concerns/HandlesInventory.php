@@ -428,6 +428,7 @@ trait HandlesInventory
         ?int $cartLineId = null,
         ?\Illuminate\Support\Carbon $expiresAt = null,
         ?int $saleId = null,
+        ?int $allocatedUserId = null,
     ): ?StockReservation {
         $run = function () use (
             $branchId,
@@ -440,6 +441,7 @@ trait HandlesInventory
             $cartLineId,
             $expiresAt,
             $saleId,
+            $allocatedUserId,
         ): ?StockReservation {
             $cartLineId = $this->resolveExistingCartLineId($cartLineId);
             $product = Product::query()
@@ -467,7 +469,15 @@ trait HandlesInventory
             $seller = User::query()->find($userId);
             if ($seller) {
                 app(\App\Services\Inventory\SalesRepStockAllocationService::class)
-                    ->assertCanReserve($seller, $branchId, $productCode, $location, $quantity, $saleId);
+                    ->assertCanReserve(
+                        $seller,
+                        $branchId,
+                        $productCode,
+                        $location,
+                        $quantity,
+                        $saleId,
+                        $allocatedUserId,
+                    );
             }
 
             return StockReservation::create([

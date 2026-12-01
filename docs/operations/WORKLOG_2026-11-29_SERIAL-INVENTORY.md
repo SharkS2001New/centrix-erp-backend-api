@@ -473,3 +473,38 @@ ordinary products continuing through the existing quantity-based paths.
   with HTTP 404 (`SerializedInventoryTest.php:471`), consistent with the earlier
   work-log entry. The rep-transfer and non-admin ownership checks passed.
 - No commit or push was made.
+
+## 2026-12-02 — IMEI sales rep stock transfer history
+
+- Added an organization-scoped serialized-movement history endpoint for rep
+  allocations, rep-to-rep transfers, and releases. It supports IMEI/product/rep
+  search, date, branch, location, user, movement type, and pagination filters.
+  Non-admin results remain limited to the actor's own movements and branch.
+- Added an IMEI-history tab to the existing sales rep stock movements report,
+  kept quantity movements as a second tab, and linked the report from Inventory.
+  The allocation dialog no longer contains its own device list or transfer
+  history; the "Show allocated IMEIs" action sits beside allocation, and
+  managers can release selected devices from the inline IMEI expansion.
+- Extended the serialized transfer/release feature test to verify history and
+  IMEI search. The focused feature test passed with 30 assertions after the
+  final tenant-scoped join tightening; PHPUnit exited 1 due to 41 existing
+  duplicate-suite warnings and 5 deprecations. PHP syntax checks pass. Web
+  ESLint passed on the changed UI, the report-filter tests passed with `TZ=UTC`
+  (5 tests), and both repositories pass `git diff --check`.
+- Oracle validation remains pending; no commit or push was made.
+
+## 2026-12-02 — Current sales rep stock balances report
+
+- Added a current-balance endpoint and a third tab on the existing sales rep
+  stock report. It lists positive balances by branch, rep, product, and location,
+  supports text/IMEI search, and returns the matching IMEI when an IMEI search
+  finds a currently allocated serialized device. The result remains scoped to
+  the organization and branch; non-admins only see their own balance.
+- Date filters are omitted because this report describes current holdings;
+  quantity and serialized movement history remains available in the sibling
+  report tabs.
+- Frontend ESLint and report-filter tests pass (6 tests). The quantity-balance
+  feature regression passed, and the serialized IMEI balance/release regression
+  passed (1 test, 37 assertions). PHPUnit exits 1 because of existing duplicate
+  suite warnings/deprecations. PHP syntax and diff checks pass.
+- Oracle validation remains pending; no commit or push was made.

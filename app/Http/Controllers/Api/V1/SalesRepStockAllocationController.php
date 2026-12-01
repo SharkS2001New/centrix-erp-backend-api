@@ -74,6 +74,153 @@ class SalesRepStockAllocationController extends Controller
             ->through(fn (SalesRepStockAllocation $allocation) => $this->present($allocation)));
     }
 
+    public function balances(Request $request)
+    {
+        $actor = $request->user();
+        $this->allocations->assertEnabled($actor);
+        $organizationId = $this->access->organizationId($actor, $request);
+        $filters = $request->validate([
+            'branch_id' => ['nullable', 'integer', 'min:1'],
+            'user_id' => ['nullable', 'integer', 'min:1'],
+            'product_code' => ['nullable', 'string', 'max:100'],
+            'stock_location' => ['nullable', 'in:shop,store'],
+            'q' => ['nullable', 'string', 'max:200'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
+        ]);
+        $isAdmin = $this->allocations->isOrganizationAdmin($actor);
+
+        $query = DB::table('sales_rep_stock_allocations as a')
+            ->leftJoin('users as rep', function ($join) {
+                $join->on('rep.id', '=', 'a.user_id')
+                    ->on('rep.organization_id', '=', 'a.organization_id');
+            })
+            ->leftJoin('branches as b', function ($join) {
+                $join->on('b.id', '=', 'a.branch_id')
+                    ->on('b.organization_id', '=', 'a.organization_id');
+            })
+            ->leftJoin('products as p', function ($join) {
+                $join->on('p.organization_id', '=', 'a.organization_id')
+                    ->whereRaw('BINARY p.product_code = BINARY a.product_code');
+            })
+            ->where('a.organization_id', $organizationId)
+            ->where('a.remaining_quantity', '>', 0);
+
+        if (! $isAdmin) {
+            $query->where('a.user_id', $actor->id);
+            if ($actor->branch_id) {
+                $query->where('a.branch_id', (int) $actor->branch_id);
+            }
+            if (! empty($filters['user_id']) && (int) $filters['user_id'] !== (int) $actor->id) {
+                abort(403, 'You can only view your own stock balance.');
+            }
+        } elseif (! empty($filters['user_id'])) {
+            $query->where('a.user_id', (int) $filters['user_id']);
+        }
+
+        if (! empty($filters['branch_id'])) {
+            $branchId = (int) $filters['branch_id'];
+            $this->access->assertBranchInOrganization($actor, $branchId, $request);
+            if (! $isAdmin && $actor->branch_id && (int) $actor->branch_id !== $branchId) {
+                abort(403, 'You can only view your own branch stock balance.');
+            }
+            $query->where('a.branch_id', $branchId);
+        }
+        if (! empty($filters['product_code'])) {
+            $query->where('a.product_code', trim($filters['product_code']));
+        }
+        if (! empty($filters['stock_location'])) {
+            $query->where('a.stock_location', $filters['stock_location']);
+        }
+
+        if ($search = trim((string) ($filters['q'] ?? ''))) {
+            $digits = preg_replace('/\D+/', '', $search) ?? '';
+            if (strlen($digits) >= 4) {
+                $matchingImeis = DB::table('serialized_inventory_units as unit')
+                    ->join('serialized_inventory_identifiers as identifier', function ($join) {
+                        $join->on('identifier.unit_id', '=', 'unit.id')
+                            ->on('identifier.organization_id', '=', 'unit.organization_id');
+                    })
+                    ->select([
+                        'unit.organization_id',
+                        'unit.branch_id',
+                        'unit.product_code',
+                        'unit.stock_location',
+                        'unit.assigned_user_id',
+                    ])
+                    ->selectRaw('MIN(identifier.imei) as matching_imei')
+                    ->where('unit.organization_id', $organizationId)
+                    ->where('unit.status', 'allocated')
+                    ->where('identifier.normalized_imei', 'like', "%{$digits}%")
+                    ->groupBy(
+                        'unit.organization_id',
+                        'unit.branch_id',
+                        'unit.product_code',
+                        'unit.stock_location',
+                        'unit.assigned_user_id',
+                    );
+
+                $query->leftJoinSub($matchingImeis, 'matching_imeis', function ($join) {
+                    $join->on('matching_imeis.organization_id', '=', 'a.organization_id')
+                        ->on('matching_imeis.branch_id', '=', 'a.branch_id')
+                        ->on('matching_imeis.assigned_user_id', '=', 'a.user_id')
+                        ->whereRaw('BINARY matching_imeis.product_code = BINARY a.product_code')
+                        ->whereRaw('BINARY matching_imeis.stock_location = BINARY a.stock_location');
+                });
+            }
+
+            $like = "%{$search}%";
+            $query->where(function ($inner) use ($like, $digits) {
+                $inner->where('a.product_code', 'like', $like)
+                    ->orWhere('p.product_name', 'like', $like)
+                    ->orWhere('b.branch_name', 'like', $like)
+                    ->orWhere('rep.full_name', 'like', $like)
+                    ->orWhere('rep.username', 'like', $like);
+                if (strlen($digits) >= 4) {
+                    $inner->orWhereNotNull('matching_imeis.matching_imei');
+                }
+            });
+        }
+
+        $query->select([
+            'a.id',
+            'a.branch_id',
+            'b.branch_name',
+            'a.product_code',
+            'p.product_name',
+            'p.track_imei',
+            'a.stock_location',
+            'a.user_id',
+            'rep.full_name as rep_name',
+            'rep.username as rep_username',
+            'a.remaining_quantity',
+        ]);
+        if (isset($matchingImeis)) {
+            $query->addSelect('matching_imeis.matching_imei');
+        }
+
+        $paginator = $query
+            ->orderBy('b.branch_name')
+            ->orderBy('rep.full_name')
+            ->orderBy('a.product_code')
+            ->orderBy('a.stock_location')
+            ->paginate((int) ($filters['per_page'] ?? 50));
+
+        return response()->json($paginator->through(fn ($balance) => [
+            'id' => (int) $balance->id,
+            'branch_id' => (int) $balance->branch_id,
+            'branch_name' => $balance->branch_name,
+            'product_code' => $balance->product_code,
+            'product_name' => $balance->product_name,
+            'track_imei' => (bool) ($balance->track_imei ?? false),
+            'stock_location' => $balance->stock_location,
+            'user_id' => (int) $balance->user_id,
+            'rep_name' => $balance->rep_name,
+            'rep_username' => $balance->rep_username,
+            'remaining_quantity' => (float) $balance->remaining_quantity,
+            ...(isset($balance->matching_imei) ? ['matching_imei' => $balance->matching_imei] : []),
+        ]));
+    }
+
     public function movements(Request $request)
     {
         $actor = $request->user();
@@ -188,6 +335,181 @@ class SalesRepStockAllocationController extends Controller
             'created_by_name' => $movement->created_by_name,
             'created_by_username' => $movement->created_by_username,
             'created_at' => $movement->created_at,
+        ]));
+    }
+
+    public function serializedMovements(Request $request)
+    {
+        $actor = $request->user();
+        $this->allocations->assertEnabled($actor);
+        $organizationId = $this->access->organizationId($actor, $request);
+        $filters = $request->validate([
+            'branch_id' => ['nullable', 'integer', 'min:1'],
+            'user_id' => ['nullable', 'integer', 'min:1'],
+            'product_code' => ['nullable', 'string', 'max:100'],
+            'stock_location' => ['nullable', 'in:shop,store'],
+            'movement_type' => ['nullable', 'in:rep_transfer,rep_release'],
+            'date_from' => ['nullable', 'date'],
+            'date_to' => ['nullable', 'date'],
+            'from_date' => ['nullable', 'date'],
+            'to_date' => ['nullable', 'date'],
+            'q' => ['nullable', 'string', 'max:200'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
+        ]);
+        $isAdmin = $this->allocations->isOrganizationAdmin($actor);
+
+        if (! empty($filters['branch_id'])) {
+            $branchId = (int) $filters['branch_id'];
+            $this->access->assertBranchInOrganization($actor, $branchId, $request);
+            if (! $isAdmin && $actor->branch_id && (int) $actor->branch_id !== $branchId) {
+                abort(403, 'You can only view your own branch transfer history.');
+            }
+        }
+        if (! $isAdmin && ! empty($filters['user_id']) && (int) $filters['user_id'] !== (int) $actor->id) {
+            abort(403, 'You can only view your own transfer history.');
+        }
+
+        $query = DB::table('serialized_inventory_movements as m')
+            ->join('serialized_inventory_units as u', function ($join) {
+                $join->on('u.id', '=', 'm.unit_id')
+                    ->on('u.organization_id', '=', 'm.organization_id');
+            })
+            ->leftJoin('serialized_inventory_identifiers as i1', function ($join) {
+                $join->on('i1.organization_id', '=', 'm.organization_id')
+                    ->on('i1.unit_id', '=', 'u.id')
+                    ->where('i1.slot', 1);
+            })
+            ->leftJoin('serialized_inventory_identifiers as i2', function ($join) {
+                $join->on('i2.organization_id', '=', 'm.organization_id')
+                    ->on('i2.unit_id', '=', 'u.id')
+                    ->where('i2.slot', 2);
+            })
+            ->leftJoin('products as p', function ($join) {
+                $join->on('p.organization_id', '=', 'm.organization_id')
+                    ->whereRaw('BINARY p.product_code = BINARY u.product_code');
+            })
+            ->leftJoin('branches as b', function ($join) {
+                $join->on('b.id', '=', 'm.from_branch_id')
+                    ->on('b.organization_id', '=', 'm.organization_id');
+            })
+            ->leftJoin('users as from_rep', function ($join) {
+                $join->on('from_rep.id', '=', 'm.from_user_id')
+                    ->on('from_rep.organization_id', '=', 'm.organization_id');
+            })
+            ->leftJoin('users as to_rep', function ($join) {
+                $join->on('to_rep.id', '=', 'm.to_user_id')
+                    ->on('to_rep.organization_id', '=', 'm.organization_id');
+            })
+            ->leftJoin('users as actor_user', function ($join) {
+                $join->on('actor_user.id', '=', 'm.created_by')
+                    ->on('actor_user.organization_id', '=', 'm.organization_id');
+            })
+            ->where('m.organization_id', $organizationId)
+            ->whereIn('m.movement_type', ['rep_transfer', 'rep_release']);
+
+        if (! $isAdmin) {
+            $query->where(function ($inner) use ($actor) {
+                $inner->where('m.from_user_id', $actor->id)
+                    ->orWhere('m.to_user_id', $actor->id);
+            });
+            if ($actor->branch_id) {
+                $query->where('m.from_branch_id', (int) $actor->branch_id);
+            }
+        } elseif (! empty($filters['user_id'])) {
+            $userId = (int) $filters['user_id'];
+            $query->where(function ($inner) use ($userId) {
+                $inner->where('m.from_user_id', $userId)
+                    ->orWhere('m.to_user_id', $userId);
+            });
+        }
+
+        if (! empty($filters['branch_id'])) {
+            $query->where('m.from_branch_id', (int) $filters['branch_id']);
+        }
+        if (! empty($filters['product_code'])) {
+            $query->where('u.product_code', trim($filters['product_code']));
+        }
+        if (! empty($filters['stock_location'])) {
+            $query->where(function ($inner) use ($filters) {
+                $inner->where('m.from_location', $filters['stock_location'])
+                    ->orWhere('m.to_location', $filters['stock_location']);
+            });
+        }
+        if (! empty($filters['movement_type'])) {
+            $query->where('m.movement_type', $filters['movement_type']);
+        }
+
+        $dateFrom = $filters['date_from'] ?? $filters['from_date'] ?? null;
+        $dateTo = $filters['date_to'] ?? $filters['to_date'] ?? null;
+        if ($dateFrom) {
+            $query->whereDate('m.created_at', '>=', $dateFrom);
+        }
+        if ($dateTo) {
+            $query->whereDate('m.created_at', '<=', $dateTo);
+        }
+        if ($search = trim((string) ($filters['q'] ?? ''))) {
+            $digits = preg_replace('/\D+/', '', $search) ?? '';
+            $query->where(function ($inner) use ($search, $digits) {
+                $like = "%{$search}%";
+                $inner->where('u.product_code', 'like', $like)
+                    ->orWhere('p.product_name', 'like', $like)
+                    ->orWhere('b.branch_name', 'like', $like)
+                    ->orWhere('from_rep.full_name', 'like', $like)
+                    ->orWhere('from_rep.username', 'like', $like)
+                    ->orWhere('to_rep.full_name', 'like', $like)
+                    ->orWhere('to_rep.username', 'like', $like);
+                if (strlen($digits) >= 4) {
+                    $imeiLike = "%{$digits}%";
+                    $inner->orWhere('i1.normalized_imei', 'like', $imeiLike)
+                        ->orWhere('i2.normalized_imei', 'like', $imeiLike);
+                }
+            });
+        }
+
+        $paginator = $query
+            ->select([
+                'm.id',
+                'm.movement_type',
+                'm.from_user_id',
+                'm.to_user_id',
+                'm.from_location',
+                'm.to_location',
+                'm.created_at',
+                'b.branch_name',
+                'u.product_code',
+                'p.product_name',
+                'i1.imei',
+                'i2.imei as imei_2',
+                'from_rep.full_name as from_rep_name',
+                'from_rep.username as from_rep_username',
+                'to_rep.full_name as to_rep_name',
+                'to_rep.username as to_rep_username',
+                'actor_user.full_name as created_by_name',
+                'actor_user.username as created_by_username',
+            ])
+            ->orderByDesc('m.created_at')
+            ->orderByDesc('m.id')
+            ->paginate((int) ($filters['per_page'] ?? 50));
+
+        return response()->json($paginator->through(fn ($movement) => [
+            'id' => (int) $movement->id,
+            'created_at' => $movement->created_at,
+            'activity' => match ($movement->movement_type) {
+                'rep_release' => 'Released to branch stock',
+                default => $movement->from_user_id === null
+                    ? 'Allocated to sales rep'
+                    : 'Transferred between reps',
+            },
+            'product_name' => $movement->product_name,
+            'product_code' => $movement->product_code,
+            'imei' => $movement->imei,
+            'imei_2' => $movement->imei_2,
+            'branch_name' => $movement->branch_name,
+            'from_rep' => $movement->from_rep_name ?? $movement->from_rep_username ?? 'Branch stock',
+            'to_rep' => $movement->to_rep_name ?? $movement->to_rep_username ?? 'Branch stock',
+            'from_location' => $movement->from_location,
+            'to_location' => $movement->to_location,
+            'recorded_by' => $movement->created_by_name ?? $movement->created_by_username,
         ]));
     }
 

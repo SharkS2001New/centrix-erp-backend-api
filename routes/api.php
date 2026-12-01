@@ -1816,7 +1816,9 @@ Route::prefix('v1')->group(function () {
             'erp.permission:inventory.view|inventory.manage|reports.stock_transfers.view|sales.create|pos.checkout.create|centrix_as_mobile.app.access',
         ])->prefix('sales/rep-stock-allocations')->group(function () {
             Route::get('/', [SalesRepStockAllocationController::class, 'index']);
+            Route::get('balances', [SalesRepStockAllocationController::class, 'balances']);
             Route::get('movements', [SalesRepStockAllocationController::class, 'movements']);
+            Route::get('serialized-movements', [SalesRepStockAllocationController::class, 'serializedMovements']);
             Route::get('serialized-export', [SerializedInventoryController::class, 'exportAllocatedToRep']);
             Route::post('/', [SalesRepStockAllocationController::class, 'store'])
                 ->middleware('erp.permission:inventory.manage');

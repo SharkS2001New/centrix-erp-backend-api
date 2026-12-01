@@ -75,7 +75,8 @@ class SerializedInventoryController extends Controller
             }
         }
 
-        if (! $actor->is_admin) {
+        $canSellOnBehalfOfRep = $this->allocations->canSellOnBehalfOfRep($actor);
+        if (! $canSellOnBehalfOfRep) {
             if (isset($filters['user_id']) && (int) $filters['user_id'] !== (int) $actor->id) {
                 abort(403, 'You can only view your own allocated devices.');
             }
@@ -85,8 +86,21 @@ class SerializedInventoryController extends Controller
             } else {
                 $query->where('status', 'available');
             }
-        } elseif (! empty($filters['status'])) {
-            $query->where('status', $filters['status']);
+        } else {
+            if (! empty($filters['status'])) {
+                $query->where('status', $filters['status']);
+            } elseif (
+                empty($filters['product_code'])
+                && (
+                    $actor->is_admin
+                    || $actor->is_super_admin
+                    || ! $this->allocations->enabledFor($actor)
+                )
+            ) {
+                $query->whereIn('status', ['available', 'allocated']);
+            } elseif (empty($filters['product_code'])) {
+                $query->where('status', 'allocated');
+            }
         }
         if ($actor->is_admin && ! empty($filters['user_id'])) {
             $query->where('assigned_user_id', (int) $filters['user_id']);

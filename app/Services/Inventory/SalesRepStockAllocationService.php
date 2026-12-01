@@ -6,6 +6,7 @@ use App\Models\CurrentStock;
 use App\Models\SalesRepStockAllocation;
 use App\Models\SystemSetting;
 use App\Models\User;
+use App\Services\Auth\UserPermissionService;
 use App\Services\Catalog\ProductCatalogFilterService;
 use App\Services\Erp\ErpContext;
 use Illuminate\Http\Request;
@@ -33,9 +34,39 @@ class SalesRepStockAllocationService
         return (bool) $user->is_admin;
     }
 
+    public function canSellOnBehalfOfRep(User $user): bool
+    {
+        $sales = $this->erp->gateForUser($user)->moduleSettings('sales');
+        if (
+            ! (bool) ($sales['sales_rep_stock_enabled'] ?? false)
+            || (
+                array_key_exists('sales_rep_stock_on_behalf_enabled', $sales)
+                && $sales['sales_rep_stock_on_behalf_enabled'] !== null
+                && ! filter_var(
+                    $sales['sales_rep_stock_on_behalf_enabled'],
+                    FILTER_VALIDATE_BOOLEAN,
+                )
+            )
+        ) {
+            return false;
+        }
+
+        return (bool) $user->is_admin
+            || (bool) $user->is_super_admin
+            || app(UserPermissionService::class)->hasPermission(
+                $user,
+                'sales.manage',
+                $this->erp->gateForUser($user),
+            );
+    }
+
     public function assignedProductsOnlyEnabledFor(User $user): bool
     {
-        if ($this->isOrganizationAdmin($user)) {
+        if (
+            $this->isOrganizationAdmin($user)
+            || (bool) $user->is_super_admin
+            || $this->canSellOnBehalfOfRep($user)
+        ) {
             return false;
         }
 
@@ -257,12 +288,26 @@ class SalesRepStockAllocationService
         string $location,
         float $quantity,
         ?int $saleId = null,
+        ?int $allocatedUserId = null,
     ): void {
         if (! $this->enabledFor($seller)) {
             return;
         }
 
-        $available = $this->saleAvailableQuantity($seller, $branchId, $productCode, $location, $saleId);
+        $stockOwner = $seller;
+        if ($allocatedUserId !== null && $allocatedUserId !== (int) $seller->id) {
+            if (! $this->canSellOnBehalfOfRep($seller)) {
+                throw new InvalidArgumentException('You cannot reserve stock allocated to another sales rep.');
+            }
+            $stockOwner = User::query()
+                ->where('organization_id', (int) $seller->organization_id)
+                ->find($allocatedUserId);
+            if (! $stockOwner) {
+                throw new InvalidArgumentException('The assigned sales rep could not be found.');
+            }
+        }
+
+        $available = $this->saleAvailableQuantity($stockOwner, $branchId, $productCode, $location, $saleId);
         if ($quantity > $available) {
             throw new InvalidArgumentException("Cannot reserve {$quantity}; available {$available}.");
         }

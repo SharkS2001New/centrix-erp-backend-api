@@ -233,6 +233,17 @@ class OrganizationPlatformConfigServiceTest extends TestCase
         );
     }
 
+    public function test_rep_on_behalf_sales_uses_automatic_default_and_is_platform_controlled(): void
+    {
+        $service = app(OrganizationPlatformConfigService::class);
+
+        $this->assertNull($service->defaultSalesPlatformConfig()['sales_rep_stock_on_behalf_enabled']);
+        $this->assertContains(
+            'sales_rep_stock_on_behalf_enabled',
+            $service->platformControlledSalesKeys(),
+        );
+    }
+
     public function test_sales_platform_config_reads_custom_action_status_lists(): void
     {
         $org = new Organization([

@@ -715,6 +715,7 @@ class OrganizationPlatformConfigService
             // Centrix AS Mobile outlet app — on by default when the org has shop sales shells.
             'sales_rep_stock_enabled' => false,
             'sales_rep_stock_only_assigned_products' => false,
+            'sales_rep_stock_on_behalf_enabled' => null,
             'serialized_inventory_enabled' => false,
             'show_product_code_on_receipt' => false,
             'enable_centrix_as_mobile' => true,
@@ -859,6 +860,12 @@ class OrganizationPlatformConfigService
             'enable_mobile_orders_expenses_card' => (bool) ($sales['enable_mobile_orders_expenses_card'] ?? false),
             'sales_rep_stock_enabled' => (bool) ($sales['sales_rep_stock_enabled'] ?? false),
             'sales_rep_stock_only_assigned_products' => (bool) ($sales['sales_rep_stock_only_assigned_products'] ?? false),
+            'sales_rep_stock_on_behalf_enabled' => array_key_exists(
+                'sales_rep_stock_on_behalf_enabled',
+                $customSales,
+            ) && $customSales['sales_rep_stock_on_behalf_enabled'] !== null
+                ? (bool) $customSales['sales_rep_stock_on_behalf_enabled']
+                : null,
             'serialized_inventory_enabled' => $gate->serializedInventoryEnabled(),
             'show_product_code_on_receipt' => (bool) ($sales['show_product_code_on_receipt'] ?? false),
             'enable_centrix_as_mobile' => (bool) ($sales['enable_centrix_as_mobile'] ?? true),

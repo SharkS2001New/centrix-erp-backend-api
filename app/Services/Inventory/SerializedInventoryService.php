@@ -621,7 +621,7 @@ class SerializedInventoryService
         string $productCode,
         string $location,
     ): Collection {
-        $this->assertLocationEnabledForOrganization((int) $actor->organization_id, $location);
+        $this->assertLocationEnabledForOrganization((int) $user->organization_id, $location);
         $query = SerializedInventoryUnit::query()
             ->where('organization_id', $organizationId)
             ->where('branch_id', $branchId)
@@ -630,12 +630,67 @@ class SerializedInventoryService
             ->whereIn('status', ['available', 'allocated'])
             ->with('identifiers');
 
-        if (! $user->is_admin) {
+        if (! app(SalesRepStockAllocationService::class)->canSellOnBehalfOfRep($user)) {
             $query->where('status', 'allocated')
                 ->where('assigned_user_id', $user->id);
         }
 
         return $query->orderBy('id')->get();
+    }
+
+    public function assignedRepIdForSale(User $actor, array $unitIds): ?int
+    {
+        $ids = collect($unitIds)
+            ->map(static fn ($id): int => (int) $id)
+            ->filter(static fn (int $id): bool => $id > 0)
+            ->unique()
+            ->values();
+        if ($ids->isEmpty()) {
+            return null;
+        }
+
+        $units = SerializedInventoryUnit::query()
+            ->where('organization_id', (int) $actor->organization_id)
+            ->whereIn('id', $ids)
+            ->lockForUpdate()
+            ->get(['id', 'assigned_user_id']);
+        if ($units->count() !== $ids->count()) {
+            throw ValidationException::withMessages([
+                'serial_unit_id' => ['One or more selected devices could not be found in your organization.'],
+            ]);
+        }
+
+        $assignedRepIds = $units->pluck('assigned_user_id')
+            ->filter()
+            ->map(static fn ($id): int => (int) $id)
+            ->unique()
+            ->values();
+        if (
+            $assignedRepIds->isNotEmpty()
+            && $units->contains(static fn (SerializedInventoryUnit $unit): bool => $unit->assigned_user_id === null)
+        ) {
+            throw ValidationException::withMessages([
+                'serial_unit_id' => ['All IMEI devices in an on-behalf sale must be allocated to the same sales rep.'],
+            ]);
+        }
+        if ($assignedRepIds->count() > 1) {
+            throw ValidationException::withMessages([
+                'serial_unit_id' => ['Devices assigned to different sales reps must be checked out in separate sales.'],
+            ]);
+        }
+
+        $repId = $assignedRepIds->first();
+        if (
+            $repId !== null
+            && (int) $repId !== (int) $actor->id
+            && ! app(SalesRepStockAllocationService::class)->canSellOnBehalfOfRep($actor)
+        ) {
+            throw ValidationException::withMessages([
+                'serial_unit_id' => ['You do not have permission to sell a device assigned to another sales rep.'],
+            ]);
+        }
+
+        return $repId !== null ? (int) $repId : null;
     }
 
     public function assertSelectableForCart(
@@ -665,7 +720,11 @@ class SerializedInventoryService
             ]);
         }
 
-        if ($unit->assigned_user_id !== null && (int) $unit->assigned_user_id !== (int) $user->id) {
+        if (
+            $unit->assigned_user_id !== null
+            && (int) $unit->assigned_user_id !== (int) $user->id
+            && ! app(SalesRepStockAllocationService::class)->canSellOnBehalfOfRep($user)
+        ) {
             throw ValidationException::withMessages([
                 'serial_unit_id' => ['This device is assigned to another sales rep.'],
             ]);

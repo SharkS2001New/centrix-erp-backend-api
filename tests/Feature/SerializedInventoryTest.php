@@ -3,7 +3,9 @@
 namespace Tests\Feature;
 
 use App\Models\CurrentStock;
+use App\Models\Permission;
 use App\Models\Product;
+use App\Models\Role;
 use App\Models\Sale;
 use App\Models\StockTakeLine;
 use App\Models\StockTakeSession;
@@ -11,6 +13,7 @@ use App\Models\User;
 use App\Services\Inventory\SerializedInventoryService;
 use App\Services\OrganizationPlatformConfigService;
 use App\Services\Sales\MobileSalesService;
+use App\Services\Erp\PermissionMatrixService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
@@ -628,6 +631,175 @@ class SerializedInventoryTest extends TestCase
         }
     }
 
+    public function test_sales_manager_can_sell_a_rep_allocated_imei_on_behalf(): void
+    {
+        $this->setStock(2, 0);
+        $units = app(SerializedInventoryService::class)->reconcileExistingStock(
+            $this->product->fresh(),
+            $this->admin,
+            [[
+                'imei' => '737373737373737',
+                'branch_id' => $this->branchId,
+                'stock_location' => 'shop',
+            ], [
+                'imei' => '747474747474747',
+                'branch_id' => $this->branchId,
+                'stock_location' => 'shop',
+            ]],
+        );
+        $unit = $units[0];
+        $adminUnit = $units[1];
+
+        $organization = $this->admin->organization;
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['sales_rep_stock_enabled'] = true;
+        $settings['sales']['sales_rep_stock_only_assigned_products'] = false;
+        $organization->update(['module_settings' => $settings]);
+
+        $rep = User::query()->create([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'role_id' => $this->admin->role_id,
+            'username' => 'on_behalf_rep_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Allocated Phone Rep',
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'is_mobile_user' => true,
+            'is_active' => true,
+        ]);
+        $this->postJson('/api/v1/sales/rep-stock-allocations/serialized', [
+            'branch_id' => $this->branchId,
+            'user_id' => $rep->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'unit_ids' => $units->pluck('id')->all(),
+        ])->assertCreated();
+
+        PermissionMatrixService::ensure();
+        $sellerRole = $this->createSalesRole('IMEI Seller', ['sales.create', 'pos.checkout.create']);
+        $seller = User::query()->create([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'role_id' => $sellerRole->id,
+            'username' => 'imeI_seller_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Regular Seller',
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'is_active' => true,
+        ]);
+        Sanctum::actingAs($seller);
+
+        $sellerCart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->branchId,
+        ])->assertCreated()->json();
+        $this->postJson("/api/v1/sales/carts/{$sellerCart['id']}/lines", [
+            'product_code' => $this->product->product_code,
+            'quantity' => 1,
+            'serial_unit_id' => $unit->id,
+        ])->assertUnprocessable()->assertJsonValidationErrors(['serial_unit_id']);
+
+        $managerRole = $this->createSalesRole(
+            'IMEI Sales Manager',
+            ['sales.create', 'sales.manage', 'pos.checkout.create'],
+        );
+        $manager = User::query()->create([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'role_id' => $managerRole->id,
+            'username' => 'imeI_manager_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Sales Manager',
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'is_active' => true,
+        ]);
+        $settings['sales']['sales_rep_stock_only_assigned_products'] = true;
+        $organization->update(['module_settings' => $settings]);
+        Sanctum::actingAs($manager);
+
+        $this->getJson('/api/v1/inventory/serialized-units?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'q' => '7373',
+        ]))->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.assigned_user.id', $rep->id);
+
+        $managerCart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->branchId,
+        ])->assertCreated()->json();
+        $this->postJson("/api/v1/sales/carts/{$managerCart['id']}/lines", [
+            'product_code' => $this->product->product_code,
+            'quantity' => 1,
+            'serial_unit_id' => $unit->id,
+        ])->assertCreated();
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$managerCart['id']}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()
+            ->assertJsonPath('cashier_id', $rep->id)
+            ->assertJsonPath('cashier.full_name', 'Allocated Phone Rep')
+            ->json();
+
+        $savedSale = Sale::query()->findOrFail($sale['id']);
+        $this->assertSame(
+            $manager->id,
+            data_get($savedSale->fulfillment_meta, 'sold_on_behalf_by_user_id'),
+        );
+        $this->assertSame(
+            $rep->id,
+            data_get($savedSale->fulfillment_meta, 'sold_on_behalf_of_user_id'),
+        );
+        $this->assertDatabaseHas('serialized_inventory_units', [
+            'id' => $unit->id,
+            'status' => 'sold',
+            'sale_id' => $sale['id'],
+            'assigned_user_id' => $rep->id,
+        ]);
+
+        Sanctum::actingAs($this->admin);
+        $adminCart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->branchId,
+        ])->assertCreated()->json();
+        $settings['sales']['sales_rep_stock_on_behalf_enabled'] = false;
+        $organization->update(['module_settings' => $settings]);
+        $this->postJson("/api/v1/sales/carts/{$adminCart['id']}/lines", [
+            'product_code' => $this->product->product_code,
+            'quantity' => 1,
+            'serial_unit_id' => $adminUnit->id,
+        ])->assertUnprocessable()->assertJsonValidationErrors(['serial_unit_id']);
+
+        unset($settings['sales']['sales_rep_stock_on_behalf_enabled']);
+        $organization->update(['module_settings' => $settings]);
+        $this->postJson("/api/v1/sales/carts/{$adminCart['id']}/lines", [
+            'product_code' => $this->product->product_code,
+            'quantity' => 1,
+            'serial_unit_id' => $adminUnit->id,
+        ])->assertCreated();
+        $adminSale = $this->postJson("/api/v1/sales/carts/{$adminCart['id']}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()
+            ->assertJsonPath('cashier_id', $rep->id)
+            ->json();
+        $adminSavedSale = Sale::query()->findOrFail($adminSale['id']);
+        $this->assertSame(
+            $this->admin->id,
+            data_get($adminSavedSale->fulfillment_meta, 'sold_on_behalf_by_user_id'),
+        );
+        $this->assertDatabaseHas('serialized_inventory_units', [
+            'id' => $adminUnit->id,
+            'status' => 'sold',
+            'sale_id' => $adminSale['id'],
+            'assigned_user_id' => $rep->id,
+        ]);
+    }
+
     public function test_admin_can_transfer_and_release_exact_serial_units(): void
     {
         $this->setStock(1, 0);
@@ -670,10 +842,13 @@ class SerializedInventoryTest extends TestCase
             ->assertJsonPath('units.0.status', 'allocated')
             ->assertJsonPath('units.0.assigned_user_id', $rep->id);
 
+        PermissionMatrixService::ensure();
+        $repRole = $this->createSalesRole('Serialized Rep', ['sales.create', 'pos.checkout.create']);
+        $rep->update(['role_id' => $repRole->id]);
         $otherRep = User::query()->create([
             'organization_id' => $this->admin->organization_id,
             'branch_id' => $this->branchId,
-            'role_id' => $this->admin->role_id,
+            'role_id' => $repRole->id,
             'username' => 'serial_rep_other_'.uniqid(),
             'password' => Hash::make('password'),
             'full_name' => 'Another Serialized Stock Rep',
@@ -700,6 +875,22 @@ class SerializedInventoryTest extends TestCase
             ->where('unit_id', $unit->id)
             ->where('movement_type', 'rep_transfer')
             ->count());
+        $this->getJson('/api/v1/sales/rep-stock-allocations/serialized-movements?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'q' => '88888888',
+        ]))->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonPath('data.0.imei', '888888888888888')
+            ->assertJsonPath('data.0.activity', 'Allocated to sales rep')
+            ->assertJsonPath('data.0.to_rep', 'Serialized Stock Rep');
+        $this->getJson('/api/v1/sales/rep-stock-allocations/balances?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'q' => '88888888',
+        ]))->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonPath('data.0.matching_imei', '888888888888888')
+            ->assertJsonPath('data.0.rep_name', 'Serialized Stock Rep')
+            ->assertJsonPath('data.0.remaining_quantity', 1);
 
         $this->getJson('/api/v1/inventory/serialized-units?branch_id='.$this->branchId.'&q=8888')
             ->assertOk()
@@ -743,6 +934,17 @@ class SerializedInventoryTest extends TestCase
         ])->assertOk()
             ->assertJsonPath('units.0.status', 'available')
             ->assertJsonPath('units.0.assigned_user_id', null);
+        $this->getJson('/api/v1/sales/rep-stock-allocations/serialized-movements?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'q' => '88888888',
+        ]))->assertOk()
+            ->assertJsonPath('total', 2)
+            ->assertJsonPath('data.0.activity', 'Released to branch stock');
+        $this->getJson('/api/v1/sales/rep-stock-allocations/balances?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'q' => '88888888',
+        ]))->assertOk()
+            ->assertJsonPath('total', 0);
 
         $this->assertDatabaseHas('sales_rep_stock_allocations', [
             'organization_id' => $this->admin->organization_id,
@@ -1093,5 +1295,32 @@ class SerializedInventoryTest extends TestCase
             ->where('product_code', $this->product->product_code)
             ->where('branch_id', $this->branchId)
             ->value($location === 'store' ? 'store_quantity' : 'shop_quantity');
+    }
+
+    /**
+     * @param  list<string>  $permissionCodes
+     */
+    private function createSalesRole(string $name, array $permissionCodes): Role
+    {
+        $role = Role::query()->create([
+            'role_name' => $name.' '.uniqid(),
+            'organization_id' => $this->admin->organization_id,
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        $permissionIds = Permission::query()
+            ->whereIn('permission_code', $permissionCodes)
+            ->pluck('id')
+            ->map(static fn ($id): int => (int) $id)
+            ->all();
+        $this->assertCount(count($permissionCodes), $permissionIds);
+        foreach ($permissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
+
+        return $role;
     }
 }

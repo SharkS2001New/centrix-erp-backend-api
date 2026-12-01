@@ -150,6 +150,32 @@ class SalesRepStockAllocationTest extends TestCase
         ]))->assertOk();
     }
 
+    public function test_sales_rep_balance_report_searches_rep_and_only_lists_positive_balances(): void
+    {
+        $this->allocate(5);
+
+        $this->getJson('/api/v1/sales/rep-stock-allocations/balances?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'q' => 'Stock Rep',
+        ]))->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonPath('data.0.rep_name', 'Stock Rep')
+            ->assertJsonPath('data.0.product_code', $this->product->product_code)
+            ->assertJsonPath('data.0.remaining_quantity', 5);
+
+        $this->getJson('/api/v1/sales/rep-stock-allocations/balances?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'stock_location' => 'store',
+        ]))->assertOk()
+            ->assertJsonPath('total', 0);
+
+        Sanctum::actingAs($this->rep);
+        $this->getJson('/api/v1/sales/rep-stock-allocations/balances?branch_id='.$this->branchId)
+            ->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonPath('data.0.user_id', $this->rep->id);
+    }
+
     public function test_sales_rep_catalog_can_be_limited_to_products_with_active_allocations(): void
     {
         $this->allocate(5);

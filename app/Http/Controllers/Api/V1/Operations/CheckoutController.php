@@ -510,6 +510,34 @@ class CheckoutController extends Controller
                 ];
             }
 
+            $priorSale = $cart->superseded_sale_id
+                ? Sale::query()->find((int) $cart->superseded_sale_id)
+                : null;
+            $assignedRepId = app(\App\Services\Inventory\SerializedInventoryService::class)
+                ->assignedRepIdForSale(
+                    $user,
+                    $lines->pluck('serial_unit_id')->all(),
+                );
+            if (
+                $assignedRepId !== null
+                && $assignedRepId !== (int) $user->id
+                && $lines->contains(static fn (CartLine $line): bool => $line->serial_unit_id === null)
+            ) {
+                throw ValidationException::withMessages([
+                    'serial_unit_id' => ['An on-behalf sale can only contain IMEI devices assigned to that sales rep. Sell other products separately.'],
+                ]);
+            }
+            $cashierId = $assignedRepId ?? (int) $user->id;
+            if ($priorSale && (int) ($priorSale->cashier_id ?? 0) > 0) {
+                $priorCashierId = (int) $priorSale->cashier_id;
+                if ($assignedRepId !== null && $priorCashierId !== $assignedRepId) {
+                    throw ValidationException::withMessages([
+                        'serial_unit_id' => ['This device cannot be added to an order attributed to a different sales rep.'],
+                    ]);
+                }
+                $cashierId = $priorCashierId;
+            }
+
             $customerNum = $input['customer_num'] ?? null;
             $loyaltyCardIdEarly = $cart->loyalty_card_id ? (int) $cart->loyalty_card_id : null;
             if (! $customerNum && $loyaltyCardIdEarly) {
@@ -1071,7 +1099,7 @@ class CheckoutController extends Controller
 
             $posOrderFields = in_array($orderStatus, ['held', 'draft'], true)
                 ? []
-                : $this->resolvePosDailyOrderFields($cart, $user, $input);
+                : $this->resolvePosDailyOrderFields($cart, $user, $input, $cashierId);
 
             $creditBalance = $isCredit ? max(0, $total - $amountPaid) : 0;
             CustomerCreditLimit::assertCreditSaleAllowed(
@@ -1103,10 +1131,6 @@ class CheckoutController extends Controller
             // restore the buyer from the sale being superseded when the request omitted them.
             // Also keep the original salesperson (cashier_id) — mobile KPIs filter by
             // cashier_id, so office/POS edits must not reattribute the order to the editor.
-            $priorSale = null;
-            if ($cart->superseded_sale_id) {
-                $priorSale = Sale::query()->find((int) $cart->superseded_sale_id);
-            }
             if (
                 ($customerNum === null || $customerNameOverride === '')
                 && $priorSale
@@ -1142,14 +1166,14 @@ class CheckoutController extends Controller
             if ($prepared['meta'] !== null) {
                 $fulfillmentMeta['route_markup'] = $prepared['meta'];
             }
-            $cashierId = (int) $user->id;
+            if ($assignedRepId !== null && $assignedRepId !== (int) $user->id) {
+                $fulfillmentMeta['sold_on_behalf_of_user_id'] = $assignedRepId;
+                $fulfillmentMeta['sold_on_behalf_by_user_id'] = (int) $user->id;
+            }
             if ($priorSale) {
                 $fulfillmentMeta['supersedes_sale_id'] = (int) $priorSale->id;
                 $fulfillmentMeta['pos_edit'] = true;
                 $fulfillmentMeta['edited_by'] = (int) $user->id;
-                if ((int) ($priorSale->cashier_id ?? 0) > 0) {
-                    $cashierId = (int) $priorSale->cashier_id;
-                }
             }
             if ($appendPriorSale) {
                 $fulfillmentMeta['same_day_customer_append'] = true;
@@ -1683,12 +1707,18 @@ class CheckoutController extends Controller
      *
      * @return array{pos_order_num?: int, pos_order_date?: string}
      */
-    protected function resolvePosDailyOrderFields(TemporaryCart $cart, User $user, array $input = []): array
+    protected function resolvePosDailyOrderFields(
+        TemporaryCart $cart,
+        User $user,
+        array $input = [],
+        ?int $cashierId = null,
+    ): array
     {
         if (! $this->isPosCheckoutChannel($cart)) {
             return [];
         }
 
+        $cashierId = $cashierId && $cashierId > 0 ? $cashierId : (int) $user->id;
         $allocator = app(PosDailyOrderNumberAllocator::class);
         $floatSessionId = isset($input['float_session_id'])
             ? (int) $input['float_session_id']
@@ -1718,7 +1748,7 @@ class CheckoutController extends Controller
         if ($clientPos > 0 && $clientDate !== '') {
                 $claimed = $allocator->claimPrintedTicketForCheckout(
                     (int) $user->organization_id,
-                    (int) $user->id,
+                    $cashierId,
                     $clientPos,
                     $clientDate,
                 $floatSessionId,
@@ -1738,7 +1768,7 @@ class CheckoutController extends Controller
 
         $allocated = $allocator->allocateForCheckout(
             (int) $user->organization_id,
-            (int) $user->id,
+            $cashierId,
             $clientDate !== '' ? $clientDate : null,
             $floatSessionId,
         );

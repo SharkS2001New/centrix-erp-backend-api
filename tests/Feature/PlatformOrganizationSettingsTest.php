@@ -129,7 +129,8 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->getJson("/api/v1/admin/organizations/{$orgId}")
             ->assertOk()
             ->assertJsonPath('sales_platform.show_product_code_on_receipt', false)
-            ->assertJsonPath('sales_platform.sales_rep_stock_only_assigned_products', false);
+            ->assertJsonPath('sales_platform.sales_rep_stock_only_assigned_products', false)
+            ->assertJsonPath('sales_platform.sales_rep_stock_on_behalf_enabled', null);
 
         $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
             'sales_platform' => [
@@ -142,9 +143,17 @@ class PlatformOrganizationSettingsTest extends TestCase
             ->assertJsonPath('sales_platform.sales_rep_stock_enabled', true)
             ->assertJsonPath('sales_platform.sales_rep_stock_only_assigned_products', true);
 
+        $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
+            'sales_platform' => [
+                'sales_rep_stock_on_behalf_enabled' => false,
+            ],
+        ])->assertOk()
+            ->assertJsonPath('sales_platform.sales_rep_stock_on_behalf_enabled', false);
+
         $org = Organization::findOrFail($orgId);
         $this->assertTrue((bool) ($org->module_settings['sales']['show_product_code_on_receipt'] ?? false));
         $this->assertTrue((bool) ($org->module_settings['sales']['sales_rep_stock_only_assigned_products'] ?? false));
+        $this->assertFalse((bool) ($org->module_settings['sales']['sales_rep_stock_on_behalf_enabled'] ?? true));
     }
 
     public function test_new_organization_has_tab_workspace_enabled_by_default(): void

@@ -2187,13 +2187,14 @@ class CartOperationsController extends Controller
             $product,
             $onWholesaleRetailFlag,
         );
+        $selectedSerialUnit = null;
         if ($product->track_imei) {
             if (abs($qty - 1.0) > 0.0001 || $serialUnitId === null) {
                 throw ValidationException::withMessages([
                     'serial_unit_id' => ['Select one IMEI-tracked device for each whole-unit sale line.'],
                 ]);
             }
-            app(\App\Services\Inventory\SerializedInventoryService::class)
+            $selectedSerialUnit = app(\App\Services\Inventory\SerializedInventoryService::class)
                 ->assertSelectableForCart(
                     $product,
                     $user,
@@ -2343,6 +2344,10 @@ class CartOperationsController extends Controller
                 $allowBelowStock,
                 $row->id,
                 $expiresAt,
+                null,
+                $selectedSerialUnit?->assigned_user_id !== null
+                    ? (int) $selectedSerialUnit->assigned_user_id
+                    : null,
             );
             // New hold already has expires_at. Only slide TTL for all holds on mobile
             // long-running carts — POS/ERP skip the extra UPDATE on every add.
