@@ -112,6 +112,7 @@ class EnforceMobileSalesWritePolicy
     {
         if (
             preg_match('#^inventory/stock-take/[^/]+/(?:initialize|save-counts|serial-variances|resolve-missing-serials|complete)$#', $path) === 1
+            || $path === 'inventory/adjust'
             || preg_match('#^pos/sessions/[^/]+/(?:add-float|close)$#', $path) === 1
             || preg_match('#^hospitality/pos/checks/[^/]+/(?:guest|table|hold|resume|settle)(?:/|$)#', $path) === 1
             || preg_match('#^products/[^/]+/image(?:/|$)#', $path) === 1
@@ -208,7 +209,14 @@ class EnforceMobileSalesWritePolicy
         if ($this->hasPrefix($path, ['stock-takes', 'stock-take', 'inventory/stock-take'])) {
             return 'stock_take';
         }
-        if ($this->hasPrefix($path, ['stock', 'inventory/stock', 'inventory/movements', 'inventory/transfers', 'inventory/damages'])) {
+        if ($this->hasPrefix($path, [
+            'stock',
+            'inventory/stock',
+            'inventory/adjust',
+            'inventory/movements',
+            'inventory/transfers',
+            'inventory/damages',
+        ])) {
             return 'stock';
         }
         if ($this->hasPrefix($path, ['returns', 'sales/returns'])) {

@@ -106,6 +106,12 @@ class MobileSalesWritePolicyTest extends TestCase
             ->assertForbidden()
             ->assertJsonPath('code', 'mobile_card_permission_required');
 
+        $this->withToken($token)
+            ->postJson('/api/v1/inventory/adjust', [])
+            ->assertForbidden()
+            ->assertJsonPath('card', 'stock')
+            ->assertJsonPath('action', 'update');
+
         $customerResponse = $this->withToken($token)
             ->postJson('/api/v1/customers', [
                 'customer_name' => 'Mobile Sales Customer',
@@ -194,11 +200,12 @@ class MobileSalesWritePolicyTest extends TestCase
             ->whereIn('permission_code', [
                 'centrix_as_mobile.app.access',
                 'centrix_as_mobile.products_card.edit',
+                'centrix_as_mobile.stock_card.edit',
             ])
             ->pluck('id')
             ->map(fn ($id) => (int) $id)
             ->all();
-        $this->assertCount(2, $permissionIds);
+        $this->assertCount(3, $permissionIds);
         foreach ($permissionIds as $permissionId) {
             DB::table('role_permissions')->insert([
                 'role_id' => $role->id,
@@ -229,6 +236,10 @@ class MobileSalesWritePolicyTest extends TestCase
                 'product_name' => 'Mobile card update allowed',
             ])
             ->assertSuccessful();
+
+        $this->withToken($mobileToken->plainTextToken)
+            ->postJson('/api/v1/inventory/adjust', [])
+            ->assertUnprocessable();
 
         $backofficeToken = $user->createToken('BACKOFFICE_CARD_EDIT', ['*']);
         $backofficeToken->accessToken->forceFill([
