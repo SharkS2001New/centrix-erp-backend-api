@@ -308,7 +308,7 @@ class CapabilityGate
         if ($this->mobileSalesEnabled()) {
             $channels[] = \App\Services\Auth\UserLoginChannelService::MOBILE;
         }
-        // CentrixAsMobile (AS shop app) — Platform can disable per org/setup type.
+        // CentrixAsMobile supports shop and Spa/Salon/Kinyozi workflows; Platform can disable it per org.
         if ($this->centrixAsMobileEnabled()) {
             $channels[] = \App\Services\Auth\UserLoginChannelService::CENTRIX_AS_MOBILE;
         }
@@ -373,8 +373,8 @@ class CapabilityGate
     }
 
     /**
-     * Centrix AS Mobile (outlet shop app / login_channel=centrix_as_mobile).
-     * Platform/setup-type flag enable_centrix_as_mobile; still requires a shop sales shell.
+     * Centrix AS Mobile (login_channel=centrix_as_mobile).
+     * Platform/setup-type flag enable_centrix_as_mobile; requires a supported application shell.
      */
     public function centrixAsMobileEnabled(): bool
     {
@@ -387,7 +387,8 @@ class CapabilityGate
             || $this->enabled('sales.backend')
             || $this->enabled('sales.pos')
             || $this->enabled('hospitality.bar_pos')
-            || $this->enabled('hospitality.backend');
+            || $this->enabled('hospitality.backend')
+            || $this->enabled('spa');
     }
 
     /**

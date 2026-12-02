@@ -62,7 +62,7 @@ return [
         ],
         'spa' => [
             'label' => 'SPA, Salon & Kinyozi',
-            'description' => 'Spas, salons, and barbershops. Appointments, treatments, stations, and walk-in sales.',
+            'description' => 'Spas, salons, nail art shops, and barbershops. Appointments, treatments, stations, and walk-in sales.',
             'default_profile' => 'spa_kinyozi',
             'profile_keys' => [
                 'spa_kinyozi',

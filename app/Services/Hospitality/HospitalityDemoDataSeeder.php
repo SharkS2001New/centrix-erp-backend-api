@@ -171,7 +171,10 @@ class HospitalityDemoDataSeeder
                     ->whereIn('ingredient_product_code', $codes)
                     ->delete();
 
-                RetailPackageSetting::query()->whereIn('product_code', $codes)->delete();
+                RetailPackageSetting::query()
+                    ->where('organization_id', $orgId)
+                    ->whereIn('product_code', $codes)
+                    ->delete();
 
                 $branchIds = Branch::query()->where('organization_id', $orgId)->pluck('id')->all();
                 if ($branchIds !== []) {

@@ -2,31 +2,47 @@
 
 namespace App\Http\Controllers\Api\V1;
 
-use App\Http\Controllers\Concerns\ScopesViaParentOrganization;
+use App\Models\Product;
 use App\Models\RetailPackageSetting;
 use App\Models\SubCategory;
+use App\Services\Catalog\ProductCatalogScopeService;
 use App\Services\Catalog\CatalogPricingBroadcastService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 class RetailPackageSettingController extends BaseResourceController
 {
-    use ScopesViaParentOrganization;
-
     protected function modelClass(): string
     {
         return RetailPackageSetting::class;
     }
 
-    protected function parentOrganizationScope(): array
+    protected function fillableFields(): array
     {
-        return ['relation' => 'product'];
+        return array_values(array_diff(parent::fillableFields(), ['product_id']));
     }
 
     protected function settingsQuery(Request $request)
     {
-        return $this->baseQuery($request)->with([
-            'product:product_code,product_name,unit_id,subcategory_id',
+        $query = $this->baseQuery($request)->with([
+            'product:id,product_code,product_name,unit_id,subcategory_id',
         ]);
+        $user = $request->user();
+        if ($user) {
+            $organizationId = $this->access()->organizationId($user, $request);
+            if (! $organizationId) {
+                return $query->whereRaw('0 = 1');
+            }
+
+            $query->where('retail_package_settings.organization_id', $organizationId)
+                ->whereHas('product', function (Builder $productQuery) use ($request, $user): void {
+                    app(ProductCatalogScopeService::class)
+                        ->scopeForUser($productQuery, $user, $request);
+                });
+        }
+
+        return $query;
     }
 
     protected function presentSetting(RetailPackageSetting $setting): array
@@ -118,20 +134,25 @@ class RetailPackageSettingController extends BaseResourceController
             ], 422);
         }
         $data['product_code'] = $productCode;
+        $product = $this->findProductForRequest($request, $productCode);
+        $data['organization_id'] = $product->organization_id;
+        $data['product_id'] = $product->id;
 
-        // One retail package row per product_code (uq_product_code). Upsert so
-        // product form / create races do not throw Duplicate entry 1062.
         $existing = $this->settingsQuery($request)
+            ->where('organization_id', $product->organization_id)
             ->where('product_code', $productCode)
             ->first();
         $prevMarkup = $existing ? (float) ($existing->markup_price ?? 0) : 0;
         $wasExisting = $existing !== null;
 
         $model = RetailPackageSetting::query()->updateOrCreate(
-            ['product_code' => $productCode],
+            [
+                'organization_id' => $product->organization_id,
+                'product_code' => $productCode,
+            ],
             $data,
         );
-        $model = $this->settingsQuery($request)->find($model->id) ?? $model;
+        $model = $this->settingsQuery($request)->findOrFail($model->id);
 
         $user = $request->user();
         if ($user && $this->auditable()) {
@@ -156,17 +177,31 @@ class RetailPackageSettingController extends BaseResourceController
     public function update(Request $request, string $id, ?string $nestedId = null)
     {
         $settingId = $this->resolveResourceId($id, $nestedId);
-        $existing = $this->settingsQuery($request)->find($settingId);
+        $existing = $this->settingsQuery($request)->findOrFail($settingId);
         $prevMarkup = $existing ? (float) ($existing->markup_price ?? 0) : 0;
+        $productCode = trim((string) $request->input('product_code', $existing->product_code));
+        if ($productCode === '') {
+            throw ValidationException::withMessages([
+                'product_code' => ['The product code field is required.'],
+            ]);
+        }
+        $product = $this->findProductForRequest($request, $productCode);
 
         $response = parent::update($request, $id, $nestedId);
         $payload = $response->getData(true);
         $resolvedId = $payload['id'] ?? $settingId;
 
-        $model = $this->settingsQuery($request)->find($resolvedId);
-        if (! $model) {
-            return $response;
+        $model = RetailPackageSetting::query()
+            ->where('organization_id', $existing->organization_id)
+            ->findOrFail($resolvedId);
+        if ((int) $model->product_id !== (int) $product->id
+            || $model->product_code !== $product->product_code) {
+            $model->forceFill([
+                'product_code' => $product->product_code,
+                'product_id' => $product->id,
+            ])->save();
         }
+        $model = $this->settingsQuery($request)->findOrFail($resolvedId);
 
         $nextMarkup = (float) ($model->markup_price ?? 0);
         if ($nextMarkup !== $prevMarkup) {
@@ -174,6 +209,29 @@ class RetailPackageSettingController extends BaseResourceController
         }
 
         return response()->json($this->presentSetting($model));
+    }
+
+    public function destroy(Request $request, string $id)
+    {
+        $this->settingsQuery($request)->findOrFail($this->resolveResourceId($id));
+
+        return parent::destroy($request, $id);
+    }
+
+    protected function findProductForRequest(Request $request, string $productCode): Product
+    {
+        $user = $request->user();
+        if (! $user) {
+            abort(404);
+        }
+        if (! $this->access()->organizationId($user, $request)) {
+            abort(404);
+        }
+
+        $query = Product::query()->where('product_code', $productCode);
+        app(ProductCatalogScopeService::class)->scopeForUser($query, $user, $request);
+
+        return $query->firstOrFail();
     }
 
     protected function broadcastMarkupChanged(

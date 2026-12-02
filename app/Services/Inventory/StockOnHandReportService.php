@@ -145,7 +145,10 @@ class StockOnHandReportService
                         ->on('rep_alloc.branch_id', '=', 'br.id');
                 });
             })
-            ->leftJoin('retail_package_settings as rps', 'rps.product_code', '=', 'p.product_code')
+            ->leftJoin('retail_package_settings as rps', function ($join): void {
+                $join->on('rps.product_id', '=', 'p.id')
+                    ->on('rps.organization_id', '=', 'p.organization_id');
+            })
             ->where('p.organization_id', $organizationId)
             ->whereNull('p.deleted_at');
 

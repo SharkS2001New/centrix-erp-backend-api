@@ -361,6 +361,9 @@ DROP TABLE IF EXISTS retail_package_settings;
 CREATE TABLE retail_package_settings (
     id                     INT           PRIMARY KEY AUTO_INCREMENT,
     product_code           VARCHAR(200)  NOT NULL,
+    organization_id        INT           NULL,
+    product_id             INT           NULL,
+    backfill_source_id     INT           NULL,
     max_qty_measure        FLOAT,
     markup_price           FLOAT         DEFAULT 0,
     min_uom_measure        VARCHAR(45),
@@ -369,7 +372,9 @@ CREATE TABLE retail_package_settings (
     max_uom_measure        VARCHAR(45),
     pricing_tiers          JSON          NULL,
     created_at             TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_product_code (product_code)
+    INDEX idx_product_code (product_code),
+    INDEX rps_org_product_idx (organization_id, product_code),
+    INDEX rps_product_id_idx (product_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 DROP TABLE IF EXISTS price_history;
@@ -2091,7 +2096,9 @@ FROM current_stock cs
 JOIN branches b ON b.id = cs.branch_id
 JOIN products p ON cs.product_code = p.product_code AND p.organization_id = b.organization_id
 JOIN uoms u ON p.unit_id = u.id
-LEFT JOIN retail_package_settings rps ON p.product_code = rps.product_code
+LEFT JOIN retail_package_settings rps
+  ON p.id = rps.product_id
+ AND p.organization_id = rps.organization_id
 WHERE p.deleted_at IS NULL;
 
 DROP VIEW IF EXISTS v_purchases_by_supplier;

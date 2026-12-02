@@ -304,6 +304,7 @@ class CommerceDemoDataSeeder
 
             if (Schema::hasTable('retail_package_settings')) {
                 DB::table('retail_package_settings')
+                    ->where('organization_id', $org->id)
                     ->whereIn('product_code', $codes)
                     ->delete();
             }

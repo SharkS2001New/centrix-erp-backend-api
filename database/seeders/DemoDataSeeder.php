@@ -294,6 +294,11 @@ class DemoDataSeeder extends Seeder
 
         RetailPackageSetting::create([
             'product_code' => $sugar->product_code,
+            'organization_id' => $org->id,
+            'product_id' => Product::query()
+                ->where('organization_id', $org->id)
+                ->where('product_code', $sugar->product_code)
+                ->value('id'),
             'max_qty_measure' => 50,
             'markup_price' => 5,
             'min_uom_measure' => 'kg',

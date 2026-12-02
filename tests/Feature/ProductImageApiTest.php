@@ -111,6 +111,67 @@ class ProductImageApiTest extends TestCase
             ->assertHeader('content-disposition', 'attachment; filename="'.$product->product_code.'.'.$ext.'"');
     }
 
+    public function test_product_image_file_is_scoped_to_the_current_organization(): void
+    {
+        $this->enableHotelIndustry();
+        \App\Services\Storage\PublicMediaR2SettingsResolver::applyToRuntime();
+
+        $source = Product::query()->where('organization_id', $this->org->id)->firstOrFail();
+        $otherOrg = Organization::create([
+            'company_code' => 'IMG'.strtoupper(substr(uniqid(), -8)),
+            'org_name' => 'Other Image Org',
+            'org_email' => 'image-'.uniqid().'@test.com',
+            'primary_tel' => '0700444333',
+            'org_address' => 'Nairobi',
+            'deployment_profile' => 'wholesale_retail',
+        ]);
+        $code = 'SHARED-IMAGE-'.uniqid();
+        $otherPath = 'orgs/'.$otherOrg->id.'/products/'.$code.'/other.jpg';
+        $ownPath = 'orgs/'.$this->org->id.'/products/'.$code.'/own.jpg';
+        Storage::disk('public')->put($otherPath, 'other organization image');
+        Storage::disk('public')->put($ownPath, 'current organization image');
+
+        Product::query()->create([
+            'product_code' => $code,
+            'product_name' => 'Other organization product',
+            'subcategory_id' => $source->subcategory_id,
+            'unit_id' => $source->unit_id,
+            'unit_price' => 10,
+            'vat_id' => $source->vat_id,
+            'organization_id' => $otherOrg->id,
+            'image_path' => $otherPath,
+        ]);
+        Product::query()->create([
+            'product_code' => $code,
+            'product_name' => 'Current organization product',
+            'subcategory_id' => $source->subcategory_id,
+            'unit_id' => $source->unit_id,
+            'unit_price' => 10,
+            'vat_id' => $source->vat_id,
+            'organization_id' => $this->org->id,
+            'image_path' => $ownPath,
+        ]);
+
+        try {
+            $this->assertTrue(StoredPublicFile::exists($ownPath));
+            $this->assertDatabaseHas('products', [
+                'organization_id' => $this->org->id,
+                'product_code' => $code,
+                'image_path' => $ownPath,
+            ]);
+
+            $this->getJson('/api/v1/products/'.$code)
+                ->assertOk()
+                ->assertJsonPath('product_name', 'Current organization product');
+
+            $this->get('/api/v1/products/'.$code.'/image/file')
+                ->assertOk()
+                ->assertHeader('content-length', (string) strlen('current organization image'));
+        } finally {
+            Storage::disk('public')->delete([$otherPath, $ownPath]);
+        }
+    }
+
     public function test_hotel_image_file_recovers_relative_path_from_legacy_storage_url(): void
     {
         $this->enableHotelIndustry();

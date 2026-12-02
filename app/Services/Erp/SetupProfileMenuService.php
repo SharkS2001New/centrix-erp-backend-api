@@ -421,6 +421,7 @@ class SetupProfileMenuService
             ['value' => 'Café', 'label' => 'Café / coffee shop', 'industry' => 'hospitality'],
             ['value' => 'SPA / Salon / Kinyozi', 'label' => 'SPA / Salon / Kinyozi', 'industry' => 'spa'],
             ['value' => 'Barbershop', 'label' => 'Barbershop', 'industry' => 'spa'],
+            ['value' => 'Nail Art Shop', 'label' => 'Nail Art Shop', 'industry' => 'spa'],
             ['value' => 'Driving school', 'label' => 'Driving school', 'industry' => 'driving'],
             ['value' => 'Other', 'label' => 'Other', 'industry' => null],
         ];

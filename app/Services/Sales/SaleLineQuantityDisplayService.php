@@ -21,7 +21,10 @@ class SaleLineQuantityDisplayService
         $unit = $this->productUnit($product);
         $factor = max(1.0, (float) ($unit?->conversion_factor ?? 1));
         $rps = $product->exists
-            ? RetailPackageSetting::query()->where('product_code', $product->product_code)->first()
+            ? RetailPackageSetting::query()
+                ->where('organization_id', $product->organization_id)
+                ->where('product_code', $product->product_code)
+                ->first()
             : null;
 
         if ($isRetailLine && $this->productHasRetailTiers($rps)) {

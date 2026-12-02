@@ -81,6 +81,11 @@ class ProductDeleteTest extends TestCase
 
         RetailPackageSetting::query()->create([
             'product_code' => $code,
+            'organization_id' => $admin->organization_id,
+            'product_id' => Product::query()
+                ->where('organization_id', $admin->organization_id)
+                ->where('product_code', $code)
+                ->value('id'),
             'max_qty_measure' => 1,
             'markup_price' => 0,
             'min_uom_measure' => 'pcs',

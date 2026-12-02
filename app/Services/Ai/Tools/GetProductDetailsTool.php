@@ -148,7 +148,12 @@ class GetProductDetailsTool implements AiToolInterface
         $totalLabel = $this->stockUom->formatMixedStockDisplay($total, $uom)['text'];
 
         $measurements = $this->buildMeasurements($uom, $total);
-        $retail = $this->buildRetailPackaging((string) $product->product_code, (bool) $product->sell_on_retail, $uom);
+        $retail = $this->buildRetailPackaging(
+            (string) $product->product_code,
+            (bool) $product->sell_on_retail,
+            $uom,
+            $orgId,
+        );
         $vat = $this->buildVatPayload($product);
 
         $sellUnit = trim((string) ($measurements['full_package_label'] ?? $measurements['small_package_label'] ?? 'unit'));
@@ -424,7 +429,12 @@ class GetProductDetailsTool implements AiToolInterface
     /**
      * @return array<string, mixed>
      */
-    protected function buildRetailPackaging(string $productCode, bool $sellOnRetail, ?Uom $uom): array
+    protected function buildRetailPackaging(
+        string $productCode,
+        bool $sellOnRetail,
+        ?Uom $uom,
+        ?int $organizationId = null,
+    ): array
     {
         $payload = [
             'sell_on_retail' => $sellOnRetail,
@@ -437,8 +447,14 @@ class GetProductDetailsTool implements AiToolInterface
         if (! Schema::hasTable('retail_package_settings')) {
             return $payload;
         }
+        if (! $organizationId) {
+            return $payload;
+        }
 
-        $rps = RetailPackageSetting::query()->where('product_code', $productCode)->first();
+        $rps = RetailPackageSetting::query()
+            ->where('organization_id', $organizationId)
+            ->where('product_code', $productCode)
+            ->first();
         if (! $rps) {
             return $payload;
         }

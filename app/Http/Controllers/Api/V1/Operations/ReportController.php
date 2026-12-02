@@ -3166,7 +3166,10 @@ class ReportController extends Controller
 
         $query = DB::table('products as p')
             ->leftJoin('uoms as u', 'p.unit_id', '=', 'u.id')
-            ->leftJoin('retail_package_settings as r', 'p.product_code', '=', 'r.product_code')
+            ->leftJoin('retail_package_settings as r', function ($join): void {
+                $join->on('p.id', '=', 'r.product_id')
+                    ->on('p.organization_id', '=', 'r.organization_id');
+            })
             ->leftJoin('sub_categories as sc', 'p.subcategory_id', '=', 'sc.id')
             ->leftJoin('categories as c', 'sc.category_id', '=', 'c.id')
             ->whereNull('p.deleted_at')
@@ -4365,7 +4368,10 @@ class ReportController extends Controller
 
         $query = DB::table('products as p')
             ->join('uoms as u', 'p.unit_id', '=', 'u.id')
-            ->leftJoin('retail_package_settings as r', 'p.product_code', '=', 'r.product_code')
+            ->leftJoin('retail_package_settings as r', function ($join): void {
+                $join->on('p.id', '=', 'r.product_id')
+                    ->on('p.organization_id', '=', 'r.organization_id');
+            })
             ->whereNull('p.deleted_at')
             ->select([
                 'p.product_code',

@@ -11,9 +11,14 @@ class RetailPackageSetting extends Model
     protected $table = 'retail_package_settings';
     public $timestamps = false;
     protected $fillable = [
-        'product_code', 'max_qty_measure', 'markup_price', 'min_uom_measure',
+        'product_code', 'organization_id', 'product_id', 'max_qty_measure', 'markup_price', 'min_uom_measure',
         'wholesale_qty_measure', 'wholesale_markup_price', 'max_uom_measure',
         'pricing_tiers',
+    ];
+
+    protected $hidden = [
+        'product_id',
+        'backfill_source_id',
     ];
 
     protected $casts = [
@@ -22,6 +27,6 @@ class RetailPackageSetting extends Model
 
     public function product()
     {
-        return $this->belongsTo(Product::class, 'product_code', 'product_code');
+        return $this->belongsTo(Product::class, 'product_id', 'id');
     }
 }

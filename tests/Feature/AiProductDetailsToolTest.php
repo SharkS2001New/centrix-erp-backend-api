@@ -53,9 +53,17 @@ class AiProductDetailsToolTest extends TestCase
             'updated_by' => $admin->id,
         ]);
 
-        RetailPackageSetting::query()->where('product_code', $product->product_code)->delete();
+        RetailPackageSetting::query()
+            ->where('organization_id', $admin->organization_id)
+            ->where('product_code', $product->product_code)
+            ->delete();
         RetailPackageSetting::query()->create([
             'product_code' => $product->product_code,
+            'organization_id' => $admin->organization_id,
+            'product_id' => Product::query()
+                ->where('organization_id', $admin->organization_id)
+                ->where('product_code', $product->product_code)
+                ->value('id'),
             'max_qty_measure' => 50,
             'markup_price' => 5,
             'min_uom_measure' => 'kg',

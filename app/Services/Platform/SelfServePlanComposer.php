@@ -81,7 +81,7 @@ class SelfServePlanComposer
             .'External POS (pos) is the shop till and also needs backoffice. Hotel POS (hotel_bar_pos) is the bar, restaurant, and room charge and also needs hospitality_backoffice. Do not give a shop plan Hotel POS, and do not give a hotel plan External POS or retail Backoffice. '
             .'A small shop gets the till, products, sales, customers, inventory, suppliers, and reports. Add distribution only for delivery or wholesale dispatch, accounting only for books or the ledger, and hr only for staff or payroll. Administration (admin) is for users and branches when the description is a normal operating plan. '
             .'Return JSON only, no markdown. Shape: {"name":"","description":"","industry":"commerce|hospitality|spa|driving","interval":"monthly|yearly","price":0,"features":[{"label":"","detail":""}],"workspace_keys":[],"section_keys":[]}. '
-            .'industry is commerce for a shop, wholesale, or distribution plan, hospitality for a hotel, spa for a salon or kinyozi, and driving for a driving school. The price is the price written for that industry only. '
+            .'industry is commerce for a shop, wholesale, or distribution plan, hospitality for a hotel, spa for a salon, nail art shop, or kinyozi, and driving for a driving school. The price is the price written for that industry only. '
             .'workspace_keys must be chosen from: '.implode(' ', $apps).' '
             .'section_keys must be chosen from: '.implode(', ', $sections).'. '
             .'features must contain exactly '.$points.' points the organisation will read on the plan card.';

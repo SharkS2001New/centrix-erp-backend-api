@@ -116,6 +116,7 @@ class SaleMergeTest extends TestCase
         $unitPrice = round($amount / $qty, 4);
         $product->forceFill(['unit_price' => $unitPrice])->save();
         RetailPackageSetting::query()
+            ->where('organization_id', $this->user->organization_id)
             ->where('product_code', $product->product_code)
             ->delete();
 

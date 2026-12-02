@@ -275,7 +275,9 @@ FROM current_stock cs
 JOIN branches b ON b.id = cs.branch_id
 JOIN products p ON cs.product_code = p.product_code AND p.organization_id = b.organization_id
 JOIN uoms u ON p.unit_id = u.id
-LEFT JOIN retail_package_settings rps ON p.product_code = rps.product_code
+LEFT JOIN retail_package_settings rps
+  ON p.id = rps.product_id
+ AND p.organization_id = rps.organization_id
 WHERE p.deleted_at IS NULL
 SQL);
     }

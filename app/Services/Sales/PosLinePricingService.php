@@ -50,7 +50,7 @@ class PosLinePricingService
         }
 
         $formulas = PricingFormulaSettings::forOrganizationId($organizationId);
-        $rps = RetailPackageSetting::where('product_code', $product->product_code)->first();
+        $rps = $this->retailPackageForProduct($product);
         $middleFactor = $this->resolvedMiddleFactor($product->unit?->middle_factor, $conversion);
         $tiers = $this->tiersForRetailPackage($rps, $conversion);
         $packQty = $conversion > 1 ? $baseQty / $conversion : $baseQty;
@@ -144,6 +144,19 @@ class PosLinePricingService
         $unitPrice = $entryQty > 0 ? round($beforeDiscount / $entryQty, 4) : 0.0;
 
         return [$unitPrice, $amount];
+    }
+
+    protected function retailPackageForProduct(Product $product): ?RetailPackageSetting
+    {
+        $organizationId = (int) ($product->organization_id ?? 0);
+        if ($organizationId <= 0) {
+            return null;
+        }
+
+        return RetailPackageSetting::query()
+            ->where('organization_id', $organizationId)
+            ->where('product_code', $product->product_code)
+            ->first();
     }
 
     protected function assertSellByAmountRetail(Product $product, bool $isRetailLine): void
@@ -554,7 +567,7 @@ class PosLinePricingService
     ): array {
         $formulas = PricingFormulaSettings::normalize($draftFormulas ?? PricingFormulaSettings::forOrganizationId($organizationId));
         $product->loadMissing('unit');
-        $rps = RetailPackageSetting::where('product_code', $product->product_code)->first();
+        $rps = $this->retailPackageForProduct($product);
         $baseUnitPrice = (float) $product->unit_price;
         $conversion = max(1.0, (float) ($product->unit?->conversion_factor ?? 1));
         $middleFactor = $this->resolvedMiddleFactor($product->unit?->middle_factor, $conversion);

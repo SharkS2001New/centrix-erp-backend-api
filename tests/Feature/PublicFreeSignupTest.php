@@ -107,6 +107,7 @@ class PublicFreeSignupTest extends TestCase
         $this->assertNotNull($smallShop);
         $this->assertContains('Pharmacy', $smallShop['business_types'] ?? []);
         $this->assertContains('SPA / Salon / Kinyozi', collect($response->json('business_types'))->pluck('value')->all());
+        $this->assertContains('Nail Art Shop', collect($response->json('business_types'))->pluck('value')->all());
     }
 
     public function test_public_free_signup_rejects_business_type_outside_setup(): void

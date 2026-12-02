@@ -447,6 +447,7 @@ class BackofficeOrderLineEditTest extends TestCase
         // still matches the linear unit × qty expectations in these tests.
         $product->forceFill(['unit_price' => $unitPrice])->save();
         \App\Models\RetailPackageSetting::query()
+            ->where('organization_id', $this->user->organization_id)
             ->where('product_code', $product->product_code)
             ->delete();
 

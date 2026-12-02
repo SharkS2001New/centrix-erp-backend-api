@@ -114,7 +114,7 @@ class RoleTemplateService
                 $steps[] = 'Set up rooms, rate plans, and front-desk defaults in Hotel Backoffice.';
             }
         } elseif ($industry === 'spa') {
-            $steps[] = 'Open SPA & Kinyozi and choose salon, kinyozi, or both before the first appointment.';
+            $steps[] = 'Open SPA & Kinyozi and configure salon, nail art, and/or kinyozi services and stations before the first appointment.';
         } elseif ($industry === 'driving') {
             $steps[] = 'Open Driving School, add a course, then register the first student.';
         } else {

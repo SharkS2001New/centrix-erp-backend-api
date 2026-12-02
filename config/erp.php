@@ -248,8 +248,8 @@ return [
         'spa_kinyozi' => [
             'label' => 'SPA & Kinyozi',
             'industry' => 'spa',
-            'business_types' => ['SPA / Salon / Kinyozi', 'Barbershop'],
-            // Spa, salon, and kinyozi share one workspace with administration and staff payroll.
+            'business_types' => ['SPA / Salon / Kinyozi', 'Barbershop', 'Nail Art Shop'],
+            // Spa, salon, nail art, and kinyozi share one workspace with admin and staff payroll.
             'application_ids' => ['spa'],
             'modules' => array_merge($allModulesFalse, [
                 'spa' => true,
@@ -284,7 +284,7 @@ return [
         'Accounting' => ['sort' => 40, 'description' => 'GL, payments, dashboard, and financial reports'],
         'Human resources' => ['sort' => 50, 'description' => 'Employees, payroll, dashboard, and HR reports'],
         'Administration' => ['sort' => 70, 'description' => 'Users, roles, branches, org preferences'],
-        'SPA & Kinyozi' => ['sort' => 65, 'description' => 'Salon and barbershop appointments, services, and walk-in sales'],
+        'SPA & Kinyozi' => ['sort' => 65, 'description' => 'Salon, nail art, and barbershop appointments, services, and walk-in sales'],
         'Driving School' => ['sort' => 66, 'description' => 'Students, lessons, instructors, vehicles, and school fees'],
     ],
 

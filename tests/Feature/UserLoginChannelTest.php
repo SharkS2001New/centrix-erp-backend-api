@@ -414,6 +414,50 @@ class UserLoginChannelTest extends TestCase
         ])->assertOk();
     }
 
+    public function test_spa_staff_can_sign_in_to_centrix_as_mobile_when_enabled_by_platform(): void
+    {
+        $org = Organization::where('company_code', 'DEMO')->firstOrFail();
+        $settings = is_array($org->module_settings) ? $org->module_settings : [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_centrix_as_mobile' => true,
+        ]);
+        $org->forceFill([
+            'deployment_profile' => 'spa_kinyozi',
+            'enabled_modules' => ['spa' => true],
+            'module_settings' => $settings,
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+
+        $gate = app(\App\Services\Erp\CapabilityGate::class)->forOrganization($org->fresh());
+        $this->assertContains('centrix_as_mobile', $gate->allowedLoginChannels());
+
+        $user = $this->makeUser(['login_channels' => ['backoffice']]);
+        $this->postJson('/api/v1/auth/login', [
+            'company_code' => 'DEMO',
+            'username' => $user->username,
+            'password' => 'password',
+            'client_id' => 'SPA_AS_MOBILE',
+            'login_channel' => 'centrix_as_mobile',
+            'force_logout' => true,
+        ])->assertOk();
+
+        $settings['sales']['enable_centrix_as_mobile'] = false;
+        $org->forceFill(['module_settings' => $settings])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+
+        $this->postJson('/api/v1/auth/login', [
+            'company_code' => 'DEMO',
+            'username' => $user->username,
+            'password' => 'password',
+            'client_id' => 'SPA_AS_MOBILE_DISABLED',
+            'login_channel' => 'centrix_as_mobile',
+            'force_logout' => true,
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['login_channel']);
+    }
+
     public function test_mobile_session_cannot_access_admin_users_api(): void
     {
         $user = $this->makeUser(['login_channels' => ['mobile']]);

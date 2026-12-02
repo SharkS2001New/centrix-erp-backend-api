@@ -27,7 +27,7 @@ class SpaIndustryTest extends TestCase
             config('erp_industries.definitions.spa.permission_application_ids'),
         );
         $this->assertSame(
-            ['SPA / Salon / Kinyozi', 'Barbershop'],
+            ['SPA / Salon / Kinyozi', 'Barbershop', 'Nail Art Shop'],
             app(SetupProfileMenuService::class)->businessTypesForProfile('spa_kinyozi'),
         );
     }
@@ -71,5 +71,25 @@ class SpaIndustryTest extends TestCase
         $this->assertTrue($gate->enabled('hr_payroll.reports'));
         $this->assertFalse($gate->selfEnabled('admin'));
         $this->assertFalse($gate->selfEnabled('hr_payroll'));
+    }
+
+    public function test_spa_organization_can_enable_centrix_as_mobile_and_platform_can_disable_it(): void
+    {
+        $org = new Organization([
+            'deployment_profile' => 'spa_kinyozi',
+            'enabled_modules' => ['spa' => true],
+            'module_settings' => [
+                'sales' => ['enable_centrix_as_mobile' => true],
+            ],
+        ]);
+        $gate = new CapabilityGate($org);
+
+        $this->assertContains('centrix_as_mobile', $gate->allowedLoginChannels());
+
+        $org->module_settings = [
+            'sales' => ['enable_centrix_as_mobile' => false],
+        ];
+        $gate = new CapabilityGate($org);
+        $this->assertNotContains('centrix_as_mobile', $gate->allowedLoginChannels());
     }
 }

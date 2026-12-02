@@ -86,9 +86,14 @@ class ImportRetailPackagesJob implements ShouldQueue
                     }
 
                     $body['product_code'] = (string) $product->product_code;
+                    $body['organization_id'] = $organizationId;
+                    $body['product_id'] = $product->id;
 
                     RetailPackageSetting::query()->updateOrCreate(
-                        ['product_code' => $body['product_code']],
+                        [
+                            'organization_id' => $organizationId,
+                            'product_code' => $body['product_code'],
+                        ],
                         $body,
                     );
 

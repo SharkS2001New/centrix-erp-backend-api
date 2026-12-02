@@ -649,9 +649,11 @@ class ProductController extends BaseResourceController
         $retail = $productCodes === []
             ? collect()
             : RetailPackageSetting::query()
+                ->whereIn('organization_id', $rows->pluck('organization_id')->filter()->unique()->values())
                 ->whereIn('product_code', $productCodes)
                 ->get([
                     'product_code',
+                    'organization_id',
                     'max_qty_measure',
                     'markup_price',
                     'min_uom_measure',
@@ -660,12 +662,13 @@ class ProductController extends BaseResourceController
                     'max_uom_measure',
                     'pricing_tiers',
                 ])
-                ->keyBy('product_code');
+                ->keyBy(fn (RetailPackageSetting $setting) => $setting->organization_id.':'.$setting->product_code);
 
         return $rows->map(function (array $item) use ($uoms, $vats, $retail) {
             $unitId = (int) ($item['unit_id'] ?? 0);
             $vatId = (int) ($item['vat_id'] ?? 0);
             $code = (string) ($item['product_code'] ?? '');
+            $retailKey = (string) ($item['organization_id'] ?? '').':'.$code;
 
             $uom = $unitId > 0 ? $uoms->get($unitId) : null;
             if ($uom) {
@@ -678,7 +681,7 @@ class ProductController extends BaseResourceController
                 $item['vat_percentage'] = (float) ($vat->vat_percentage ?? 0);
             }
 
-            $rps = $code !== '' ? $retail->get($code) : null;
+            $rps = $code !== '' ? $retail->get($retailKey) : null;
             if ($rps) {
                 $item['retail_package'] = [
                     'product_code' => $rps->product_code,
@@ -1069,7 +1072,7 @@ class ProductController extends BaseResourceController
 
         $wasManagingStock = (bool) $model->manage_stock;
         DB::transaction(function () use ($model, $data, $wasManagingStock): void {
-            $model->update($data);
+            $this->withPhysicalProductKey($model, fn () => $model->update($data));
             if ($wasManagingStock && ! (bool) ($data['manage_stock'] ?? $model->manage_stock)) {
                 StockReservation::query()
                     ->where('organization_id', $model->organization_id)
@@ -1078,7 +1081,9 @@ class ProductController extends BaseResourceController
                     ->update(['released_at' => now()]);
             }
         });
-        $model->refresh();
+        $amountPricingChanged = $model->sell_by_amount
+            && $model->wasChanged(['sell_by_amount', 'sell_by_amount_quantity', 'sell_by_amount_price']);
+        $model = $this->refreshProductById($model);
 
         if (! $model->sell_by_amount) {
             $this->logPriceChangeIfChanged(
@@ -1091,8 +1096,6 @@ class ProductController extends BaseResourceController
         }
 
         $currentUnitPrice = $model->unit_price !== null ? (float) $model->unit_price : null;
-        $amountPricingChanged = $model->sell_by_amount
-            && $model->wasChanged(['sell_by_amount', 'sell_by_amount_quantity', 'sell_by_amount_price']);
         if ($currentUnitPrice !== $prevUnitPrice || $amountPricingChanged) {
             $orgId = (int) ($model->organization_id ?? $request->user()?->organization_id ?? 0);
             app(CatalogPricingBroadcastService::class)->notifyProductPriceChanged(
@@ -1129,10 +1132,12 @@ class ProductController extends BaseResourceController
                 $this->purgeProductDependents($model);
                 $this->forceDeleteProductRow($model);
             } else {
-                if ($request->user()) {
-                    $model->forceFill(['deleted_by' => $request->user()->id])->save();
-                }
-                $model->delete();
+                $this->withPhysicalProductKey($model, function () use ($model, $request): void {
+                    if ($request->user()) {
+                        $model->forceFill(['deleted_by' => $request->user()->id])->save();
+                    }
+                    $model->delete();
+                });
             }
         } catch (QueryException $e) {
             $message = ReferentialIntegrityMessage::forDelete($e);
@@ -1154,11 +1159,12 @@ class ProductController extends BaseResourceController
         $model = $this->findScopedProduct($request, $id, withTrashed: true);
 
         if ($model->trashed()) {
-            $model->restore();
-            $model->forceFill(['deleted_by' => null])->save();
+            $this->withPhysicalProductKey($model, function () use ($model): void {
+                $model->restore();
+                $model->forceFill(['deleted_by' => null])->save();
+            });
         }
-
-        $model->refresh();
+        $model = $this->refreshProductById($model);
 
         return response()->json(
             $this->presentProduct($model->load('branch:id,branch_code,branch_name'), $request),
@@ -1201,9 +1207,30 @@ class ProductController extends BaseResourceController
             ->forceDelete();
     }
 
+    protected function withPhysicalProductKey(Product $model, callable $callback): mixed
+    {
+        $keyName = $model->getKeyName();
+        $model->setKeyName('id');
+
+        try {
+            return $callback();
+        } finally {
+            $model->setKeyName($keyName);
+        }
+    }
+
+    protected function refreshProductById(Product $model): Product
+    {
+        return Product::query()
+            ->where('id', $model->getAttribute('id'))
+            ->where('organization_id', $model->organization_id)
+            ->firstOrFail();
+    }
+
     protected function purgeProductDependents(Product $model): void
     {
         RetailPackageSetting::query()
+            ->where('organization_id', $model->organization_id)
             ->where('product_code', $model->product_code)
             ->delete();
     }
@@ -1276,7 +1303,7 @@ class ProductController extends BaseResourceController
     public function imageFile(Request $request, string $product)
     {
         $this->assertProductImagesEnabled($request);
-        $model = $this->findScopedModel($request, $product);
+        $model = $this->findScopedProduct($request, $product);
         $this->assertAssignedProductVisible($request, $model);
 
         // Honor Platform → Cloudflare R2 media vs local public disk for reads.
@@ -1329,7 +1356,10 @@ class ProductController extends BaseResourceController
         // Full public URL from an older host → try the relative key under /storage/.
         $fromStorageUrl = $this->relativePathFromPublicStorageUrl($path);
         if ($fromStorageUrl !== null && StoredPublicFile::exists($fromStorageUrl)) {
-            $model->forceFill(['image_path' => $fromStorageUrl])->save();
+            $this->withPhysicalProductKey(
+                $model,
+                fn () => $model->forceFill(['image_path' => $fromStorageUrl])->save(),
+            );
 
             return $fromStorageUrl;
         }
@@ -1347,7 +1377,10 @@ class ProductController extends BaseResourceController
                 (string) $model->product_code,
             );
             $stored = (new RemoteProductImageImporter)->import($path, $directory);
-            $model->forceFill(['image_path' => $stored['path']])->save();
+            $this->withPhysicalProductKey(
+                $model,
+                fn () => $model->forceFill(['image_path' => $stored['path']])->save(),
+            );
 
             return $stored['path'];
         } catch (\Throwable) {
@@ -1410,7 +1443,7 @@ class ProductController extends BaseResourceController
     public function uploadImage(Request $request, string $product)
     {
         $this->assertProductImagesEnabled($request);
-        $model = $this->findScopedModel($request, $product);
+        $model = $this->findScopedProduct($request, $product);
 
         $request->validate([
             'image' => 'required|image|mimes:jpeg,jpg,png,webp|max:5120',
@@ -1454,16 +1487,16 @@ class ProductController extends BaseResourceController
             ]);
         }
 
-        $model->update(['image_path' => $stored['path']]);
+        $this->withPhysicalProductKey($model, fn () => $model->update(['image_path' => $stored['path']]));
 
-        return response()->json($this->presentProduct($model->fresh(), $request));
+        return response()->json($this->presentProduct($this->refreshProductById($model), $request));
     }
 
     /** POST /products/{product}/image/from-url — download a public image and store it */
     public function importImageFromUrl(Request $request, string $product)
     {
         $this->assertProductImagesEnabled($request);
-        $model = $this->findScopedModel($request, $product);
+        $model = $this->findScopedProduct($request, $product);
 
         $data = $request->validate([
             'url' => 'required|string|max:2000',
@@ -1484,9 +1517,9 @@ class ProductController extends BaseResourceController
             Storage::disk('public')->delete($model->image_path);
         }
 
-        $model->update(['image_path' => $stored['path']]);
+        $this->withPhysicalProductKey($model, fn () => $model->update(['image_path' => $stored['path']]));
 
-        return response()->json($this->presentProduct($model->fresh(), $request));
+        return response()->json($this->presentProduct($this->refreshProductById($model), $request));
     }
 
     /** DELETE /products/{product}/image */
@@ -1494,17 +1527,17 @@ class ProductController extends BaseResourceController
     {
         $this->assertProductImagesEnabled($request);
         $this->assertProductImageNotRequired($request);
-        $model = $this->findScopedModel($request, $product);
+        $model = $this->findScopedProduct($request, $product);
 
         // Honor Platform → Cloudflare R2 media vs local public disk.
         \App\Services\Storage\PublicMediaR2SettingsResolver::applyToRuntime();
 
         if ($model->image_path) {
             Storage::disk('public')->delete($model->image_path);
-            $model->update(['image_path' => null]);
+            $this->withPhysicalProductKey($model, fn () => $model->update(['image_path' => null]));
         }
 
-        return response()->json($this->presentProduct($model->fresh(), $request));
+        return response()->json($this->presentProduct($this->refreshProductById($model), $request));
     }
 
     /** @param  array<string, mixed>  $data
