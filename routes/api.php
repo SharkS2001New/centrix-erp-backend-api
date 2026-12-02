@@ -118,6 +118,7 @@ use App\Http\Controllers\Api\V1\ProductController;
 use App\Http\Controllers\Api\V1\RemoteImageController;
 use App\Http\Controllers\Api\V1\CustomerImportController;
 use App\Http\Controllers\Api\V1\ProductImportController;
+use App\Http\Controllers\Api\V1\SalesImportController;
 use App\Http\Controllers\Api\V1\EmployeeImportController;
 use App\Http\Controllers\Api\V1\SupplierImportController;
 use App\Http\Controllers\Api\V1\CategoryImportController;
@@ -1702,6 +1703,8 @@ Route::prefix('v1')->group(function () {
                 ->middleware(['erp.permission:customers.view']);
             Route::post('customers/import-batch', [CustomerImportController::class, 'store'])
                 ->middleware(['erp.permission:customers.manage']);
+            Route::post('sales/import-batch', [SalesImportController::class, 'store'])
+                ->middleware(['erp.permission:sales.manage']);
 
             Route::get('suppliers/{supplier}/summary', [SupplierController::class, 'summary'])
                 ->middleware('erp.permission:purchasing.view')

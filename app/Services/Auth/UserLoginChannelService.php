@@ -95,13 +95,13 @@ class UserLoginChannelService
             return;
         }
 
-        // Hotel & Bar / shop staff: CentrixAsMobile when org allows it and the user is an
-        // org admin or already has web (backoffice) access — same day-to-day users as the AS app.
-        // Explicit CentrixAsMobile on login_channels still wins for AS-only accounts.
+        // Spa organizations allow every user to sign in when AS Mobile is enabled; other
+        // organizations require an org admin or a user with web (backoffice/POS) access.
         if ($channel === self::CENTRIX_AS_MOBILE
             && $this->organizationAllowsCentrixAsMobileLogin($user)
             && (
-                (bool) $user->is_admin
+                $this->organizationHasSpaModule($user)
+                || (bool) $user->is_admin
                 || array_intersect($allowed, [self::BACKOFFICE, self::POS]) !== []
             )
         ) {
@@ -190,6 +190,20 @@ class UserLoginChannelService
             $gate = app(ErpContext::class)->gateForOrganization($organization);
 
             return in_array(self::CENTRIX_AS_MOBILE, $gate->allowedLoginChannels(), true);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    protected function organizationHasSpaModule(User $user): bool
+    {
+        $organization = $user->organization ?? Organization::query()->find($user->organization_id);
+        if (! $organization) {
+            return false;
+        }
+
+        try {
+            return app(ErpContext::class)->gateForOrganization($organization)->enabled('spa');
         } catch (\Throwable) {
             return false;
         }

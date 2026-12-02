@@ -43,7 +43,7 @@ jobs:
         run: |
           composer config --no-plugins --no-interaction use-github-api false
           composer config --no-plugins --no-interaction github-oauth.github.com "${{ secrets.GITHUB_TOKEN }}"
-          composer install --no-interaction --prefer-dist
+          bash scripts/composer-install-retry.sh
 
       - name: Prepare test environment
         run: |

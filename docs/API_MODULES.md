@@ -111,6 +111,34 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for cart/checkout flows.
 | POST | `/sales/orders/{id}/transition` |
 | POST | `/sales/{id}/payments` |
 
+### Historical sales import
+
+`POST /sales/import-batch` queues up to 5,000 invoice-header rows. It requires
+`sales.manage`, Advanced Data Import, and the per-organization **Historical sales**
+import page to be enabled. Rows must identify an existing customer using its
+Centrix `customer_num` and include `invoice_number`, `invoice_date` (`YYYY-MM-DD`),
+and `invoice_total`. Provide either `amount_paid` or `balance_due` (or both if
+they reconcile); optional fields are `due_date`, `total_vat`, `branch_id`, and
+`notes`.
+
+Imports create completed historical sales and debtor invoices. `items` is optional
+for backward-compatible header-only imports. When supplied, it must be a non-empty
+list of lines with an existing tenant-visible `product_code`, positive `quantity`,
+and `amount` or `selling_price`. Optional line fields are `discount_given`,
+`product_vat`, `uom`, and `on_wholesale_retail`. If `amount` is omitted, it is
+calculated as quantity × selling price − discount; if `selling_price` is omitted,
+it is derived from amount and discount. Line amounts must reconcile to
+`invoice_total`. Item VAT defaults to zero and must reconcile to `total_vat` when
+that header value is supplied; otherwise item VAT is summed to derive it.
+
+Imported lines are recorded for invoice history but never change current stock.
+Imported sales are marked as legacy, so they do not inflate current operational
+sales metrics; retrieve them from `GET /sales?include_legacy=true`.
+Previously paid amounts are recorded as one inactive **Legacy import** payment
+dated on the invoice date, with a note that source payment details were not
+provided. Outstanding invoices remain available in customer statements and
+accounts-receivable screens.
+
 ## POS till
 
 Requires `sales.pos` module and `pos.till` permission (cashiers). Admin users bypass permission checks.

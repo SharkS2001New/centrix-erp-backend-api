@@ -3245,7 +3245,10 @@ INSERT INTO payment_methods (method_name, method_code, requires_reference) VALUE
 ('KCB Bank',    'KCB',    TRUE),
 ('Credit',      'CREDIT', FALSE),
 ('Airtel Money','AIRTEL', TRUE),
-('Cheque',      'CHEQUE', TRUE);
+('Cheque',      'CHEQUE', TRUE),
+('Legacy import','LEGACY',FALSE);
+
+UPDATE payment_methods SET is_active = FALSE WHERE method_code = 'LEGACY';
 
 INSERT INTO roles (role_name, scope) VALUES
 ('Organisation Admin','org'),('Branch Manager','branch'),('Cashier','branch'),

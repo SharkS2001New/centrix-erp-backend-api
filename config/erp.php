@@ -412,6 +412,7 @@ return [
         'products' => ['label' => 'Products', 'default' => true],
         'suppliers' => ['label' => 'Suppliers', 'default' => true],
         'customers' => ['label' => 'Customers', 'default' => true],
+        'sales' => ['label' => 'Historical sales', 'default' => false],
         'retail_packages' => ['label' => 'Retail package settings', 'default' => true],
         'employees' => ['label' => 'Employees (HR)', 'default' => false],
     ],

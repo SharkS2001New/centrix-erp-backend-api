@@ -418,9 +418,8 @@ class UserLoginChannelTest extends TestCase
     {
         $org = Organization::where('company_code', 'DEMO')->firstOrFail();
         $settings = is_array($org->module_settings) ? $org->module_settings : [];
-        $settings['sales'] = array_merge($settings['sales'] ?? [], [
-            'enable_centrix_as_mobile' => true,
-        ]);
+        $settings['sales'] = $settings['sales'] ?? [];
+        unset($settings['sales']['enable_centrix_as_mobile']);
         $org->forceFill([
             'deployment_profile' => 'spa_kinyozi',
             'enabled_modules' => ['spa' => true],
@@ -432,7 +431,17 @@ class UserLoginChannelTest extends TestCase
         $gate = app(\App\Services\Erp\CapabilityGate::class)->forOrganization($org->fresh());
         $this->assertContains('centrix_as_mobile', $gate->allowedLoginChannels());
 
-        $user = $this->makeUser(['login_channels' => ['backoffice']]);
+        $role = Role::query()->create([
+            'role_name' => 'Spa Staff Without Mobile Permissions '.uniqid(),
+            'scope' => 'branch',
+            'organization_id' => $org->id,
+            'is_active' => true,
+        ]);
+        $user = $this->makeUser([
+            'role_id' => $role->id,
+            'login_channels' => ['manager'],
+            'is_admin' => false,
+        ]);
         $this->postJson('/api/v1/auth/login', [
             'company_code' => 'DEMO',
             'username' => $user->username,

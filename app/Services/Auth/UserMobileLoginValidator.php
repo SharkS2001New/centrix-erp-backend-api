@@ -70,7 +70,10 @@ class UserMobileLoginValidator
             ]);
         }
 
-        if (app(UserPermissionService::class)->hasPermission($user, 'centrix_as_mobile.app.access', $gate)) {
+        if (
+            app(UserPermissionService::class)->hasPermission($user, 'centrix_as_mobile.app.access', $gate)
+            || $gate->enabled('spa')
+        ) {
             return;
         }
 
