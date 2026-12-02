@@ -95,9 +95,16 @@ class RetailPackageQuantityService
             ->where('organization_id', $product->organization_id)
             ->where('product_id', $product->id)
             ->first();
-        if (! $setting?->enable_retail_package_quantity_selection) {
+        if (! $setting) {
             throw ValidationException::withMessages([
-                'retail_quantity_unit' => ['Package quantity selection is not enabled for this product.'],
+                'retail_quantity_unit' => ['Retail package settings are not configured for this product.'],
+            ]);
+        }
+        if (! $product->sell_on_retail || $product->sell_by_amount || $product->track_imei) {
+            throw ValidationException::withMessages([
+                'retail_quantity_unit' => [
+                    'Package quantity selection requires a non-serialized retail product that is not sold by amount.',
+                ],
             ]);
         }
         if (! $isRetailLine) {
@@ -115,8 +122,15 @@ class RetailPackageQuantityService
         }
 
         $packagesOnly = (bool) $setting->sell_retail_packages_only;
-        $option = collect($this->optionsForUnit($unit, $packagesOnly))
-            ->firstWhere('unit', $selectedUnit);
+        $options = $this->optionsForUnit($unit, $packagesOnly);
+        if (! collect($options)->contains(
+            fn (array $option): bool => $option['unit'] !== 'small' && $option['units_per_package'] > 1,
+        )) {
+            throw ValidationException::withMessages([
+                'retail_quantity_unit' => ['Configure a package larger than one unit before using package quantity selection.'],
+            ]);
+        }
+        $option = collect($options)->firstWhere('unit', $selectedUnit);
         if ($option === null) {
             throw ValidationException::withMessages([
                 'retail_quantity_unit' => ['The selected package unit is not configured for this product.'],

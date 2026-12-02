@@ -28,6 +28,7 @@ class RetailPackageSettingController extends BaseResourceController
     {
         $query = $this->baseQuery($request)->with([
             'product:id,product_code,product_name,unit_id,subcategory_id',
+            'product.unit',
         ]);
         $user = $request->user();
         if ($user) {
@@ -53,6 +54,16 @@ class RetailPackageSettingController extends BaseResourceController
         $payload['product_name'] = $product?->product_name;
         $payload['product_unit_id'] = $product?->unit_id;
         $payload['product_subcategory_id'] = $product?->subcategory_id;
+        $unit = $product?->unit;
+        $payload['quantity_options'] = $unit
+            ? app(RetailPackageQuantityService::class)->optionsForUnit(
+                $unit,
+                (bool) $setting->sell_retail_packages_only,
+            )
+            : [];
+        if (is_array($payload['product'] ?? null)) {
+            unset($payload['product']['unit']);
+        }
 
         return $payload;
     }
@@ -201,10 +212,10 @@ class RetailPackageSettingController extends BaseResourceController
             ? $request->boolean('sell_retail_packages_only')
             : (bool) $existing->sell_retail_packages_only;
         $this->assertPackageOnlyRetailSetting($product, $nextPackageOnly);
-        $nextQuantitySelectionEnabled = $request->has('enable_retail_package_quantity_selection')
-            ? $request->boolean('enable_retail_package_quantity_selection')
-            : (bool) $existing->enable_retail_package_quantity_selection;
-        if ($nextQuantitySelectionEnabled) {
+        if (
+            $request->has('enable_retail_package_quantity_selection')
+            && $request->boolean('enable_retail_package_quantity_selection')
+        ) {
             app(RetailPackageQuantityService::class)->assertCanEnable($product);
         }
 

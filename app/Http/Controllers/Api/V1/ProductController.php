@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Models\Branch;
+use App\Models\Organization;
 use App\Models\PriceHistory;
 use App\Models\Product;
 use App\Models\RetailPackageSetting;
@@ -622,6 +623,16 @@ class ProductController extends BaseResourceController
         $unitIds = $rows->pluck('unit_id')->filter()->unique()->values()->all();
         $vatIds = $rows->pluck('vat_id')->filter()->unique()->values()->all();
         $productCodes = $rows->pluck('product_code')->filter()->unique()->values()->all();
+        $organizationIds = $rows->pluck('organization_id')->filter()->unique()->values()->all();
+        $packageSelectionEnabled = Organization::query()
+            ->whereIn('id', $organizationIds)
+            ->get(['id', 'module_settings'])
+            ->mapWithKeys(fn (Organization $organization): array => [
+                (int) $organization->id => filter_var(
+                    data_get($organization->module_settings, 'sales.enable_retail_package_selling', false),
+                    FILTER_VALIDATE_BOOLEAN,
+                ),
+            ]);
 
         $uoms = $unitIds === []
             ? collect()
@@ -674,11 +685,17 @@ class ProductController extends BaseResourceController
                 ])
                 ->keyBy(fn (RetailPackageSetting $setting) => $setting->organization_id.':'.$setting->product_code);
 
-        return $rows->map(function (array $item) use ($uoms, $vats, $retail) {
+        return $rows->map(function (array $item) use ($uoms, $vats, $retail, $packageSelectionEnabled) {
             $unitId = (int) ($item['unit_id'] ?? 0);
             $vatId = (int) ($item['vat_id'] ?? 0);
             $code = (string) ($item['product_code'] ?? '');
+            $organizationId = (int) ($item['organization_id'] ?? 0);
             $retailKey = (string) ($item['organization_id'] ?? '').':'.$code;
+            $packageSelectionForOrganization =
+                (bool) $packageSelectionEnabled->get($organizationId, false)
+                && (bool) ($item['sell_on_retail'] ?? false)
+                && ! (bool) ($item['sell_by_amount'] ?? false)
+                && ! (bool) ($item['track_imei'] ?? false);
 
             $uom = $unitId > 0 ? $uoms->get($unitId) : null;
             if ($uom) {
@@ -703,8 +720,8 @@ class ProductController extends BaseResourceController
                     'max_uom_measure' => $rps->max_uom_measure,
                     'pricing_tiers' => $rps->pricing_tiers,
                     'sell_retail_packages_only' => (bool) $rps->sell_retail_packages_only,
-                    'enable_retail_package_quantity_selection' => (bool) $rps->enable_retail_package_quantity_selection,
-                    'quantity_options' => $rps->enable_retail_package_quantity_selection && $uom
+                    'enable_retail_package_quantity_selection' => $packageSelectionForOrganization,
+                    'quantity_options' => $packageSelectionForOrganization && $uom
                         ? app(RetailPackageQuantityService::class)->optionsForUnit(
                             $uom,
                             (bool) $rps->sell_retail_packages_only,

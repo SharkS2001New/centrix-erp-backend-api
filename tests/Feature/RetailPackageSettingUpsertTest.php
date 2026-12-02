@@ -241,10 +241,11 @@ class RetailPackageSettingUpsertTest extends TestCase
         }
     }
 
-    public function test_package_quantity_selection_is_opt_in_and_exposes_configured_units(): void
+    public function test_organization_setting_exposes_configured_package_units(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
         $this->ensureActiveSubscription($admin);
+        $this->enableOrgRetailPackageSelling($admin);
         Sanctum::actingAs($admin);
 
         $uom = Uom::query()->create([
@@ -273,9 +274,9 @@ class RetailPackageSettingUpsertTest extends TestCase
 
         $this->postJson('/api/v1/retail-package-settings', [
             'product_code' => $product->product_code,
-            'enable_retail_package_quantity_selection' => true,
         ])->assertCreated()
-            ->assertJsonPath('enable_retail_package_quantity_selection', true);
+            ->assertJsonPath('enable_retail_package_quantity_selection', false)
+            ->assertJsonPath('quantity_options.1.label', 'dozen');
 
         $this->getJson('/api/v1/products?'.http_build_query([
             'product_codes' => $product->product_code,
@@ -321,7 +322,7 @@ class RetailPackageSettingUpsertTest extends TestCase
             'product_code' => $product->product_code,
             'organization_id' => $admin->organization_id,
             'product_id' => $product->id,
-            'enable_retail_package_quantity_selection' => true,
+            'enable_retail_package_quantity_selection' => false,
         ]);
         $quantityService = new RetailPackageQuantityService;
 

@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Http\Middleware\EnsureOrganizationLicenseActive;
 use App\Models\CurrentStock;
 use App\Models\InventoryTransaction;
+use App\Models\Organization;
 use App\Models\PaymentMethod;
 use App\Models\Product;
 use App\Models\RetailPackageSetting;
@@ -97,7 +98,7 @@ class SalesCartCheckoutStockTest extends TestCase
             ],
             ['shop_quantity' => 100, 'store_quantity' => 0],
         );
-        $packageSetting = RetailPackageSetting::query()->create([
+        RetailPackageSetting::query()->create([
             'product_code' => $product->product_code,
             'organization_id' => $this->user->organization_id,
             'product_id' => $product->id,
@@ -116,7 +117,13 @@ class SalesCartCheckoutStockTest extends TestCase
         ])->assertUnprocessable()
             ->assertJsonValidationErrors(['retail_quantity_unit']);
 
-        $packageSetting->update(['enable_retail_package_quantity_selection' => true]);
+        $organization = Organization::query()->findOrFail($this->user->organization_id);
+        $moduleSettings = $organization->module_settings ?? [];
+        $moduleSettings['sales'] = array_merge($moduleSettings['sales'] ?? [], [
+            'enable_retail_pricing' => true,
+            'enable_retail_package_selling' => true,
+        ]);
+        $organization->update(['module_settings' => $moduleSettings]);
         $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
             'product_code' => $product->product_code,
             'quantity' => 2,
