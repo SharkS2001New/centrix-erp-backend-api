@@ -12,6 +12,7 @@ use App\Models\RetailPackageSetting;
 use App\Models\Uom;
 use App\Models\User;
 use App\Services\Sales\PosLinePricingService;
+use App\Services\Sales\RetailPackageQuantityService;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -19,6 +20,17 @@ use Tests\TestCase;
 class RetailPackageSettingUpsertTest extends TestCase
 {
     use RefreshesErpDatabase;
+
+    protected function enableOrgRetailPackageSelling(User $user): void
+    {
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $moduleSettings = $organization->module_settings ?? [];
+        $moduleSettings['sales'] = array_merge($moduleSettings['sales'] ?? [], [
+            'enable_retail_pricing' => true,
+            'enable_retail_package_selling' => true,
+        ]);
+        $organization->update(['module_settings' => $moduleSettings]);
+    }
 
     public function test_retail_package_import_respects_branch_scope_and_keeps_shared_products_available(): void
     {
@@ -182,6 +194,7 @@ class RetailPackageSettingUpsertTest extends TestCase
     {
         $admin = User::where('username', 'admin')->firstOrFail();
         $this->ensureActiveSubscription($admin);
+        $this->enableOrgRetailPackageSelling($admin);
         Sanctum::actingAs($admin);
 
         $uom = Uom::query()->create([
@@ -278,9 +291,62 @@ class RetailPackageSettingUpsertTest extends TestCase
             ->assertJsonPath('data.0.retail_package.quantity_options.2.units_per_package', 24);
     }
 
+    public function test_package_quantity_selection_requires_organization_enablement(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $uom = Uom::query()->create([
+            'uom_type' => 'carton',
+            'full_name' => 'carton',
+            'conversion_factor' => 24,
+            'middle_factor' => 12,
+            'middle_packaging_label' => 'dozen',
+            'small_packaging_label' => 'piece',
+            'uses_small_packaging' => true,
+            'is_base_unit' => false,
+            'organization_id' => $admin->organization_id,
+            'created_by' => $admin->id,
+        ]);
+        $product = Product::query()->create([
+            'product_code' => 'RPS-ORG-GATE-'.uniqid(),
+            'product_name' => 'Organization-gated package product',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 2400,
+            'vat_id' => 1,
+            'organization_id' => $admin->organization_id,
+            'created_by' => $admin->id,
+            'sell_on_retail' => true,
+        ]);
+        RetailPackageSetting::query()->create([
+            'product_code' => $product->product_code,
+            'organization_id' => $admin->organization_id,
+            'product_id' => $product->id,
+            'enable_retail_package_quantity_selection' => true,
+        ]);
+        $quantityService = new RetailPackageQuantityService;
+
+        try {
+            $quantityService->normalizeInput($product, 1, 'full', true);
+            $this->fail('Package selection must be disabled until the organization enables it.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertArrayHasKey('retail_quantity_unit', $exception->errors());
+        }
+
+        $this->enableOrgRetailPackageSelling($admin);
+        $this->assertSame(
+            [
+                'quantity' => 24.0,
+                'retail_measure_level' => 'full',
+                'uom' => 'carton',
+            ],
+            $quantityService->normalizeInput($product, 1, 'full', true),
+        );
+    }
+
     public function test_middle_package_level_uses_the_uom_stock_base_when_small_packaging_is_disabled(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
+        $this->enableOrgRetailPackageSelling($admin);
         $uom = Uom::query()->create([
             'uom_type' => 'bale',
             'full_name' => 'bale',

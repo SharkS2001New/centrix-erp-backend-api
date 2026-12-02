@@ -2,6 +2,7 @@
 
 namespace App\Services\Sales;
 
+use App\Models\Organization;
 use App\Models\Product;
 use App\Models\RetailPackageSetting;
 use App\Models\Uom;
@@ -9,6 +10,18 @@ use Illuminate\Validation\ValidationException;
 
 class RetailPackageQuantityService
 {
+    public function isEnabledForOrganization(Product $product): bool
+    {
+        $organization = Organization::query()
+            ->select('module_settings')
+            ->find((int) $product->organization_id);
+
+        return filter_var(
+            data_get($organization?->module_settings, 'sales.enable_retail_package_selling', false),
+            FILTER_VALIDATE_BOOLEAN,
+        );
+    }
+
     /**
      * @return list<array{unit: string, label: string, units_per_package: float}>
      */
@@ -70,6 +83,12 @@ class RetailPackageQuantityService
                 'retail_measure_level' => null,
                 'uom' => '',
             ];
+        }
+
+        if (! $this->isEnabledForOrganization($product)) {
+            throw ValidationException::withMessages([
+                'retail_quantity_unit' => ['Retail package selling is not enabled for this organization.'],
+            ]);
         }
 
         $setting = RetailPackageSetting::query()

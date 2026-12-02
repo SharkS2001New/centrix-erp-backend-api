@@ -101,6 +101,7 @@ class ErpSettingsController extends Controller
             'allow_sell_from_shop',
             'allow_sell_from_store',
             'enable_retail_pricing',
+            'enable_retail_package_selling',
             'allow_discounts',
             'allow_edit_line_discount',
             'allow_pos_edit_line_discount',
@@ -674,6 +675,7 @@ class ErpSettingsController extends Controller
             'allow_sell_from_shop',
             'allow_sell_from_store',
             'enable_retail_pricing',
+            'enable_retail_package_selling',
             'retail_shop_wholesale_store_stock',
             'enable_barcode_scanner',
         ];
@@ -685,6 +687,7 @@ class ErpSettingsController extends Controller
             'allow_sell_from_shop' => 'sometimes|boolean',
             'allow_sell_from_store' => 'sometimes|boolean',
             'enable_retail_pricing' => 'sometimes|boolean',
+            'enable_retail_package_selling' => 'sometimes|boolean',
             'retail_shop_wholesale_store_stock' => 'sometimes|boolean',
             'enable_barcode_scanner' => 'sometimes|boolean',
             'stock_adjustment_approval_enabled' => 'sometimes|boolean',
@@ -775,6 +778,7 @@ class ErpSettingsController extends Controller
             'allow_sell_from_shop' => (bool) ($sales['allow_sell_from_shop'] ?? false),
             'allow_sell_from_store' => (bool) ($sales['allow_sell_from_store'] ?? false),
             'enable_retail_pricing' => (bool) ($sales['enable_retail_pricing'] ?? false),
+            'enable_retail_package_selling' => (bool) ($sales['enable_retail_package_selling'] ?? false),
             'retail_shop_wholesale_store_stock' => (bool) ($sales['retail_shop_wholesale_store_stock'] ?? false),
             'enable_barcode_scanner' => (bool) ($sales['enable_barcode_scanner'] ?? false),
             'allow_negative_stock' => (bool) ($system?->allow_below_stock ?? false),
@@ -818,6 +822,7 @@ class ErpSettingsController extends Controller
         }
 
         if (empty($nextSales['enable_retail_pricing'])) {
+            $nextSales['enable_retail_package_selling'] = false;
             $nextSales['retail_shop_wholesale_store_stock'] = false;
             if (
                 empty($nextSales['allow_sell_from_shop'])

@@ -171,7 +171,11 @@ class PosLinePricingService
         ?string $measureLevel,
     ): void {
         $rps = $this->retailPackageForProduct($product);
-        if (! $rps?->sell_retail_packages_only || ! $isRetailLine) {
+        if (
+            ! $rps?->sell_retail_packages_only
+            || ! $isRetailLine
+            || ! app(RetailPackageQuantityService::class)->isEnabledForOrganization($product)
+        ) {
             return;
         }
 

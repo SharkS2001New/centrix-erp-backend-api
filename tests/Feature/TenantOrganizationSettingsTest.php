@@ -222,6 +222,31 @@ class TenantOrganizationSettingsTest extends TestCase
         $this->getJson('/api/v1/erp/settings/hr')->assertOk();
     }
 
+    public function test_org_admin_can_enable_retail_package_selling_from_inventory_settings(): void
+    {
+        $orgAdmin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($orgAdmin);
+
+        $this->patchJson('/api/v1/erp/settings/inventory', [
+            'allow_sell_from_shop' => true,
+            'allow_sell_from_store' => false,
+            'enable_retail_pricing' => true,
+            'enable_retail_package_selling' => true,
+        ])->assertOk()
+            ->assertJsonPath('inventory.enable_retail_package_selling', true);
+
+        $org = \App\Models\Organization::findOrFail($orgAdmin->organization_id);
+        $this->assertTrue((bool) ($org->module_settings['sales']['enable_retail_package_selling'] ?? false));
+
+        $this->patchJson('/api/v1/erp/settings/inventory', [
+            'allow_sell_from_shop' => true,
+            'allow_sell_from_store' => false,
+            'enable_retail_pricing' => false,
+            'enable_retail_package_selling' => true,
+        ])->assertOk()
+            ->assertJsonPath('inventory.enable_retail_package_selling', false);
+    }
+
     public function test_shop_only_stock_settings_align_receiving_and_sales_defaults_to_shop(): void
     {
         $orgAdmin = User::where('username', 'admin')->firstOrFail();
