@@ -13,7 +13,7 @@ class RetailPackageSetting extends Model
     protected $fillable = [
         'product_code', 'organization_id', 'product_id', 'max_qty_measure', 'markup_price', 'min_uom_measure',
         'wholesale_qty_measure', 'wholesale_markup_price', 'max_uom_measure',
-        'pricing_tiers',
+        'pricing_tiers', 'sell_retail_packages_only',
     ];
 
     protected $hidden = [
@@ -23,6 +23,7 @@ class RetailPackageSetting extends Model
 
     protected $casts = [
         'pricing_tiers' => 'array',
+        'sell_retail_packages_only' => 'boolean',
     ];
 
     public function product()

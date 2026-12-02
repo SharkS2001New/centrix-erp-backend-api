@@ -2,6 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\ImportRetailPackagesJob;
+use App\Models\BackgroundTask;
+use App\Models\Branch;
 use App\Models\PlatformSubscription;
 use App\Models\Organization;
 use App\Models\Product;
@@ -16,6 +19,77 @@ use Tests\TestCase;
 class RetailPackageSettingUpsertTest extends TestCase
 {
     use RefreshesErpDatabase;
+
+    public function test_retail_package_import_respects_branch_scope_and_keeps_shared_products_available(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        $organizationId = (int) $user->organization_id;
+        $branch = Branch::query()
+            ->where('organization_id', $organizationId)
+            ->orderBy('id')
+            ->firstOrFail();
+        $otherBranch = Branch::query()->create([
+            'organization_id' => $organizationId,
+            'branch_code' => 'RPS-'.strtoupper(substr(uniqid(), -8)),
+            'branch_name' => 'Other Retail Package Branch',
+            'branch_type' => 'supermarket',
+        ]);
+
+        $user->forceFill([
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'branch_id' => $branch->id,
+        ])->save();
+        $sharedCode = 'RPS-SHARED-'.uniqid();
+        $otherBranchCode = 'RPS-OTHER-BRANCH-'.uniqid();
+        Product::query()->create([
+            'product_code' => $sharedCode,
+            'product_name' => 'Organization-wide package product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 100,
+            'vat_id' => 1,
+            'organization_id' => $organizationId,
+        ]);
+        $sharedProductId = Product::query()
+            ->where('organization_id', $organizationId)
+            ->where('product_code', $sharedCode)
+            ->value('id');
+        Product::query()->create([
+            'product_code' => $otherBranchCode,
+            'product_name' => 'Other branch package product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 100,
+            'vat_id' => 1,
+            'organization_id' => $organizationId,
+            'branch_id' => $otherBranch->id,
+        ]);
+        $task = BackgroundTask::createPending('retail_package_import', $organizationId, (int) $user->id, [
+            'rows' => [
+                ['product_code' => $sharedCode, 'markup_price' => 12],
+                ['product_code' => $otherBranchCode, 'markup_price' => 99],
+            ],
+        ]);
+
+        $this->app->call([new ImportRetailPackagesJob($task->id), 'handle']);
+
+        $task->refresh();
+        $this->assertSame('completed', $task->status);
+        $this->assertSame(1, $task->result['created']);
+        $this->assertSame(1, $task->result['failed']);
+        $this->assertStringContainsString('their branch', $task->result['failures'][0]['message']);
+        $this->assertDatabaseHas('retail_package_settings', [
+            'organization_id' => $organizationId,
+            'product_id' => $sharedProductId,
+            'product_code' => $sharedCode,
+            'markup_price' => 12,
+        ]);
+        $this->assertDatabaseMissing('retail_package_settings', [
+            'organization_id' => $organizationId,
+            'product_code' => $otherBranchCode,
+        ]);
+    }
 
     protected function ensureActiveSubscription(User $user): void
     {
@@ -102,6 +176,102 @@ class RetailPackageSettingUpsertTest extends TestCase
                 ->value('markup_price'),
             0.0001,
         );
+    }
+
+    public function test_package_only_retail_setting_persists_and_requires_whole_selected_packages(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureActiveSubscription($admin);
+        Sanctum::actingAs($admin);
+
+        $uom = Uom::query()->create([
+            'uom_type' => 'carton',
+            'full_name' => 'carton',
+            'conversion_factor' => 24,
+            'middle_factor' => 12,
+            'middle_packaging_label' => 'dozen',
+            'small_packaging_label' => 'piece',
+            'uses_small_packaging' => true,
+            'is_base_unit' => false,
+            'organization_id' => $admin->organization_id,
+            'created_by' => $admin->id,
+        ]);
+        $code = 'RPS-PACKS-'.uniqid();
+        $product = Product::query()->create([
+            'product_code' => $code,
+            'product_name' => 'Whole package retail product',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 2400,
+            'vat_id' => 1,
+            'organization_id' => $admin->organization_id,
+            'created_by' => $admin->id,
+            'sell_on_retail' => true,
+        ]);
+
+        $this->postJson('/api/v1/retail-package-settings', [
+            'product_code' => $code,
+            'sell_retail_packages_only' => true,
+        ])->assertCreated()
+            ->assertJsonPath('sell_retail_packages_only', true);
+
+        $product->setRelation('unit', $uom);
+        $pricing = new PosLinePricingService;
+        $pricing->assertRetailPackageMeasure($product, 24, true, 'full');
+        $pricing->assertRetailPackageMeasure($product, 12, true, 'middle');
+
+        try {
+            $pricing->assertRetailPackageMeasure($product, 6, true, 'middle');
+            $this->fail('A partial dozen must not be accepted.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertArrayHasKey('retail_measure_level', $exception->errors());
+        }
+    }
+
+    public function test_middle_package_level_uses_the_uom_stock_base_when_small_packaging_is_disabled(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $uom = Uom::query()->create([
+            'uom_type' => 'bale',
+            'full_name' => 'bale',
+            'conversion_factor' => 10,
+            'middle_factor' => 5,
+            'middle_packaging_label' => 'bundle',
+            'small_packaging_label' => 'bundle',
+            'uses_small_packaging' => false,
+            'is_base_unit' => false,
+            'organization_id' => $admin->organization_id,
+            'created_by' => $admin->id,
+        ]);
+        $product = Product::query()->create([
+            'product_code' => 'RPS-MIDDLE-'.uniqid(),
+            'product_name' => 'Middle-base retail product',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 100,
+            'vat_id' => 1,
+            'organization_id' => $admin->organization_id,
+            'created_by' => $admin->id,
+            'sell_on_retail' => true,
+        ]);
+        RetailPackageSetting::query()->create([
+            'product_code' => $product->product_code,
+            'organization_id' => $admin->organization_id,
+            'product_id' => $product->id,
+            'sell_retail_packages_only' => true,
+        ]);
+        $product->setRelation('unit', $uom);
+
+        $pricing = new PosLinePricingService;
+        $pricing->assertRetailPackageMeasure($product, 1, true, 'middle');
+        $pricing->assertRetailPackageMeasure($product, 10, true, 'full');
+
+        try {
+            $pricing->assertRetailPackageMeasure($product, 0.5, true, 'middle');
+            $this->fail('A fractional middle package must not be accepted.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertArrayHasKey('retail_measure_level', $exception->errors());
+        }
     }
 
     public function test_retail_package_settings_are_isolated_when_organizations_share_a_product_code(): void

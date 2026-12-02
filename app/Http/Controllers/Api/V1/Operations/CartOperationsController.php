@@ -588,6 +588,7 @@ class CartOperationsController extends Controller
             'lines.*.product_vat' => 'nullable|numeric|min:0',
             'lines.*.discount_given' => 'nullable|numeric|min:0',
             'lines.*.on_wholesale_retail' => 'nullable|boolean',
+            'lines.*.retail_measure_level' => 'nullable|in:full,middle',
             'lines.*.amount' => 'nullable|numeric|min:0',
             'lines.*.mixture_group_id' => 'nullable|string|max:36',
             'lines.*.mixture_group_label' => 'nullable|string|max:500',
@@ -1713,6 +1714,13 @@ class CartOperationsController extends Controller
             $lineNo++;
             $qty = (float) $item->quantity;
             $onWholesaleRetailFlag = (bool) ($item->on_wholesale_retail ?? 0);
+            $retailMeasureLevel = $item->retail_measure_level ?? null;
+            app(PosLinePricingService::class)->assertRetailPackageMeasure(
+                $product,
+                $qty,
+                $this->isRetailLine($product, $onWholesaleRetailFlag),
+                $retailMeasureLevel,
+            );
             $unitPrice = (float) ($item->selling_price ?? 0);
             $amount = (float) ($item->amount ?? ($unitPrice * $qty));
             $productVat = (float) ($item->product_vat ?? 0);
@@ -1727,6 +1735,7 @@ class CartOperationsController extends Controller
                 'display_unit_price' => $item->display_unit_price ?? null,
                 'quantity' => $qty,
                 'uom' => $item->uom ?? $product->unit?->uom_type,
+                'retail_measure_level' => $retailMeasureLevel,
                 'product_vat' => $productVat,
                 'amount' => $amount,
                 'discount_given' => $discountGiven,
@@ -1901,6 +1910,13 @@ class CartOperationsController extends Controller
                 ]);
             }
             $isRetail = $this->isRetailLine($product, $onWholesaleRetailFlag);
+            $retailMeasureLevel = $line['retail_measure_level'] ?? null;
+            app(PosLinePricingService::class)->assertRetailPackageMeasure(
+                $product,
+                $qty,
+                $isRetail,
+                $retailMeasureLevel,
+            );
             $discountGiven = $this->resolveLineDiscountGiven(
                 $salesSettings,
                 (float) ($line['discount_given'] ?? 0),
@@ -1970,6 +1986,7 @@ class CartOperationsController extends Controller
                     : null,
                 'quantity' => $qty,
                 'uom' => $line['uom'] ?? $product->unit?->uom_type,
+                'retail_measure_level' => $retailMeasureLevel,
                 'product_vat' => $productVat,
                 'amount' => $amount,
                 'discount_given' => $discountGiven,
@@ -2178,6 +2195,13 @@ class CartOperationsController extends Controller
         $serialUnitId = isset($line['serial_unit_id']) ? (int) $line['serial_unit_id'] : null;
         $onWholesaleRetailFlag = (bool) ($line['on_wholesale_retail'] ?? 0);
         $isRetail = $this->isRetailLine($product, $onWholesaleRetailFlag);
+        $retailMeasureLevel = $line['retail_measure_level'] ?? null;
+        app(PosLinePricingService::class)->assertRetailPackageMeasure(
+            $product,
+            $qty,
+            $isRetail,
+            $retailMeasureLevel,
+        );
         $salesSettings = $gate->moduleSettings('sales');
         $settings = $gate->moduleSettings('inventory');
         $location = $this->resolveSaleLineStockLocation(
@@ -2263,6 +2287,7 @@ class CartOperationsController extends Controller
                 ->where('cart_id', $cart->id)
                 ->where('product_code', $product->product_code)
                 ->where('on_wholesale_retail', $onWholesaleRetailFlag ? 1 : 0)
+                ->where('retail_measure_level', $retailMeasureLevel)
                 ->orderBy('line_no')
                 ->first();
             if ($existing) {
@@ -2273,6 +2298,7 @@ class CartOperationsController extends Controller
                     'on_wholesale_retail' => $onWholesaleRetailFlag,
                     'discount_given' => $mergedDiscount,
                     'uom' => $line['uom'] ?? $existing->uom,
+                    'retail_measure_level' => $retailMeasureLevel,
                 ];
                 if (array_key_exists('unit_price', $line)) {
                     $mergedInput['unit_price'] = (float) $line['unit_price'];
@@ -2320,6 +2346,7 @@ class CartOperationsController extends Controller
                 : null,
             'quantity' => $qty,
             'uom' => $line['uom'] ?? $product->unit?->uom_type,
+            'retail_measure_level' => $retailMeasureLevel,
             'product_vat' => $productVat,
             'amount' => $amount,
             'discount_given' => $discountGiven,
@@ -2394,6 +2421,12 @@ class CartOperationsController extends Controller
         $onWholesaleRetailFlag = array_key_exists('on_wholesale_retail', $input)
             ? (bool) $input['on_wholesale_retail']
             : (bool) $row->on_wholesale_retail;
+        $retailMeasureLevel = array_key_exists('retail_measure_level', $input)
+            ? $input['retail_measure_level']
+            : $row->retail_measure_level;
+        if (! $onWholesaleRetailFlag) {
+            $retailMeasureLevel = null;
+        }
 
         $salesSettings = $gate->moduleSettings('sales');
         $combineIdentical = ($salesSettings['pos_combine_identical_lines'] ?? true) !== false;
@@ -2410,6 +2443,7 @@ class CartOperationsController extends Controller
                 ->where('cart_id', $cart->id)
                 ->where('product_code', $product->product_code)
                 ->where('on_wholesale_retail', $onWholesaleRetailFlag ? 1 : 0)
+                ->where('retail_measure_level', $retailMeasureLevel)
                 ->whereNull('serial_unit_id')
                 ->where('id', '!=', $row->id)
                 ->orderBy('line_no')
@@ -2432,6 +2466,12 @@ class CartOperationsController extends Controller
         }
 
         $isRetail = $this->isRetailLine($product, $onWholesaleRetailFlag);
+        app(PosLinePricingService::class)->assertRetailPackageMeasure(
+            $product,
+            $qty,
+            $isRetail,
+            $retailMeasureLevel,
+        );
 
         $discountGiven = array_key_exists('discount_given', $input)
             ? (float) $input['discount_given']
@@ -2549,6 +2589,7 @@ class CartOperationsController extends Controller
                 : $row->display_unit_price,
             'quantity' => $qty,
             'uom' => $input['uom'] ?? $row->uom ?? $product->unit?->uom_type,
+            'retail_measure_level' => $retailMeasureLevel,
             'product_vat' => $productVat,
             'amount' => $amount,
             'discount_given' => $discountGiven,

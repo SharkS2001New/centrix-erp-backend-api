@@ -125,6 +125,7 @@ class RetailPackageSettingController extends BaseResourceController
     public function store(Request $request)
     {
         $rules = array_fill_keys($this->fillableFields(), 'nullable');
+        $rules['sell_retail_packages_only'] = 'sometimes|boolean';
         $data = $request->validate($rules);
         $productCode = trim((string) ($data['product_code'] ?? ''));
         if ($productCode === '') {
@@ -135,6 +136,7 @@ class RetailPackageSettingController extends BaseResourceController
         }
         $data['product_code'] = $productCode;
         $product = $this->findProductForRequest($request, $productCode);
+        $this->assertPackageOnlyRetailSetting($product, (bool) ($data['sell_retail_packages_only'] ?? false));
         $data['organization_id'] = $product->organization_id;
         $data['product_id'] = $product->id;
 
@@ -186,6 +188,13 @@ class RetailPackageSettingController extends BaseResourceController
             ]);
         }
         $product = $this->findProductForRequest($request, $productCode);
+        $request->validate([
+            'sell_retail_packages_only' => 'sometimes|boolean',
+        ]);
+        $nextPackageOnly = $request->has('sell_retail_packages_only')
+            ? $request->boolean('sell_retail_packages_only')
+            : (bool) $existing->sell_retail_packages_only;
+        $this->assertPackageOnlyRetailSetting($product, $nextPackageOnly);
 
         $response = parent::update($request, $id, $nestedId);
         $payload = $response->getData(true);
@@ -232,6 +241,36 @@ class RetailPackageSettingController extends BaseResourceController
         app(ProductCatalogScopeService::class)->scopeForUser($query, $user, $request);
 
         return $query->firstOrFail();
+    }
+
+    protected function assertPackageOnlyRetailSetting(Product $product, bool $enabled): void
+    {
+        if ($enabled && (! $product->sell_on_retail || $product->sell_by_amount)) {
+            throw ValidationException::withMessages([
+                'sell_retail_packages_only' => [
+                    'Package-only retail requires retail selling and cannot be used with sell-by-amount products.',
+                ],
+            ]);
+        }
+
+        if ($enabled) {
+            $product->loadMissing('unit');
+            $uom = $product->unit;
+            $conversion = (float) ($uom?->conversion_factor ?? 1);
+            $hasFullPackage = $conversion > 1;
+            $hasMiddlePackage = trim((string) ($uom?->middle_packaging_label ?? '')) !== ''
+                && (
+                    (float) ($uom?->middle_factor ?? 0) > 1
+                    || (! (bool) ($uom?->uses_small_packaging ?? true) && $conversion > 1)
+                );
+            if (! $hasFullPackage && ! $hasMiddlePackage) {
+                throw ValidationException::withMessages([
+                    'sell_retail_packages_only' => [
+                        'Package-only retail requires a product unit with a configured full or middle package.',
+                    ],
+                ]);
+            }
+        }
     }
 
     protected function broadcastMarkupChanged(

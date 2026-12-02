@@ -1,0 +1,2 @@
+invoice_number,invoice_date,customer_num,invoice_total,amount_paid,balance_due,due_date,total_vat,notes,items
+HIST-INV-001,2025-03-15,10001,100.00,0.00,100.00,,0.00,Legacy debtor invoice,"[{""product_code"":""SKU-100"",""quantity"":2,""selling_price"":50.00,""product_vat"":0.00}]"

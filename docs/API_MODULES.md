@@ -115,7 +115,10 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for cart/checkout flows.
 
 `POST /sales/import-batch` queues up to 5,000 invoice-header rows. It requires
 `sales.manage`, Advanced Data Import, and the per-organization **Historical sales**
-import page to be enabled. Rows must identify an existing customer using its
+import page to be enabled. In Platform Admin, enable Advanced Data Import and
+the **Historical sales** page under the organization's Sales behaviour settings.
+That page is available as `sales_platform.advanced_data_import_pages.sales` and
+defaults to off. Rows must identify an existing customer using its
 Centrix `customer_num` and include `invoice_number`, `invoice_date` (`YYYY-MM-DD`),
 and `invoice_total`. Provide either `amount_paid` or `balance_due` (or both if
 they reconcile); optional fields are `due_date`, `total_vat`, `branch_id`, and
@@ -138,6 +141,11 @@ Previously paid amounts are recorded as one inactive **Legacy import** payment
 dated on the invoice date, with a note that source payment details were not
 provided. Outstanding invoices remain available in customer statements and
 accounts-receivable screens.
+
+See [historical-sales-import-sample.csv](./historical-sales-import-sample.csv)
+for a sample itemized invoice. The API accepts JSON in `rows`, not a CSV upload;
+a client importing the sample must parse the CSV and decode the `items` cell as
+a JSON array before posting it.
 
 ## POS till
 

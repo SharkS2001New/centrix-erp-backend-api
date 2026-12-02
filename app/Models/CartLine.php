@@ -14,6 +14,7 @@ class CartLine extends Model
         'cart_id', 'product_code', 'product_name', 'unit_price', 'display_unit_price', 'quantity', 'uom',
         'product_vat', 'amount', 'discount_given', 'on_wholesale_retail', 'line_no', 'update_code',
         'mixture_group_id', 'mixture_group_label', 'serial_unit_id',
+        'retail_measure_level',
     ];
 
     public function cart()

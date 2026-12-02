@@ -228,11 +228,11 @@ class SaleMergeService
     {
         $target->loadMissing('items');
         $itemsByKey = $target->items->keyBy(
-            fn (SaleItem $item) => $item->product_code.'|'.(int) ($item->on_wholesale_retail ?? 0),
+            fn (SaleItem $item) => $item->product_code.'|'.(int) ($item->on_wholesale_retail ?? 0).'|'.($item->retail_measure_level ?? ''),
         );
 
         foreach ($source->items as $sourceItem) {
-            $key = $sourceItem->product_code.'|'.(int) ($sourceItem->on_wholesale_retail ?? 0);
+            $key = $sourceItem->product_code.'|'.(int) ($sourceItem->on_wholesale_retail ?? 0).'|'.($sourceItem->retail_measure_level ?? '');
             /** @var SaleItem|null $existing */
             $existing = $itemsByKey->get($key);
 
@@ -272,7 +272,7 @@ class SaleMergeService
                 $target->unsetRelation('items');
                 $target->load('items');
                 $itemsByKey = $target->items->keyBy(
-                    fn (SaleItem $item) => $item->product_code.'|'.(int) ($item->on_wholesale_retail ?? 0),
+                    fn (SaleItem $item) => $item->product_code.'|'.(int) ($item->on_wholesale_retail ?? 0).'|'.($item->retail_measure_level ?? ''),
                 );
             }
         }

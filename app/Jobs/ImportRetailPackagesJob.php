@@ -9,6 +9,7 @@ use App\Models\BackgroundTask;
 use App\Models\Product;
 use App\Models\RetailPackageSetting;
 use App\Models\User;
+use App\Services\Auth\UserAccessService;
 use App\Services\Background\BackgroundTaskService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -26,7 +27,7 @@ class ImportRetailPackagesJob implements ShouldQueue
         public string $taskId,
     ) {}
 
-    public function handle(BackgroundTaskService $tasks): void
+    public function handle(BackgroundTaskService $tasks, UserAccessService $access): void
     {
         $task = BackgroundTask::query()->find($this->taskId);
         if ($this->shouldSkipBackgroundTask($task) || ! $tasks->markRunning($task)) {
@@ -83,6 +84,16 @@ class ImportRetailPackagesJob implements ShouldQueue
 
                     if ($product === null) {
                         throw new \InvalidArgumentException("Product not found: {$productCode}");
+                    }
+                    $userBranchId = $access->branchId($user);
+                    if (
+                        $userBranchId !== null
+                        && $product->branch_id !== null
+                        && (int) $product->branch_id !== $userBranchId
+                    ) {
+                        throw new \InvalidArgumentException(
+                            'Branch-limited users can only import settings for products available to their branch.',
+                        );
                     }
 
                     $body['product_code'] = (string) $product->product_code;

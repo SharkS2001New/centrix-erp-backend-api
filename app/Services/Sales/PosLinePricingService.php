@@ -159,6 +159,53 @@ class PosLinePricingService
             ->first();
     }
 
+    public function assertRetailPackageMeasure(
+        Product $product,
+        float $baseQty,
+        bool $isRetailLine,
+        ?string $measureLevel,
+    ): void {
+        $rps = $this->retailPackageForProduct($product);
+        if (! $rps?->sell_retail_packages_only || ! $isRetailLine) {
+            return;
+        }
+
+        $product->loadMissing('unit');
+        $uom = $product->unit;
+        $conversion = max(1.0, (float) ($uom?->conversion_factor ?? 1));
+        $level = strtolower(trim((string) $measureLevel));
+
+        if ($level === 'full') {
+            $unitsPerPackage = $conversion > 1 ? $conversion : 0;
+        } elseif (
+            $level === 'middle'
+            && trim((string) ($uom?->middle_packaging_label ?? '')) !== ''
+            && (
+                (float) ($uom?->middle_factor ?? 0) > 1
+                || (! (bool) ($uom?->uses_small_packaging ?? true) && $conversion > 1)
+            )
+        ) {
+            $unitsPerPackage = (bool) ($uom?->uses_small_packaging ?? true)
+                ? $this->resolvedMiddleFactor($uom?->middle_factor, $conversion)
+                : 1.0;
+        } else {
+            $unitsPerPackage = 0;
+        }
+
+        $packageCount = $unitsPerPackage > 0 ? $baseQty / $unitsPerPackage : 0;
+        if (
+            $unitsPerPackage <= 0
+            || $packageCount < 1
+            || abs($packageCount - round($packageCount)) > 0.0001
+        ) {
+            throw ValidationException::withMessages([
+                'retail_measure_level' => [
+                    'This product can only be sold by whole retail packages. Choose a valid package and quantity.',
+                ],
+            ]);
+        }
+    }
+
     protected function assertSellByAmountRetail(Product $product, bool $isRetailLine): void
     {
         if (! $product->sell_on_retail || ! $isRetailLine) {

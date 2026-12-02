@@ -24,6 +24,7 @@ class AddCartLineRequest extends FormRequest
             'amount' => 'nullable|numeric|min:0',
             'uom' => 'nullable|string|max:45',
             'on_wholesale_retail' => 'nullable|boolean',
+            'retail_measure_level' => 'nullable|in:full,middle',
             'product_vat' => 'nullable|numeric|min:0',
             'discount_given' => 'nullable|numeric|min:0',
         ];

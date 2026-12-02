@@ -661,6 +661,7 @@ class ProductController extends BaseResourceController
                     'wholesale_markup_price',
                     'max_uom_measure',
                     'pricing_tiers',
+                    'sell_retail_packages_only',
                 ])
                 ->keyBy(fn (RetailPackageSetting $setting) => $setting->organization_id.':'.$setting->product_code);
 
@@ -692,6 +693,7 @@ class ProductController extends BaseResourceController
                     'wholesale_markup_price' => $rps->wholesale_markup_price,
                     'max_uom_measure' => $rps->max_uom_measure,
                     'pricing_tiers' => $rps->pricing_tiers,
+                    'sell_retail_packages_only' => (bool) $rps->sell_retail_packages_only,
                 ];
                 $item['max_qty_measure'] = $rps->max_qty_measure;
                 $item['markup_price'] = $rps->markup_price;

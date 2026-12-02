@@ -63,3 +63,19 @@ Related operational context: [performance work log](./WORKLOG_2026-11-28_PERF.md
   restored.
 - No production database access, commit, or push was performed. Oracle
   validation remains required before any commit or push.
+
+## Follow-up — branch-scoped retail-package imports
+
+- The user confirmed that package settings should follow product catalog scope:
+  organization-wide products share settings within the organization, while a
+  branch-scoped product's setting belongs to its product branch.
+- Found that the retail-package import job filtered products by organization
+  but did not enforce the importing user's branch scope. A branch-limited user
+  could therefore change package pricing for a product assigned to another
+  branch in the same organization.
+- Added a guard to reject those rows while retaining access to organization-wide
+  products, and added a regression covering both cases.
+- Verification: changed PHP files pass `php -l`; `git diff --check` passes. The
+  focused regression reports 1 passed / 6 assertions, although the Artisan test
+  command exits 1 after PHPUnit's existing suite-overlap/deprecation warnings.
+- No production database access, commit, or push was performed.
