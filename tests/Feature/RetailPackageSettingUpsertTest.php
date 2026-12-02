@@ -228,6 +228,56 @@ class RetailPackageSettingUpsertTest extends TestCase
         }
     }
 
+    public function test_package_quantity_selection_is_opt_in_and_exposes_configured_units(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureActiveSubscription($admin);
+        Sanctum::actingAs($admin);
+
+        $uom = Uom::query()->create([
+            'uom_type' => 'carton',
+            'full_name' => 'carton',
+            'conversion_factor' => 24,
+            'middle_factor' => 12,
+            'middle_packaging_label' => 'dozen',
+            'small_packaging_label' => 'piece',
+            'uses_small_packaging' => true,
+            'is_base_unit' => false,
+            'organization_id' => $admin->organization_id,
+            'created_by' => $admin->id,
+        ]);
+        $product = Product::query()->create([
+            'product_code' => 'RPS-QUANTITY-'.uniqid(),
+            'product_name' => 'Package quantity product',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 2400,
+            'vat_id' => 1,
+            'organization_id' => $admin->organization_id,
+            'created_by' => $admin->id,
+            'sell_on_retail' => true,
+        ]);
+
+        $this->postJson('/api/v1/retail-package-settings', [
+            'product_code' => $product->product_code,
+            'enable_retail_package_quantity_selection' => true,
+        ])->assertCreated()
+            ->assertJsonPath('enable_retail_package_quantity_selection', true);
+
+        $this->getJson('/api/v1/products?'.http_build_query([
+            'product_codes' => $product->product_code,
+            'fields' => 'lean',
+            'include_sales_helpers' => 1,
+        ]))
+            ->assertOk()
+            ->assertJsonPath('data.0.retail_package.enable_retail_package_quantity_selection', true)
+            ->assertJsonPath('data.0.retail_package.quantity_options.0.unit', 'small')
+            ->assertJsonPath('data.0.retail_package.quantity_options.1.label', 'dozen')
+            ->assertJsonPath('data.0.retail_package.quantity_options.1.units_per_package', 12)
+            ->assertJsonPath('data.0.retail_package.quantity_options.2.label', 'carton')
+            ->assertJsonPath('data.0.retail_package.quantity_options.2.units_per_package', 24);
+    }
+
     public function test_middle_package_level_uses_the_uom_stock_base_when_small_packaging_is_disabled(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();

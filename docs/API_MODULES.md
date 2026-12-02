@@ -111,6 +111,20 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for cart/checkout flows.
 | POST | `/sales/orders/{id}/transition` |
 | POST | `/sales/{id}/payments` |
 
+### Retail package quantity selection
+
+The organization-scoped `enable_retail_package_quantity_selection` setting is
+off by default and can be managed through `POST /retail-package-settings` or
+the corresponding setting update endpoint. Product sales-helper responses expose
+the flag and configured `retail_package.quantity_options` for enabled products.
+
+To add or update a retail cart line using a package count, send `quantity` as
+the count and `retail_quantity_unit` as `small`, `middle`, or `full`. The API
+converts it to base units for pricing and stock reservations, while returning
+the selected package label, display quantity, and measure level for receipts.
+Requests that omit `retail_quantity_unit` retain the existing behavior: quantity
+is interpreted as base units.
+
 ### Historical sales import
 
 `POST /sales/import-batch` queues up to 5,000 invoice-header rows. It requires

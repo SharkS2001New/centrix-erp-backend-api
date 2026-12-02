@@ -72,17 +72,66 @@ class SaleOrderPresentationService
         }
 
         $display = app(SaleLineQuantityDisplayService::class);
+        $organizationId = (int) ($sale->organization_id ?? 0);
         $sale->setRelation(
             'items',
-            $sale->items->map(fn (SaleItem $item) => $this->presentSaleItem($item, $display)),
+            $sale->items->map(
+                fn (SaleItem $item) => $this->presentSaleItem($item, $display, $organizationId),
+            ),
         );
 
         return $sale;
     }
 
-    protected function presentSaleItem(SaleItem $item, SaleLineQuantityDisplayService $display): SaleItem
+    public function enrichSaleItemQuantityDisplays(Sale $sale): Sale
     {
-        $product = $item->product ?? new Product(['product_code' => $item->product_code]);
+        if (! $sale->relationLoaded('items') || $sale->items->isEmpty()) {
+            return $sale;
+        }
+
+        $display = app(SaleLineQuantityDisplayService::class);
+        $organizationId = (int) ($sale->organization_id ?? 0);
+        $sale->setRelation(
+            'items',
+            $sale->items->map(function (SaleItem $item) use ($display, $organizationId) {
+                $product = $this->productForSaleItem($item, $organizationId);
+                $isRetail = (bool) $item->on_wholesale_retail;
+                $measureLevel = $item->retail_measure_level;
+                $baseQty = (float) $item->quantity;
+                $entryQty = $display->entryQtyFromBase(
+                    $baseQty,
+                    $product,
+                    $isRetail,
+                    $measureLevel,
+                );
+
+                $item->setAttribute('display_quantity', $entryQty);
+                $item->setAttribute(
+                    'qty_disp',
+                    $display->formatLineQtyDisplay(
+                        $baseQty,
+                        $product,
+                        $isRetail,
+                        $item->uom,
+                        $measureLevel,
+                        $entryQty,
+                    ),
+                );
+
+                return $item;
+            }),
+        );
+
+        return $sale;
+    }
+
+    protected function presentSaleItem(
+        SaleItem $item,
+        SaleLineQuantityDisplayService $display,
+        int $organizationId,
+    ): SaleItem
+    {
+        $product = $this->productForSaleItem($item, $organizationId);
         $snapshotted = trim((string) ($item->product_name ?? ''));
         if ($snapshotted === '') {
             $item->setAttribute(
@@ -99,7 +148,25 @@ class SaleOrderPresentationService
         // unit-price and per-unit-discount derivations. Each previously recomputed
         // it, and entryQtyFromBase runs a RetailPackageSetting lookup per call for a
         // persisted product, so this halves the package queries per presented line.
-        $entryQty = $display->entryQtyFromBase($baseQty, $product, $isRetail);
+        $retailMeasureLevel = $item->retail_measure_level;
+        $entryQty = $display->entryQtyFromBase(
+            $baseQty,
+            $product,
+            $isRetail,
+            $retailMeasureLevel,
+        );
+        $item->setAttribute('display_quantity', $entryQty);
+        $item->setAttribute(
+            'qty_disp',
+            $display->formatLineQtyDisplay(
+                $baseQty,
+                $product,
+                $isRetail,
+                $item->uom,
+                $retailMeasureLevel,
+                $entryQty,
+            ),
+        );
 
         $item->setAttribute(
             'display_unit_price',
@@ -112,6 +179,7 @@ class SaleOrderPresentationService
                 (float) ($item->selling_price ?? 0),
                 $item->display_unit_price !== null ? (float) $item->display_unit_price : null,
                 $entryQty,
+                $retailMeasureLevel,
             ),
         );
         $item->setAttribute(
@@ -124,6 +192,35 @@ class SaleOrderPresentationService
         );
 
         return $item;
+    }
+
+    protected function productForSaleItem(SaleItem $item, int $organizationId): Product
+    {
+        $product = $item->product;
+        if ($product && (int) $product->organization_id === $organizationId) {
+            return $product;
+        }
+
+        $item->unsetRelation('product');
+        if ($organizationId > 0) {
+            $product = Product::withTrashed()
+                ->with('unit')
+                ->where('organization_id', $organizationId)
+                ->where('product_code', $item->product_code)
+                ->first();
+            if ($product) {
+                $item->setRelation('product', $product);
+
+                return $product;
+            }
+        }
+
+        $item->setRelation('product', null);
+
+        return new Product([
+            'product_code' => $item->product_code,
+            'organization_id' => $organizationId,
+        ]);
     }
 
     public function totalDiscount(Sale $sale): float

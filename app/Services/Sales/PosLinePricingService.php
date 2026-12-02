@@ -101,6 +101,7 @@ class PosLinePricingService
         bool $trustClientUnitPrice,
         ?int $organizationId = null,
         bool $allowBelowMinimumAmount = false,
+        ?string $retailMeasureLevel = null,
     ): array {
         $product->loadMissing('unit');
         if ($product->sell_by_amount) {
@@ -113,7 +114,11 @@ class PosLinePricingService
         }
 
         $factor = max(1.0, (float) ($product->unit?->conversion_factor ?? 1));
-        $entryQty = $factor > 1 && ! $isRetailLine ? $baseQty / $factor : $baseQty;
+        $entryQty = app(RetailPackageQuantityService::class)->entryQuantityFromBase(
+            $baseQty,
+            $product,
+            $retailMeasureLevel,
+        ) ?? ($factor > 1 && ! $isRetailLine ? $baseQty / $factor : $baseQty);
 
         // Retail lines always price from retail_package_settings (aggregate wholesale
         // + tier markup). Never trust client unit×qty — that folds markup into the

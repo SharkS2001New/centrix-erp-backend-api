@@ -161,11 +161,19 @@ trait HandlesCartAccess
             $isRetail = (bool) $line->on_wholesale_retail;
 
             if ($product) {
+                $lineArray['display_quantity'] = $qtyDisplay->entryQtyFromBase(
+                    (float) $line->quantity,
+                    $product,
+                    $isRetail,
+                    $line->retail_measure_level,
+                );
                 $lineArray['qty_disp'] = $qtyDisplay->formatLineQtyDisplay(
                     (float) $line->quantity,
                     $product,
                     $isRetail,
                     $line->uom,
+                    $line->retail_measure_level,
+                    $lineArray['display_quantity'],
                 );
                 $lineArray['display_unit_price'] = $qtyDisplay->displayUnitPrice(
                     (float) $line->quantity,
@@ -174,9 +182,12 @@ trait HandlesCartAccess
                     $isRetail,
                     (float) ($line->discount_given ?? 0),
                     (float) $line->unit_price,
+                    entryQty: $lineArray['display_quantity'],
+                    retailMeasureLevel: $line->retail_measure_level,
                 );
             } else {
                 $lineArray['qty_disp'] = trim((float) $line->quantity.' '.($line->uom ?? ''));
+                $lineArray['display_quantity'] = (float) $line->quantity;
                 $lineArray['display_unit_price'] = round((float) $line->unit_price, 2);
             }
 

@@ -29,6 +29,7 @@ use App\Services\Sales\OrderSourceResolver;
 use App\Services\Sales\SaleCancellationService;
 use App\Services\Sales\OrderNumberAllocator;
 use App\Services\Sales\PosLinePricingService;
+use App\Services\Sales\RetailPackageQuantityService;
 use App\Support\DeadlockSafe;
 use App\Support\SalesCheckoutSettings;
 use App\Jobs\FinalizePosOrderEditRestoreJob;
@@ -589,6 +590,7 @@ class CartOperationsController extends Controller
             'lines.*.discount_given' => 'nullable|numeric|min:0',
             'lines.*.on_wholesale_retail' => 'nullable|boolean',
             'lines.*.retail_measure_level' => 'nullable|in:full,middle',
+            'lines.*.retail_quantity_unit' => 'nullable|in:small,middle,full',
             'lines.*.amount' => 'nullable|numeric|min:0',
             'lines.*.mixture_group_id' => 'nullable|string|max:36',
             'lines.*.mixture_group_label' => 'nullable|string|max:500',
@@ -1865,12 +1867,20 @@ class CartOperationsController extends Controller
                 throw new InvalidArgumentException("Product {$line['product_code']} is not available for this cart.");
             }
 
-            $qty = (float) ($line['quantity'] ?? 0);
-            if ($qty <= 0) {
+            $quantityInputValue = (float) ($line['quantity'] ?? 0);
+            if ($quantityInputValue <= 0) {
                 continue;
             }
 
             $onWholesaleRetailFlag = (bool) ($line['on_wholesale_retail'] ?? 0);
+            $isRetail = $this->isRetailLine($product, $onWholesaleRetailFlag);
+            $quantityInput = $this->normalizeRetailQuantityInput(
+                $product,
+                $line,
+                $quantityInputValue,
+                $isRetail,
+            );
+            $qty = $quantityInput['quantity'];
             $serialUnitId = isset($line['serial_unit_id']) ? (int) $line['serial_unit_id'] : null;
             if ($product->track_imei) {
                 if (
@@ -1909,8 +1919,7 @@ class CartOperationsController extends Controller
                     'serial_unit_id' => ['Select an IMEI only for a product configured for IMEI tracking.'],
                 ]);
             }
-            $isRetail = $this->isRetailLine($product, $onWholesaleRetailFlag);
-            $retailMeasureLevel = $line['retail_measure_level'] ?? null;
+            $retailMeasureLevel = $quantityInput['retail_measure_level'];
             app(PosLinePricingService::class)->assertRetailPackageMeasure(
                 $product,
                 $qty,
@@ -1948,6 +1957,7 @@ class CartOperationsController extends Controller
                 ),
                 null,
                 ! empty($line['mixture_group_id']),
+                $retailMeasureLevel,
             );
 
             [$unitPrice, $amount] = $this->applyAuthoritativeClientLineAmount(
@@ -1985,7 +1995,7 @@ class CartOperationsController extends Controller
                     ? round((float) $line['display_unit_price'], 4)
                     : null,
                 'quantity' => $qty,
-                'uom' => $line['uom'] ?? $product->unit?->uom_type,
+                'uom' => $quantityInput['uom'],
                 'retail_measure_level' => $retailMeasureLevel,
                 'product_vat' => $productVat,
                 'amount' => $amount,
@@ -2178,6 +2188,33 @@ class CartOperationsController extends Controller
         }
     }
 
+    /**
+     * @param  array<string, mixed>  $line
+     * @return array{quantity: float, retail_measure_level: ?string, uom: string}
+     */
+    protected function normalizeRetailQuantityInput(
+        Product $product,
+        array $line,
+        float $quantity,
+        bool $isRetail,
+    ): array {
+        $selectedUnit = $line['retail_quantity_unit'] ?? null;
+        if (is_string($selectedUnit) && trim($selectedUnit) !== '') {
+            return app(RetailPackageQuantityService::class)->normalizeInput(
+                $product,
+                $quantity,
+                $selectedUnit,
+                $isRetail,
+            );
+        }
+
+        return [
+            'quantity' => $quantity,
+            'retail_measure_level' => $line['retail_measure_level'] ?? null,
+            'uom' => (string) ($line['uom'] ?? $product->unit?->uom_type ?? 'unit'),
+        ];
+    }
+
     protected function addCartLine(
         TemporaryCart $cart,
         array $line,
@@ -2191,11 +2228,18 @@ class CartOperationsController extends Controller
         }
 
         $product = $this->findProductForCart($cart, (string) $line['product_code'], $user);
-        $qty = (float) ($line['quantity'] ?? 1);
+        $quantityInputValue = (float) ($line['quantity'] ?? 1);
         $serialUnitId = isset($line['serial_unit_id']) ? (int) $line['serial_unit_id'] : null;
         $onWholesaleRetailFlag = (bool) ($line['on_wholesale_retail'] ?? 0);
         $isRetail = $this->isRetailLine($product, $onWholesaleRetailFlag);
-        $retailMeasureLevel = $line['retail_measure_level'] ?? null;
+        $quantityInput = $this->normalizeRetailQuantityInput(
+            $product,
+            $line,
+            $quantityInputValue,
+            $isRetail,
+        );
+        $qty = $quantityInput['quantity'];
+        $retailMeasureLevel = $quantityInput['retail_measure_level'];
         app(PosLinePricingService::class)->assertRetailPackageMeasure(
             $product,
             $qty,
@@ -2259,6 +2303,8 @@ class CartOperationsController extends Controller
             array_key_exists('unit_price', $line) ? (float) $line['unit_price'] : null,
             SalesCheckoutSettings::allowsEditableUnitPrice($salesSettings, $discountSource),
             null,
+            false,
+            $retailMeasureLevel,
         );
 
         [$unitPrice, $amount] = $this->applyAuthoritativeClientLineAmount(
@@ -2297,7 +2343,7 @@ class CartOperationsController extends Controller
                     'quantity' => $mergedQty,
                     'on_wholesale_retail' => $onWholesaleRetailFlag,
                     'discount_given' => $mergedDiscount,
-                    'uom' => $line['uom'] ?? $existing->uom,
+                    'uom' => $quantityInput['uom'] ?: $existing->uom,
                     'retail_measure_level' => $retailMeasureLevel,
                 ];
                 if (array_key_exists('unit_price', $line)) {
@@ -2345,7 +2391,7 @@ class CartOperationsController extends Controller
                 ? round((float) $line['display_unit_price'], 4)
                 : null,
             'quantity' => $qty,
-            'uom' => $line['uom'] ?? $product->unit?->uom_type,
+            'uom' => $quantityInput['uom'],
             'retail_measure_level' => $retailMeasureLevel,
             'product_vat' => $productVat,
             'amount' => $amount,
@@ -2411,21 +2457,36 @@ class CartOperationsController extends Controller
             : (string) $row->product_code;
         $product = $this->findProductForCart($cart, $productCode, $user);
 
-        $qty = array_key_exists('quantity', $input) ? (float) $input['quantity'] : (float) $row->quantity;
+        $quantityInputValue = array_key_exists('quantity', $input)
+            ? (float) $input['quantity']
+            : (float) $row->quantity;
+        $onWholesaleRetailFlag = array_key_exists('on_wholesale_retail', $input)
+            ? (bool) $input['on_wholesale_retail']
+            : (bool) $row->on_wholesale_retail;
+        $requestedMeasureLevel = array_key_exists('retail_measure_level', $input)
+            ? $input['retail_measure_level']
+            : $row->retail_measure_level;
+        if (! $onWholesaleRetailFlag) {
+            $requestedMeasureLevel = null;
+        }
+        $isRetail = $this->isRetailLine($product, $onWholesaleRetailFlag);
+        $quantityInput = $this->normalizeRetailQuantityInput(
+            $product,
+            [
+                ...$input,
+                'retail_measure_level' => $requestedMeasureLevel,
+                'uom' => $input['uom'] ?? $row->uom,
+            ],
+            $quantityInputValue,
+            $isRetail,
+        );
+        $qty = $quantityInput['quantity'];
+        $retailMeasureLevel = $quantityInput['retail_measure_level'];
         if ($row->serial_unit_id !== null
             && ($productCode !== (string) $row->product_code || abs($qty - 1.0) > 0.0001)) {
             throw ValidationException::withMessages([
                 'quantity' => ['An IMEI-tracked device must remain a one-unit sale line. Remove it and select another device instead.'],
             ]);
-        }
-        $onWholesaleRetailFlag = array_key_exists('on_wholesale_retail', $input)
-            ? (bool) $input['on_wholesale_retail']
-            : (bool) $row->on_wholesale_retail;
-        $retailMeasureLevel = array_key_exists('retail_measure_level', $input)
-            ? $input['retail_measure_level']
-            : $row->retail_measure_level;
-        if (! $onWholesaleRetailFlag) {
-            $retailMeasureLevel = null;
         }
 
         $salesSettings = $gate->moduleSettings('sales');
@@ -2465,7 +2526,6 @@ class CartOperationsController extends Controller
             }
         }
 
-        $isRetail = $this->isRetailLine($product, $onWholesaleRetailFlag);
         app(PosLinePricingService::class)->assertRetailPackageMeasure(
             $product,
             $qty,
@@ -2500,6 +2560,9 @@ class CartOperationsController extends Controller
             app(MobileRouteMarkupCheckoutService::class)->routeIdForCartPricing($cart, $salesSettings),
             array_key_exists('unit_price', $input) ? (float) $input['unit_price'] : (float) $row->unit_price,
             SalesCheckoutSettings::allowsEditableUnitPrice($salesSettings, $discountSource),
+            null,
+            false,
+            $retailMeasureLevel,
         );
 
         [$unitPrice, $amount] = $this->applyAuthoritativeClientLineAmount(
@@ -2588,7 +2651,7 @@ class CartOperationsController extends Controller
                 ? round((float) $input['display_unit_price'], 4)
                 : $row->display_unit_price,
             'quantity' => $qty,
-            'uom' => $input['uom'] ?? $row->uom ?? $product->unit?->uom_type,
+            'uom' => $quantityInput['uom'],
             'retail_measure_level' => $retailMeasureLevel,
             'product_vat' => $productVat,
             'amount' => $amount,

@@ -7,8 +7,10 @@ use App\Models\CurrentStock;
 use App\Models\InventoryTransaction;
 use App\Models\PaymentMethod;
 use App\Models\Product;
+use App\Models\RetailPackageSetting;
 use App\Models\Sale;
 use App\Models\StockReservation;
+use App\Models\Uom;
 use App\Models\User;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
@@ -55,6 +57,112 @@ class SalesCartCheckoutStockTest extends TestCase
         ]);
 
         $this->assertEquals($before - 5, $this->availableShop());
+    }
+
+    public function test_selected_retail_package_quantity_is_converted_for_stock_and_preserved_on_sale(): void
+    {
+        $template = Product::query()->where('product_code', $this->productCode)->firstOrFail();
+        $uom = Uom::query()->create([
+            'uom_type' => 'carton',
+            'full_name' => 'carton',
+            'conversion_factor' => 24,
+            'middle_factor' => 12,
+            'middle_packaging_label' => 'dozen',
+            'small_packaging_label' => 'piece',
+            'uses_small_packaging' => true,
+            'is_base_unit' => false,
+            'organization_id' => $this->user->organization_id,
+            'created_by' => $this->user->id,
+        ]);
+        $product = Product::query()->create([
+            'product_code' => 'PKG-'.uniqid(),
+            'product_name' => 'Packaged retail product',
+            'subcategory_id' => $template->subcategory_id,
+            'unit_id' => $uom->id,
+            'unit_price' => 2400,
+            'vat_id' => $template->vat_id,
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'created_by' => $this->user->id,
+            'sell_on_retail' => true,
+            'manage_stock' => true,
+        ]);
+        $product = Product::query()
+            ->where('product_code', $product->product_code)
+            ->firstOrFail();
+        CurrentStock::query()->updateOrInsert(
+            [
+                'product_code' => $product->product_code,
+                'branch_id' => $this->user->branch_id,
+            ],
+            ['shop_quantity' => 100, 'store_quantity' => 0],
+        );
+        $packageSetting = RetailPackageSetting::query()->create([
+            'product_code' => $product->product_code,
+            'organization_id' => $this->user->organization_id,
+            'product_id' => $product->id,
+        ]);
+
+        $cart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->user->branch_id,
+        ])->assertCreated()->json();
+
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            'product_code' => $product->product_code,
+            'quantity' => 2,
+            'on_wholesale_retail' => true,
+            'retail_quantity_unit' => 'middle',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['retail_quantity_unit']);
+
+        $packageSetting->update(['enable_retail_package_quantity_selection' => true]);
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            'product_code' => $product->product_code,
+            'quantity' => 2,
+            'on_wholesale_retail' => true,
+            'retail_quantity_unit' => 'invalid',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['retail_quantity_unit']);
+
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            'product_code' => $product->product_code,
+            'quantity' => 2,
+            'on_wholesale_retail' => true,
+            'retail_quantity_unit' => 'middle',
+        ])->assertCreated()
+            ->assertJsonPath('lines.0.quantity', 24)
+            ->assertJsonPath('lines.0.uom', 'dozen')
+            ->assertJsonPath('lines.0.retail_measure_level', 'middle')
+            ->assertJsonPath('lines.0.display_quantity', 2)
+            ->assertJsonPath('lines.0.qty_disp', '2 dozen')
+            ->json();
+
+        $this->assertDatabaseHas('stock_reservations', [
+            'cart_id' => $cart['id'],
+            'product_code' => $product->product_code,
+            'quantity' => 24,
+            'released_at' => null,
+        ]);
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$cart['id']}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()
+            ->assertJsonPath('items.0.quantity', 24)
+            ->assertJsonPath('items.0.uom', 'dozen')
+            ->assertJsonPath('items.0.retail_measure_level', 'middle')
+            ->assertJsonPath('items.0.display_quantity', 2)
+            ->assertJsonPath('items.0.qty_disp', '2 dozen')
+            ->json();
+
+        $this->assertDatabaseHas('sale_items', [
+            'sale_id' => $sale['id'],
+            'product_code' => $product->product_code,
+            'quantity' => 24,
+            'uom' => 'dozen',
+            'retail_measure_level' => 'middle',
+        ]);
     }
 
     public function test_create_cart_with_lines_reserves_stock_and_applies_discount(): void

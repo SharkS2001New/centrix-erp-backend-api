@@ -7,6 +7,7 @@ use App\Models\RetailPackageSetting;
 use App\Models\SubCategory;
 use App\Services\Catalog\ProductCatalogScopeService;
 use App\Services\Catalog\CatalogPricingBroadcastService;
+use App\Services\Sales\RetailPackageQuantityService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -126,6 +127,7 @@ class RetailPackageSettingController extends BaseResourceController
     {
         $rules = array_fill_keys($this->fillableFields(), 'nullable');
         $rules['sell_retail_packages_only'] = 'sometimes|boolean';
+        $rules['enable_retail_package_quantity_selection'] = 'sometimes|boolean';
         $data = $request->validate($rules);
         $productCode = trim((string) ($data['product_code'] ?? ''));
         if ($productCode === '') {
@@ -137,6 +139,9 @@ class RetailPackageSettingController extends BaseResourceController
         $data['product_code'] = $productCode;
         $product = $this->findProductForRequest($request, $productCode);
         $this->assertPackageOnlyRetailSetting($product, (bool) ($data['sell_retail_packages_only'] ?? false));
+        if ((bool) ($data['enable_retail_package_quantity_selection'] ?? false)) {
+            app(RetailPackageQuantityService::class)->assertCanEnable($product);
+        }
         $data['organization_id'] = $product->organization_id;
         $data['product_id'] = $product->id;
 
@@ -190,11 +195,18 @@ class RetailPackageSettingController extends BaseResourceController
         $product = $this->findProductForRequest($request, $productCode);
         $request->validate([
             'sell_retail_packages_only' => 'sometimes|boolean',
+            'enable_retail_package_quantity_selection' => 'sometimes|boolean',
         ]);
         $nextPackageOnly = $request->has('sell_retail_packages_only')
             ? $request->boolean('sell_retail_packages_only')
             : (bool) $existing->sell_retail_packages_only;
         $this->assertPackageOnlyRetailSetting($product, $nextPackageOnly);
+        $nextQuantitySelectionEnabled = $request->has('enable_retail_package_quantity_selection')
+            ? $request->boolean('enable_retail_package_quantity_selection')
+            : (bool) $existing->enable_retail_package_quantity_selection;
+        if ($nextQuantitySelectionEnabled) {
+            app(RetailPackageQuantityService::class)->assertCanEnable($product);
+        }
 
         $response = parent::update($request, $id, $nestedId);
         $payload = $response->getData(true);

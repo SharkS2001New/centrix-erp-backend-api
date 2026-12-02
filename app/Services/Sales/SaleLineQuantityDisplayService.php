@@ -16,10 +16,21 @@ class SaleLineQuantityDisplayService
     /** @var array<string, int> */
     private array $quantityDecimalPlacesByOrganization = [];
 
-    public function entryQtyFromBase(float $baseQty, Product $product, bool $isRetailLine): float
+    public function entryQtyFromBase(
+        float $baseQty,
+        Product $product,
+        bool $isRetailLine,
+        ?string $retailMeasureLevel = null,
+    ): float
     {
         $unit = $this->productUnit($product);
         $factor = max(1.0, (float) ($unit?->conversion_factor ?? 1));
+        $selectedPackageQty = app(RetailPackageQuantityService::class)
+            ->entryQuantityFromBase($baseQty, $product, $retailMeasureLevel);
+        if ($selectedPackageQty !== null) {
+            return $selectedPackageQty;
+        }
+
         $rps = $product->exists
             ? RetailPackageSetting::query()
                 ->where('organization_id', $product->organization_id)
@@ -43,6 +54,8 @@ class SaleLineQuantityDisplayService
         Product $product,
         bool $isRetailLine,
         ?string $uomLabel = null,
+        ?string $retailMeasureLevel = null,
+        ?float $entryQty = null,
     ): string {
         if ((bool) $product->sell_by_amount) {
             $unit = $this->productUnit($product);
@@ -52,7 +65,12 @@ class SaleLineQuantityDisplayService
                 : $baseQty;
             $label = 'ml';
         } else {
-            $entryQty = $this->entryQtyFromBase($baseQty, $product, $isRetailLine);
+            $entryQty ??= $this->entryQtyFromBase(
+                $baseQty,
+                $product,
+                $isRetailLine,
+                $retailMeasureLevel,
+            );
             $label = trim((string) $uomLabel);
             if ($label === '') {
                 $label = $this->defaultLineUomLabel($product, $isRetailLine);
@@ -71,8 +89,14 @@ class SaleLineQuantityDisplayService
         ?float $sellingPricePerBase = null,
         ?float $storedDisplayUnitPrice = null,
         ?float $entryQty = null,
+        ?string $retailMeasureLevel = null,
     ): float {
-        $entryQty ??= $this->entryQtyFromBase($baseQty, $product, $isRetailLine);
+        $entryQty ??= $this->entryQtyFromBase(
+            $baseQty,
+            $product,
+            $isRetailLine,
+            $retailMeasureLevel,
+        );
         if ($entryQty <= 0) {
             return 0.0;
         }

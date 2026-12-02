@@ -79,3 +79,45 @@ Related operational context: [performance work log](./WORKLOG_2026-11-28_PERF.md
   focused regression reports 1 passed / 6 assertions, although the Artisan test
   command exits 1 after PHPUnit's existing suite-overlap/deprecation warnings.
 - No production database access, commit, or push was performed.
+
+## Follow-up — retail package quantity selection
+
+- Added the default-off, organization/product-scoped
+  `enable_retail_package_quantity_selection` setting. Product sales-helper
+  responses provide the configured small, middle, and full package choices.
+- Cart add, update, replace, and checkout replay accept an optional
+  `retail_quantity_unit`. The server converts the chosen count to base quantity
+  for pricing and stock reservation, and retains the selected UOM/measure level
+  for sale history and display. Requests omitting the new field retain the
+  existing base-quantity behavior.
+- Cart and checkout sale responses now include additive `display_quantity` and
+  `qty_disp` values; checkout leaves existing price fields unchanged.
+- Added API documentation and tests for settings/options, disabled/invalid
+  choices, conversion, stock reservations, and saved sale/receipt display.
+- Verification: all changed PHP files pass `php -l`; `git diff --check` passes.
+  The focused quantity-setting and cart/checkout tests passed (2 tests, 30
+  assertions); the receipt-display regression passed again individually (1
+  test, 21 assertions). The broader related run completed with 57 passed and 7
+  failures in `SalesCartCheckoutStockTest` (including existing fixture,
+  permissions, and held-order status expectations), plus 3 deprecations. The
+  retail-package setting tests and related display/pricing unit tests passed.
+- No production database access, commit, or push was performed. Oracle
+  validation remains required before any commit or push.
+
+## Verification — POS package quantity selectors
+
+- Wired the opt-in package choices into the ERP web POS and Centrix mobile
+  sales flow. Both clients convert the selected count for pricing/stock previews
+  and send the count with `retail_quantity_unit`; the web offline cart retains
+  base quantity and selected measure metadata for replay.
+- The default choice is the smallest unit for normal retail and the full package
+  for package-only retail, with a fallback to an available configured option.
+- Tightened backend setting resolution to the tenant-scoped physical product
+  row, including the sales-helper response, so matching product codes in other
+  organizations cannot supply quantity options.
+- Verification: focused backend setting/cart tests passed (2 tests, 30
+  assertions); web package-line/merge tests passed (96 tests); mobile POS
+  pricing tests passed (13 tests). PHP lint and `git diff --check` passed.
+  ESLint reported 0 errors and 32 existing React-hook warnings. Dart analysis
+  reported no errors and one existing `use_super_parameters` info.
+- No production database access, commit, or push was performed.

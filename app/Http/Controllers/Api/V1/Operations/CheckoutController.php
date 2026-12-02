@@ -268,6 +268,7 @@ class CheckoutController extends Controller
                 }
             }
         }
+        app(\App\Services\Sales\SaleOrderPresentationService::class)->enrichSaleItemQuantityDisplays($sale);
 
         $payload = array_merge($sale->toArray(), [
             'customer_phone' => $sale->customerDisplayPhone(),

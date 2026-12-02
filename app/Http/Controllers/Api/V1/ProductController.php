@@ -18,6 +18,7 @@ use App\Services\Inventory\SalesRepStockAllocationService;
 use App\Services\Inventory\StockLocationResolver;
 use App\Services\Erp\ErpContext;
 use App\Services\Sales\MobileProductListSettings;
+use App\Services\Sales\RetailPackageQuantityService;
 use App\Support\OrganizationPublicStorage;
 use App\Support\RemoteProductImageImporter;
 use App\Support\ReferentialIntegrityMessage;
@@ -649,19 +650,27 @@ class ProductController extends BaseResourceController
         $retail = $productCodes === []
             ? collect()
             : RetailPackageSetting::query()
-                ->whereIn('organization_id', $rows->pluck('organization_id')->filter()->unique()->values())
-                ->whereIn('product_code', $productCodes)
+                ->join('products as setting_products', function ($join): void {
+                    $join->on('retail_package_settings.product_id', '=', 'setting_products.id')
+                        ->on('retail_package_settings.organization_id', '=', 'setting_products.organization_id');
+                })
+                ->whereIn('setting_products.product_code', $productCodes)
+                ->whereIn(
+                    'setting_products.organization_id',
+                    $rows->pluck('organization_id')->filter()->unique()->values(),
+                )
                 ->get([
-                    'product_code',
-                    'organization_id',
-                    'max_qty_measure',
-                    'markup_price',
-                    'min_uom_measure',
-                    'wholesale_qty_measure',
-                    'wholesale_markup_price',
-                    'max_uom_measure',
-                    'pricing_tiers',
-                    'sell_retail_packages_only',
+                    'retail_package_settings.product_code',
+                    'retail_package_settings.organization_id',
+                    'retail_package_settings.max_qty_measure',
+                    'retail_package_settings.markup_price',
+                    'retail_package_settings.min_uom_measure',
+                    'retail_package_settings.wholesale_qty_measure',
+                    'retail_package_settings.wholesale_markup_price',
+                    'retail_package_settings.max_uom_measure',
+                    'retail_package_settings.pricing_tiers',
+                    'retail_package_settings.sell_retail_packages_only',
+                    'retail_package_settings.enable_retail_package_quantity_selection',
                 ])
                 ->keyBy(fn (RetailPackageSetting $setting) => $setting->organization_id.':'.$setting->product_code);
 
@@ -694,6 +703,13 @@ class ProductController extends BaseResourceController
                     'max_uom_measure' => $rps->max_uom_measure,
                     'pricing_tiers' => $rps->pricing_tiers,
                     'sell_retail_packages_only' => (bool) $rps->sell_retail_packages_only,
+                    'enable_retail_package_quantity_selection' => (bool) $rps->enable_retail_package_quantity_selection,
+                    'quantity_options' => $rps->enable_retail_package_quantity_selection && $uom
+                        ? app(RetailPackageQuantityService::class)->optionsForUnit(
+                            $uom,
+                            (bool) $rps->sell_retail_packages_only,
+                        )
+                        : [],
                 ];
                 $item['max_qty_measure'] = $rps->max_qty_measure;
                 $item['markup_price'] = $rps->markup_price;

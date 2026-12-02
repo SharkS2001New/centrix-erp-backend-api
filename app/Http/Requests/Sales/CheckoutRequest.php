@@ -61,6 +61,8 @@ class CheckoutRequest extends FormRequest
             'lines.*.product_vat' => 'nullable|numeric|min:0',
             'lines.*.discount_given' => 'nullable|numeric|min:0',
             'lines.*.on_wholesale_retail' => 'nullable|boolean',
+            'lines.*.retail_measure_level' => 'nullable|in:full,middle',
+            'lines.*.retail_quantity_unit' => 'nullable|in:small,middle,full',
             'lines.*.amount' => 'nullable|numeric|min:0',
             'order_discount' => 'nullable|numeric|min:0',
             'content_revision' => 'nullable|integer|min:1',

@@ -372,6 +372,7 @@ CREATE TABLE retail_package_settings (
     max_uom_measure        VARCHAR(45),
     pricing_tiers          JSON          NULL,
     sell_retail_packages_only BOOLEAN    NOT NULL DEFAULT FALSE,
+    enable_retail_package_quantity_selection BOOLEAN NOT NULL DEFAULT FALSE,
     created_at             TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_product_code (product_code),
     INDEX rps_org_product_idx (organization_id, product_code),
