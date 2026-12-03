@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\V1\BackgroundTaskController;
 use App\Http\Controllers\Api\V1\Operations\AttendanceMissedPunchesController;
 use App\Http\Controllers\Api\V1\Operations\AttendanceClockController;
 use App\Http\Controllers\Api\V1\Operations\CompanyPremisesController;
+use App\Http\Controllers\Api\V1\Operations\BranchStockTransferController;
 use App\Http\Controllers\Api\V1\BranchController;
 use App\Http\Controllers\Api\V1\CartLineController;
 use App\Http\Controllers\Api\V1\CategoryController;
@@ -1573,6 +1574,8 @@ Route::prefix('v1')->group(function () {
             Route::get('products/group-counts', [ProductController::class, 'groupCounts'])
                 ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view']);
             Route::get('products/generate-code', [ProductController::class, 'generateCode'])
+                ->middleware(['erp.permission:products.manage']);
+            Route::post('products/assign-unassigned-branch', [BranchStockTransferController::class, 'assignUnassignedProducts'])
                 ->middleware(['erp.permission:products.manage']);
             Route::post('products/import-batch', [ProductImportController::class, 'store'])
                 ->middleware(['erp.permission:products.manage']);

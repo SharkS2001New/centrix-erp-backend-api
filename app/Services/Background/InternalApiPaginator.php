@@ -141,6 +141,9 @@ class InternalApiPaginator
     ): array {
         $normalizedPath = $this->assertAllowedPath($path);
         $searchParams = ReportExportSearchParams::sanitize($searchParams);
+        if (rtrim($normalizedPath, '/') === '/products') {
+            $searchParams['status'] = 'active';
+        }
         $perPage = $perPage ?? (int) config('background.fetch_per_page', self::BACKGROUND_PER_PAGE);
         $maxRows = $maxRows ?? (int) config('background.max_fetch_rows', 50_000);
         $token = $this->createBackgroundToken($user, $userMembershipId);
@@ -228,6 +231,9 @@ class InternalApiPaginator
     ): array {
         $normalizedPath = $this->assertAllowedPath($path);
         $searchParams = ReportExportSearchParams::sanitize($searchParams);
+        if (rtrim($normalizedPath, '/') === '/products') {
+            $searchParams['status'] = 'active';
+        }
         $perPage = $perPage ?? (int) config('background.fetch_per_page', self::BACKGROUND_PER_PAGE);
         $maxRows = $maxRows ?? (int) config('background.max_export_rows', 100_000);
         $token = $this->createBackgroundToken($user, $userMembershipId);

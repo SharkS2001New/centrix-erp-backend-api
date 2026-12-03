@@ -32,6 +32,7 @@ class ProductCatalogExportFetcher
         ?BackgroundTask $cancelTask = null,
     ): array {
         $searchParams = ReportExportSearchParams::sanitize($searchParams);
+        $searchParams['status'] = 'active';
         $perPage = min($perPage ?? (int) config('background.fetch_per_page', 500), 200);
         $maxRows = $maxRows ?? (int) config('background.max_export_rows', 100_000);
 

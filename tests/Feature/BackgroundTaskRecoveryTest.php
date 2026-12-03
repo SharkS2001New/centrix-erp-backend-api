@@ -112,10 +112,12 @@ class BackgroundTaskRecoveryTest extends TestCase
         $this->assertSame($branch->id, $task->payload['search_params']['branch_id']);
     }
 
-    public function test_product_catalog_export_job_completes(): void
+    public function test_product_catalog_export_includes_only_active_products(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
-        $productCode = 'EXPORT-'.Str::upper(Str::random(8));
+        $exportPrefix = 'EXPORT-'.Str::upper(Str::random(8));
+        $productCode = $exportPrefix.'-ACTIVE';
+        $deletedProductCode = $exportPrefix.'-DELETED';
         Product::query()->create([
             'product_code' => $productCode,
             'product_name' => 'Export verification product',
@@ -127,6 +129,18 @@ class BackgroundTaskRecoveryTest extends TestCase
             'organization_id' => (int) $admin->organization_id,
             'branch_id' => null,
         ]);
+        $deletedProduct = Product::query()->create([
+            'product_code' => $deletedProductCode,
+            'product_name' => 'Deleted export verification product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'discount_percentage' => 0,
+            'vat_id' => 1,
+            'organization_id' => (int) $admin->organization_id,
+            'branch_id' => null,
+        ]);
+        $deletedProduct->delete();
 
         $task = BackgroundTask::createPending(
             'report_export',
@@ -136,7 +150,12 @@ class BackgroundTaskRecoveryTest extends TestCase
                 'format' => 'csv',
                 'filename' => 'products-test',
                 'source' => 'product_catalog',
-                'search_params' => ['q' => $productCode, 'page' => 1, 'per_page' => 25],
+                'search_params' => [
+                    'q' => $exportPrefix,
+                    'status' => 'all',
+                    'page' => 1,
+                    'per_page' => 25,
+                ],
                 'columns' => [
                     ['key' => 'product_code', 'label' => 'Code'],
                     ['key' => 'product_name', 'label' => 'Name'],
@@ -155,10 +174,9 @@ class BackgroundTaskRecoveryTest extends TestCase
         $this->assertSame(1, $task->result['row_count'] ?? null);
         $csvPath = storage_path('app/'.$task->result['disk_path']);
         $this->assertFileExists($csvPath);
-        $this->assertStringContainsString(
-            $productCode,
-            file_get_contents($csvPath),
-        );
+        $csv = file_get_contents($csvPath);
+        $this->assertStringContainsString($productCode, $csv);
+        $this->assertStringNotContainsString($deletedProductCode, $csv);
     }
 
     public function test_export_uses_the_tasks_linked_organization_membership(): void

@@ -189,8 +189,7 @@ class BranchStockTransferTest extends TestCase
             ['shop_quantity' => 5, 'store_quantity' => 2],
         );
 
-        $this->postJson('/api/v1/inventory/branch-transfer/products', [
-            'operation' => 'assign_unassigned',
+        $this->postJson('/api/v1/products/assign-unassigned-branch', [
             'to_branch_id' => $toBranch->id,
             'product_codes' => [$productCode],
         ])->assertOk()

@@ -92,13 +92,14 @@ class BranchStockTransferController extends Controller
     public function bulkMoveProducts(Request $request)
     {
         $operation = (string) $request->input('operation', 'move');
+        $maxProducts = $operation === 'assign_unassigned' ? 500 : 100;
         $data = $request->validate([
             'operation' => 'sometimes|in:move,assign_unassigned',
             'from_branch_id' => $operation === 'assign_unassigned'
                 ? 'prohibited'
                 : 'required|integer|different:to_branch_id',
             'to_branch_id' => 'required|integer',
-            'product_codes' => 'required|array|min:1|max:100',
+            'product_codes' => ['required', 'array', 'min:1', 'max:'.$maxProducts],
             'product_codes.*' => 'required|string|max:100|distinct',
         ]);
         $operation = (string) ($data['operation'] ?? 'move');
@@ -343,6 +344,13 @@ class BranchStockTransferController extends Controller
             'stock_transfers' => count($transfers),
             'destination_branch_id' => $toBranchId,
         ]);
+    }
+
+    public function assignUnassignedProducts(Request $request)
+    {
+        $request->merge(['operation' => 'assign_unassigned']);
+
+        return $this->bulkMoveProducts($request);
     }
 
     /** @param  array<string, mixed>  $data */
