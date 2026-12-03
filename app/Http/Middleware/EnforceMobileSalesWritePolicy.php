@@ -30,8 +30,8 @@ class EnforceMobileSalesWritePolicy
         }
 
         $path = $this->apiPath($request);
-        $card = $this->cardForPath($path, $request);
-        if ($card === null) {
+        $cards = $this->cardForPath($path, $request);
+        if ($cards === null) {
             if ($this->isSafeMethod($request)) {
                 return $next($request);
             }
@@ -45,14 +45,22 @@ class EnforceMobileSalesWritePolicy
             'update' => 'edit',
             default => $action,
         };
-        $permission = "centrix_as_mobile.{$card}_card.{$permissionAction}";
         $organization = $user->organization;
         $gate = $organization
             ? $this->erpContext->gateForOrganization($organization)
             : null;
 
-        if (! $this->permissions->hasPermission($user, $permission, $gate)) {
-            return $this->deniedResponse($card, $action);
+        $allowedCard = null;
+        foreach ($cards as $card) {
+            $permission = "centrix_as_mobile.{$card}_card.{$permissionAction}";
+            if ($this->permissions->hasPermission($user, $permission, $gate)) {
+                $allowedCard = $card;
+                break;
+            }
+        }
+
+        if ($allowedCard === null) {
+            return $this->deniedResponse($cards[0] ?? null, $action);
         }
 
         $request->attributes->set('centrix_as_mobile_card_user_id', (int) $user->getKey());
@@ -138,76 +146,98 @@ class EnforceMobileSalesWritePolicy
             : $path;
     }
 
-    protected function cardForPath(string $path, Request $request): ?string
+    protected function cardForPath(string $path, Request $request): ?array
     {
+        if (str_starts_with($path, 'spa/')) {
+            $spaCards = match (true) {
+                preg_match('#^spa/services(?:/|$)#', $path) === 1 => ['products', 'orders', 'queue'],
+                preg_match('#^spa/resources(?:/|$)#', $path) === 1 => ['orders', 'queue', 'staff'],
+                preg_match('#^spa/staff(?:/|$)#', $path) === 1 => ['orders', 'queue', 'staff'],
+                preg_match('#^spa/appointments(?:/|$)#', $path) === 1 => ['orders'],
+                preg_match('#^spa/queue(?:/|$)#', $path) === 1 => ['queue'],
+                default => [],
+            };
+
+            if (! $this->isSafeMethod($request)) {
+                if (preg_match('#^spa/services(?:/|$)#', $path) === 1) {
+                    return ['products'];
+                }
+                if (preg_match('#^spa/resources(?:/|$)#', $path) === 1) {
+                    return ['staff'];
+                }
+            }
+
+            return $spaCards === [] ? null : $spaCards;
+        }
+
         if (
             preg_match('#^mobile/orders/[^/]+/returns(?:/|$)#', $path) === 1
             || preg_match('#^sales/[^/]+/returns(?:/|$)#', $path) === 1
             || $this->hasPrefix($path, ['returns', 'sales/returns'])
         ) {
-            return 'returns';
+            return ['returns'];
         }
 
         if (
             preg_match('#^customers/[^/]+/payments(?:/|$)#', $path) === 1
             || in_array($path, ['customer-invoice-payments'], true)
         ) {
-            return 'repayment';
+            return ['repayment'];
         }
 
         if (
             preg_match('#^(?:sales/(?:carts|order-numbers)(?:/|$)|orders(?:/|$)|mobile/orders(?:/|$))#', $path) === 1
         ) {
-            return 'orders';
+            return ['orders'];
         }
 
         if (
             preg_match('#^(?:sales/[^/]+/payments(?:/|$)|sale-payments(?:/|$))#', $path) === 1
         ) {
-            return 'reprint';
+            return ['reprint'];
         }
 
         if (preg_match('#^pos/sessions/[^/]+/expenses(?:/|$)#', $path) === 1) {
-            return 'expenses';
+            return ['expenses'];
         }
 
         if (
             preg_match('#^(?:pos/sessions(?:/|$)|tills(?:/|$)|hospitality/pos/checks(?:/|$))#', $path) === 1
         ) {
-            return 'sales';
+            return ['sales'];
         }
 
         if (preg_match('#^products/[^/]+/(?:stock|reconcile)(?:/|$)#', $path) === 1) {
-            return 'stock';
+            return ['stock'];
         }
 
         if (preg_match('#^suppliers/[^/]+/payments(?:/|$)#', $path) === 1) {
-            return 'purchases';
+            return ['purchases'];
         }
 
         if ($this->hasPrefix($path, ['products', 'categories', 'uoms', 'retail-package-settings', 'serialized-inventory'])) {
-            return 'products';
+            return ['products'];
         }
         if ($this->hasPrefix($path, ['suppliers', 'reference/suppliers'])) {
-            return 'suppliers';
+            return ['suppliers'];
         }
         if ($this->hasPrefix($path, ['customers', 'mobile/customers'])) {
-            return 'customers';
+            return ['customers'];
         }
         if ($this->hasPrefix($path, ['shop-debtors'])) {
-            return 'debtors';
+            return ['debtors'];
         }
         if ($this->hasPrefix($path, ['expenses'])) {
-            return 'expenses';
+            return ['expenses'];
         }
         if ($this->hasPrefix($path, ['purchase-orders', 'purchases', 'purchase-invoices'])) {
-            return 'purchases';
+            return ['purchases'];
         }
         if ($this->hasPrefix($path, ['stock-receipts', 'receipts', 'inventory/receipts'])) {
-            return 'receive_stock';
+            return ['receive_stock'];
         }
         if ($this->hasPrefix($path, ['stock-takes', 'stock-take', 'inventory/stock-take'])) {
-            return 'stock_take';
+            return ['stock_take'];
         }
         if ($this->hasPrefix($path, [
             'stock',
@@ -217,24 +247,24 @@ class EnforceMobileSalesWritePolicy
             'inventory/transfers',
             'inventory/damages',
         ])) {
-            return 'stock';
+            return ['stock'];
         }
         if ($this->hasPrefix($path, ['returns', 'sales/returns'])) {
-            return 'returns';
+            return ['returns'];
         }
         if ($this->hasPrefix($path, ['reports', 'end-of-day'])) {
-            return 'reports';
+            return ['reports'];
         }
         if ($this->hasPrefix($path, ['kra'])) {
-            return 'sales';
+            return ['sales'];
         }
         if ($this->hasPrefix($path, ['sales'])) {
             return $path === 'sales' && strtoupper($request->method()) !== 'GET'
-                ? 'sales'
-                : 'reprint';
+                ? ['sales']
+                : ['reprint'];
         }
         if ($this->hasPrefix($path, ['spa', 'appointments'])) {
-            return 'orders';
+            return ['orders'];
         }
 
         return null;

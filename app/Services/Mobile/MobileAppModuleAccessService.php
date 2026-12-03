@@ -19,6 +19,8 @@ class MobileAppModuleAccessService
         'products' => 'centrix_as_mobile.products_card.view',
         'suppliers' => 'centrix_as_mobile.suppliers_card.view',
         'orders' => 'centrix_as_mobile.orders_card.view',
+        'queue' => 'centrix_as_mobile.queue_card.view',
+        'staff' => 'centrix_as_mobile.staff_card.view',
         'debtors' => 'centrix_as_mobile.debtors_card.view',
         'sales' => 'centrix_as_mobile.sales_card.view',
         'end_of_day' => 'centrix_as_mobile.end_of_day_card.view',
@@ -106,9 +108,14 @@ class MobileAppModuleAccessService
             }
         }
 
-        $industry = IndustryRegistry::isHospitality($gate->organization()?->deployment_profile)
-            ? 'hospitality'
-            : 'commerce';
+        $profileIndustry = IndustryRegistry::industryForProfile(
+            (string) $gate->organization()?->deployment_profile,
+        );
+        $industry = match ($profileIndustry) {
+            'hospitality' => 'hospitality',
+            'spa' => 'spa',
+            default => 'commerce',
+        };
         $homeModules = $this->homeModulesForUser($user, $gate, $salesUserAllowed);
 
         return [
@@ -130,6 +137,7 @@ class MobileAppModuleAccessService
                 $homeModules,
                 $sales,
                 $industry === 'hospitality',
+                $industry === 'spa',
                 $this->permissions->directPermissionMapForUser($user, $gate),
             ),
         ];
@@ -147,6 +155,7 @@ class MobileAppModuleAccessService
         array $homeModules,
         array $sales,
         bool $isHospitality,
+        bool $isSpa,
         array $permissionMap,
     ): array {
         $salesSettings = $gate->moduleSettings('sales');
@@ -182,10 +191,16 @@ class MobileAppModuleAccessService
                 : 'Sales are disabled for this organization.',
             userDisabledMessage: 'Your account is not authorized for CentrixAsMobile modules.',
         );
+        $spaModule = $this->modulePayload(
+            orgEnabled: $isSpa && $gate->enabled('spa'),
+            userAllowed: true,
+            orgDisabledMessage: 'Spa services are disabled for this organization.',
+            userDisabledMessage: 'Your account is not authorized for CentrixAsMobile modules.',
+        );
         $definitions = [
-            'products' => [$homeModules['menu_items'] ?? [], 'Products'],
+            'products' => [$isSpa ? $spaModule : ($homeModules['menu_items'] ?? []), 'Products'],
             'suppliers' => [$homeModules['vendors'] ?? [], 'Suppliers'],
-            'orders' => [$homeModules['orders'] ?? [], 'Orders'],
+            'orders' => [$isSpa ? $spaModule : ($homeModules['orders'] ?? []), 'Orders'],
             'debtors' => [$debtors, 'Debtors'],
             'sales' => [$sales, 'Sales'],
             'end_of_day' => [$homeModules['reports'] ?? [], 'End of day'],
@@ -197,10 +212,14 @@ class MobileAppModuleAccessService
             'expenses' => [$homeModules['expenses'] ?? [], 'Expenses'],
             'reconciliation' => [$homeModules['stock_count'] ?? [], 'Stock reconciliation'],
             'stock_take' => [$homeModules['stock_count'] ?? [], 'Stock take'],
-            'customers' => [$guestModule, 'Customers'],
+            'customers' => [$isSpa ? $spaModule : $guestModule, 'Customers'],
             'reports' => [$homeModules['reports'] ?? [], 'Reports'],
             'repayment' => [$repayment, 'Repayments'],
         ];
+        if ($isSpa) {
+            $definitions['queue'] = [$spaModule, 'Queue'];
+            $definitions['staff'] = [$spaModule, 'Staff'];
+        }
 
         $cards = [];
         foreach ($definitions as $key => [$module, $label]) {

@@ -271,6 +271,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('transfer/request', [StockTransferController::class, 'requestTransfer']);
         Route::get('branch-transfers', [BranchStockTransferController::class, 'index']);
         Route::post('branch-transfer', [BranchStockTransferController::class, 'store']);
+        Route::post('branch-transfer/products', [BranchStockTransferController::class, 'bulkMoveProducts'])
+            ->middleware('erp.permission:products.manage');
         Route::post('returns', [ReturnOperationsController::class, 'store']);
     });
 

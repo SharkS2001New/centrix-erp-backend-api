@@ -115,6 +115,81 @@ class MobileAppModuleAccessTest extends TestCase
         $this->assertFalse($payload['home_cards']['stock']['accessible']);
     }
 
+    public function test_spa_dashboard_cards_use_spa_entitlement_and_individual_card_grants(): void
+    {
+        PermissionMatrixService::ensure();
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $org = Organization::findOrFail($admin->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_mobile_orders' => true,
+            'enable_centrix_as_mobile' => true,
+            'as_mobile_home_cards' => [
+                'products' => true,
+                'orders' => true,
+                'customers' => true,
+                'queue' => true,
+                'staff' => true,
+            ],
+        ]);
+        $modules = config('erp.profiles.spa_kinyozi.modules');
+        $org->forceFill([
+            'deployment_profile' => 'spa_kinyozi',
+            'enabled_modules' => $modules,
+            'module_settings' => $settings,
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+
+        $role = Role::query()->create([
+            'role_name' => 'Spa Mobile Cards '.uniqid(),
+            'scope' => 'branch',
+            'is_active' => true,
+        ]);
+        $permissionIds = Permission::query()
+            ->whereIn('permission_code', [
+                'centrix_as_mobile.app.access',
+                'centrix_as_mobile.products_card.view',
+                'centrix_as_mobile.orders_card.view',
+                'centrix_as_mobile.customers_card.view',
+                'centrix_as_mobile.queue_card.view',
+            ])
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $this->assertCount(5, $permissionIds);
+        foreach ($permissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
+
+        $user = User::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $role->id,
+            'username' => 'spa_mobile_cards_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Spa Mobile Card User',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+
+        $gate = app(ErpContext::class)->gateForUser($user);
+        $cards = app(MobileAppModuleAccessService::class)
+            ->capabilitiesForUser($user, $gate)['home_cards'];
+
+        foreach (['products', 'orders', 'customers', 'queue'] as $card) {
+            $this->assertTrue($cards[$card]['accessible'], "{$card} card should be accessible.");
+        }
+        $this->assertTrue($cards['staff']['org_enabled']);
+        $this->assertFalse($cards['staff']['accessible']);
+        $this->assertTrue($gate->enabled('customers_suppliers'));
+    }
+
     public function test_mobile_user_and_role_admin_apis_require_an_organization_admin(): void
     {
         PermissionMatrixService::ensure();

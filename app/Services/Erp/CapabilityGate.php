@@ -102,6 +102,7 @@ class CapabilityGate
         }
 
         return $moduleKey === 'admin'
+            || $moduleKey === 'customers_suppliers'
             || $moduleKey === 'hr_payroll'
             || str_starts_with($moduleKey, 'hr_payroll.');
     }

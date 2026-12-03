@@ -12,6 +12,7 @@ class BranchStockTransfer extends Model
     use HasFactory;
 
     protected $table = 'branch_stock_transfers';
+    public $timestamps = false;
 
     protected $fillable = [
         'organization_id',

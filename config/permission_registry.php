@@ -73,6 +73,8 @@ return [
                 'products_card' => ['label' => 'Products card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'suppliers_card' => ['label' => 'Suppliers card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'orders_card' => ['label' => 'Orders card', 'actions' => ['view', 'create', 'edit', 'delete']],
+                'queue_card' => ['label' => 'Queue card', 'actions' => ['view', 'create', 'edit', 'delete']],
+                'staff_card' => ['label' => 'Staff card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'debtors_card' => ['label' => 'Debtors card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'sales_card' => ['label' => 'Sales card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'end_of_day_card' => ['label' => 'End of day card', 'actions' => ['view', 'create', 'edit', 'delete']],
@@ -349,6 +351,7 @@ return [
             'label' => 'SPA, Salon & Kinyozi',
             'features' => [
                 'services' => ['label' => 'Services', 'actions' => ['view', 'create', 'edit']],
+                'staff' => ['label' => 'Staff', 'actions' => ['view']],
                 'resources' => ['label' => 'Chairs, stations & rooms', 'actions' => ['view', 'create', 'edit']],
                 'appointments' => ['label' => 'Appointments', 'actions' => ['view', 'create', 'edit']],
                 'queue' => ['label' => 'Walk-in queue', 'actions' => ['view', 'create', 'edit']],

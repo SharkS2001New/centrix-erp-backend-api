@@ -6,6 +6,7 @@ use App\Models\Branch;
 use App\Models\BranchStockTransfer;
 use App\Models\CurrentStock;
 use App\Models\Product;
+use App\Models\StockReservation;
 use App\Models\User;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
@@ -81,6 +82,147 @@ class BranchStockTransferTest extends TestCase
             'branch_id' => $fromBranch->id,
             'reference_type' => 'branch_transfer',
             'reference_id' => $record->id,
+        ]);
+    }
+
+    public function test_bulk_product_move_assigns_destination_and_transfers_source_locations(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+
+        $fromBranchId = (int) $user->branch_id;
+        $toBranch = Branch::query()->create([
+            'organization_id' => $user->organization_id,
+            'branch_code' => 'BULKMOVE',
+            'branch_name' => 'Bulk Move Destination',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $productCode = 'BULKMOVE001';
+        Product::query()->create([
+            'product_code' => $productCode,
+            'product_name' => 'Bulk Move Item',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'discount_percentage' => 0,
+            'vat_id' => 1,
+            'organization_id' => $user->organization_id,
+            'branch_id' => $fromBranchId,
+            'manage_stock' => true,
+        ]);
+        CurrentStock::updateOrCreate(
+            ['product_code' => $productCode, 'branch_id' => $fromBranchId],
+            ['shop_quantity' => 12, 'store_quantity' => 3],
+        );
+        CurrentStock::updateOrCreate(
+            ['product_code' => $productCode, 'branch_id' => $toBranch->id],
+            ['shop_quantity' => 2, 'store_quantity' => 7],
+        );
+
+        $this->postJson('/api/v1/inventory/branch-transfer/products', [
+            'from_branch_id' => $fromBranchId,
+            'to_branch_id' => $toBranch->id,
+            'product_codes' => [$productCode],
+        ])->assertOk()
+            ->assertJsonPath('moved_products', 1)
+            ->assertJsonPath('stock_transfers', 2)
+            ->assertJsonPath('destination_branch_id', $toBranch->id);
+
+        $this->assertSame(
+            (int) $toBranch->id,
+            (int) Product::query()
+                ->where('organization_id', $user->organization_id)
+                ->where('product_code', $productCode)
+                ->value('branch_id'),
+        );
+        $this->assertSame(
+            0.0,
+            (float) CurrentStock::query()
+                ->where('product_code', $productCode)
+                ->where('branch_id', $fromBranchId)
+                ->value('shop_quantity'),
+        );
+        $this->assertSame(
+            0.0,
+            (float) CurrentStock::query()
+                ->where('product_code', $productCode)
+                ->where('branch_id', $fromBranchId)
+                ->value('store_quantity'),
+        );
+        $destinationStock = CurrentStock::query()
+            ->where('product_code', $productCode)
+            ->where('branch_id', $toBranch->id)
+            ->firstOrFail();
+        $this->assertSame(14.0, (float) $destinationStock->shop_quantity);
+        $this->assertSame(10.0, (float) $destinationStock->store_quantity);
+    }
+
+    public function test_bulk_product_move_rejects_products_with_active_reservations(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+
+        $fromBranchId = (int) $user->branch_id;
+        $toBranch = Branch::query()->create([
+            'organization_id' => $user->organization_id,
+            'branch_code' => 'BULKRES',
+            'branch_name' => 'Bulk Reservation Destination',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $productCode = 'BULKRES001';
+        Product::query()->create([
+            'product_code' => $productCode,
+            'product_name' => 'Reserved Bulk Item',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'discount_percentage' => 0,
+            'vat_id' => 1,
+            'organization_id' => $user->organization_id,
+            'branch_id' => $fromBranchId,
+            'manage_stock' => true,
+        ]);
+        CurrentStock::updateOrCreate(
+            ['product_code' => $productCode, 'branch_id' => $fromBranchId],
+            ['shop_quantity' => 10, 'store_quantity' => 0],
+        );
+        StockReservation::query()->create([
+            'organization_id' => $user->organization_id,
+            'branch_id' => $fromBranchId,
+            'product_code' => $productCode,
+            'stock_location' => 'shop',
+            'quantity' => 2,
+            'reserved_by' => $user->id,
+            'expires_at' => now()->addMinutes(10),
+        ]);
+
+        $this->postJson('/api/v1/inventory/branch-transfer/products', [
+            'from_branch_id' => $fromBranchId,
+            'to_branch_id' => $toBranch->id,
+            'product_codes' => [$productCode],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['product_codes']);
+
+        $this->assertSame(
+            $fromBranchId,
+            (int) Product::query()
+                ->where('organization_id', $user->organization_id)
+                ->where('product_code', $productCode)
+                ->value('branch_id'),
+        );
+        $this->assertSame(
+            10.0,
+            (float) CurrentStock::query()
+                ->where('product_code', $productCode)
+                ->where('branch_id', $fromBranchId)
+                ->value('shop_quantity'),
+        );
+        $this->assertDatabaseMissing('branch_stock_transfers', [
+            'product_code' => $productCode,
+            'from_branch_id' => $fromBranchId,
+            'to_branch_id' => $toBranch->id,
         ]);
     }
 }

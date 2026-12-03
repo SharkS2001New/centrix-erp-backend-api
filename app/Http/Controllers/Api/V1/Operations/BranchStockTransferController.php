@@ -7,7 +7,9 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Inventory\BranchStockTransferRequest;
 use App\Models\Branch;
 use App\Models\BranchStockTransfer;
+use App\Models\CurrentStock;
 use App\Models\Product;
+use App\Models\StockReservation;
 use App\Models\User;
 use App\Services\Auth\UserAccessService;
 use App\Services\Audit\OperationalAuditService;
@@ -15,6 +17,7 @@ use App\Services\Notifications\AdminNotificationService;
 use App\Services\Notifications\InAppNotificationEvents;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 
 class BranchStockTransferController extends Controller
@@ -84,6 +87,218 @@ class BranchStockTransferController extends Controller
         ], InAppNotificationEvents::STOCK_TRANSFER);
 
         return response()->json($result, 201);
+    }
+
+    public function bulkMoveProducts(Request $request)
+    {
+        $data = $request->validate([
+            'from_branch_id' => 'required|integer',
+            'to_branch_id' => 'required|integer|different:from_branch_id',
+            'product_codes' => 'required|array|min:1|max:100',
+            'product_codes.*' => 'required|string|max:100|distinct',
+        ]);
+
+        $user = $request->user();
+        $access = app(UserAccessService::class);
+        $organizationId = (int) ($user->organization_id ?? 0);
+        if ($organizationId <= 0 || ! $access->isOrgWide($user)) {
+            abort(403, 'Only organization-wide users can move products between branches.');
+        }
+
+        $fromBranchId = (int) $data['from_branch_id'];
+        $toBranchId = (int) $data['to_branch_id'];
+        $branches = Branch::query()
+            ->where('organization_id', $organizationId)
+            ->whereIn('id', [$fromBranchId, $toBranchId])
+            ->where('is_active', true)
+            ->get()
+            ->keyBy('id');
+        if ($branches->count() !== 2) {
+            throw ValidationException::withMessages([
+                'to_branch_id' => ['Choose active source and destination branches in your organization.'],
+            ]);
+        }
+
+        $access->assertBranchAccess($user, $fromBranchId);
+        $access->assertBranchAccess($user, $toBranchId);
+
+        $productCodes = collect($data['product_codes'])
+            ->map(fn ($code) => trim((string) $code))
+            ->filter()
+            ->unique()
+            ->sort()
+            ->values()
+            ->all();
+        if ($productCodes === []) {
+            throw ValidationException::withMessages([
+                'product_codes' => ['Select at least one product.'],
+            ]);
+        }
+
+        $branchIds = Branch::query()
+            ->where('organization_id', $organizationId)
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        [$products, $transfers] = DB::transaction(function () use (
+            $user,
+            $organizationId,
+            $fromBranchId,
+            $toBranchId,
+            $productCodes,
+            $branchIds,
+        ): array {
+            $products = Product::query()
+                ->where('organization_id', $organizationId)
+                ->whereNull('deleted_at')
+                ->whereIn('product_code', $productCodes)
+                ->orderBy('product_code')
+                ->lockForUpdate()
+                ->get();
+
+            if ($products->count() !== count($productCodes)) {
+                throw ValidationException::withMessages([
+                    'product_codes' => ['One or more selected products are unavailable. Refresh the catalogue and try again.'],
+                ]);
+            }
+
+            $serializedProducts = $products
+                ->filter(fn (Product $product) => (bool) $product->track_imei)
+                ->pluck('product_code')
+                ->all();
+            if ($serializedProducts !== []) {
+                throw ValidationException::withMessages([
+                    'product_codes' => [
+                        'IMEI-tracked products must be moved through serialized stock workflows: '
+                        .implode(', ', $serializedProducts).'.',
+                    ],
+                ]);
+            }
+
+            $lockBranchIds = [$fromBranchId, $toBranchId];
+            sort($lockBranchIds);
+            foreach ($productCodes as $productCode) {
+                foreach ($lockBranchIds as $branchId) {
+                    $this->lockCurrentStockForUpdate($productCode, $branchId);
+                }
+            }
+
+            $stockRows = CurrentStock::query()
+                ->whereIn('branch_id', $branchIds)
+                ->whereIn('product_code', $productCodes)
+                ->orderBy('branch_id')
+                ->orderBy('product_code')
+                ->lockForUpdate()
+                ->get();
+
+            $hasActiveReservations = StockReservation::query()
+                ->where('organization_id', $organizationId)
+                ->whereIn('branch_id', $branchIds)
+                ->whereIn('product_code', $productCodes)
+                ->whereNull('released_at')
+                ->where(function ($query) {
+                    $query->whereNull('expires_at')
+                        ->orWhere('expires_at', '>', now());
+                })
+                ->exists();
+            if ($hasActiveReservations) {
+                throw ValidationException::withMessages([
+                    'product_codes' => ['At least one selected product has active stock reservations. Clear the reservations before moving products.'],
+                ]);
+            }
+
+            $blockedCodes = [];
+            foreach ($stockRows as $stock) {
+                $shop = (float) $stock->shop_quantity;
+                $store = (float) $stock->store_quantity;
+                if ($shop < -0.0001 || $store < -0.0001) {
+                    $blockedCodes[] = (string) $stock->product_code;
+                }
+            }
+            if ($blockedCodes !== []) {
+                throw ValidationException::withMessages([
+                    'product_codes' => [
+                        'Resolve negative stock balances before moving these products: '
+                        .implode(', ', array_values(array_unique($blockedCodes))).'.',
+                    ],
+                ]);
+            }
+
+            $stockByCode = $stockRows->keyBy(
+                fn (CurrentStock $stock) => $stock->product_code.'|'.$stock->branch_id,
+            );
+            $transferRecords = [];
+            foreach ($productCodes as $productCode) {
+                $stock = $stockByCode->get($productCode.'|'.$fromBranchId);
+                if (! $stock) {
+                    continue;
+                }
+                foreach (['shop', 'store'] as $location) {
+                    $quantity = (float) ($location === 'shop'
+                        ? $stock->shop_quantity
+                        : $stock->store_quantity);
+                    if ($quantity <= 0.0001) {
+                        continue;
+                    }
+
+                    $transferRecords[] = $this->transferBetweenBranches([
+                        'from_branch_id' => $fromBranchId,
+                        'to_branch_id' => $toBranchId,
+                        'product_code' => $productCode,
+                        'quantity' => $quantity,
+                        'from_location' => $location,
+                        'to_location' => $location,
+                        'notes' => 'Bulk product branch move',
+                    ], $user);
+                }
+            }
+
+            foreach ($products as $product) {
+                $keyName = $product->getKeyName();
+                $product->setKeyName('id');
+                try {
+                    $product->forceFill([
+                        'branch_id' => $toBranchId,
+                        'updated_by' => $user->id,
+                    ])->save();
+                } finally {
+                    $product->setKeyName($keyName);
+                }
+            }
+
+            return [$products, $transferRecords];
+        });
+
+        foreach ($transfers as $transfer) {
+            app(OperationalAuditService::class)->logStockMovement($user, 'branch_transfer', [
+                'transfer_id' => (int) $transfer->id,
+                'product_code' => (string) $transfer->product_code,
+                'from_branch_id' => (int) $transfer->from_branch_id,
+                'to_branch_id' => (int) $transfer->to_branch_id,
+                'from_location' => (string) $transfer->from_location,
+                'to_location' => (string) $transfer->to_location,
+                'quantity' => (float) $transfer->quantity,
+            ]);
+        }
+
+        if ($transfers !== []) {
+            app(AdminNotificationService::class)->notifyPermission($user, 'inventory.manage', [
+                'type' => 'info',
+                'severity' => 'warning',
+                'title' => 'Bulk product branch move posted',
+                'message' => ($user->full_name ?: $user->username)
+                    .' moved stock for '.count($productCodes).' products to branch '
+                    .($branches[$toBranchId]->branch_name ?? $toBranchId).'.',
+                'action_url' => '/inventory/transfers',
+            ], InAppNotificationEvents::STOCK_TRANSFER);
+        }
+
+        return response()->json([
+            'moved_products' => $products->count(),
+            'stock_transfers' => count($transfers),
+            'destination_branch_id' => $toBranchId,
+        ]);
     }
 
     /** @param  array<string, mixed>  $data */

@@ -741,7 +741,7 @@ Route::prefix('v1')->group(function () {
             Route::get('appointments', [SpaController::class, 'appointmentList'])
                 ->middleware('erp.permission:spa.appointments.view');
             Route::get('staff', [SpaController::class, 'staffList'])
-                ->middleware('erp.permission:spa.appointments.view');
+                ->middleware('erp.permission:spa.staff.view|spa.appointments.view');
             Route::post('appointments', [SpaController::class, 'appointmentStore'])
                 ->middleware('erp.permission:spa.appointments.create');
             Route::patch('appointments/{appointment}', [SpaController::class, 'appointmentUpdate'])
