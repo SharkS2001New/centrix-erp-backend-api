@@ -1,12 +1,14 @@
 <?php
 namespace App\Models;
 
+use App\Models\Concerns\BelongsToOrganizationProduct;
 use App\Support\OrganizationIdResolver;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 
 class StockReservation extends Model
 {
+    use BelongsToOrganizationProduct;
     use HasFactory;
 
     protected $table = 'stock_reservations';
@@ -34,11 +36,6 @@ class StockReservation extends Model
         'expires_at' => 'datetime',
         'released_at' => 'datetime',
     ];
-
-    public function product()
-    {
-        return $this->belongsTo(Product::class, 'product_code', 'product_code');
-    }
 
     public function sale()
     {

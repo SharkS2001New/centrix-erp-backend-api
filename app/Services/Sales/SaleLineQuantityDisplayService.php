@@ -32,10 +32,7 @@ class SaleLineQuantityDisplayService
         }
 
         $rps = $product->exists
-            ? RetailPackageSetting::query()
-                ->where('organization_id', $product->organization_id)
-                ->where('product_code', $product->product_code)
-                ->first()
+            ? app(RetailPackageSettingRepository::class)->forProduct($product)
             : null;
 
         if ($isRetailLine && $this->productHasRetailTiers($rps)) {

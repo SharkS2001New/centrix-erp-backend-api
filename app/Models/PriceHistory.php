@@ -1,11 +1,13 @@
 <?php
 namespace App\Models;
 
+use App\Models\Concerns\BelongsToOrganizationProduct;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
 class PriceHistory extends Model
 {
+    use BelongsToOrganizationProduct;
     use HasFactory;
     protected $table = 'price_history';
     public $timestamps = false;
@@ -16,13 +18,9 @@ class PriceHistory extends Model
         'discount_pct',
         'changed_by',
         'organization_id',
+        'branch_id',
         'changed_at',
     ];
-
-    public function product()
-    {
-        return $this->belongsTo(Product::class, 'product_code', 'product_code');
-    }
 
     public function changedByUser()
     {

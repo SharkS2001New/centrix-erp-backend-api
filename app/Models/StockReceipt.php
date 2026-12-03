@@ -2,12 +2,14 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\BelongsToOrganizationProduct;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class StockReceipt extends Model
 {
+    use BelongsToOrganizationProduct;
     use HasFactory;
 
     protected $table = 'stock_receipts';
@@ -38,11 +40,6 @@ class StockReceipt extends Model
     public function receiver(): BelongsTo
     {
         return $this->belongsTo(User::class, 'received_by');
-    }
-
-    public function product(): BelongsTo
-    {
-        return $this->belongsTo(Product::class, 'product_code', 'product_code');
     }
 
     public function getReceivedByNameAttribute(): ?string

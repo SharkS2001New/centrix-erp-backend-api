@@ -7,12 +7,17 @@ use App\Models\CurrentStock;
 use App\Models\Customer;
 use App\Models\Organization;
 use App\Models\Product;
+use App\Models\PriceHistory;
 use App\Models\Role;
 use App\Models\Sale;
+use App\Models\SaleItem;
+use App\Models\StockReceipt;
 use App\Models\User;
 use App\Services\Catalog\ProductCatalogScopeService;
+use App\Services\Auth\UserAccessService;
 use App\Support\SqlLikeSearch;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Http\Request;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -96,6 +101,278 @@ class CentrixTenantIsolationTest extends TestCase
         SqlLikeSearch::applyProductSearch($query, 'Isolation Secret');
 
         $this->assertFalse($query->where('product_code', 'ISO-SECRET-CODE')->exists());
+    }
+
+    public function test_product_scope_fails_closed_without_organization_context(): void
+    {
+        $user = new User([
+            'organization_id' => null,
+            'branch_id' => null,
+            'role_id' => Role::query()->firstOrFail()->id,
+            'username' => 'no_org_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'No Organization User',
+            'is_active' => true,
+            'access_scope' => 'org',
+        ]);
+        $query = Product::query();
+        app(ProductCatalogScopeService::class)->scopeForUser($query, $user);
+
+        $this->assertFalse($query->exists());
+
+        $orgScopedQuery = Product::query();
+        app(UserAccessService::class)->scopeOrganization($orgScopedQuery, $user);
+        $this->assertFalse($orgScopedQuery->exists());
+    }
+
+    public function test_product_relations_resolve_by_organization_and_branch(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        ['org' => $orgB] = $this->createOtherTenant();
+        $sharedCode = 'RELATION-'.uniqid();
+        $orgAProduct = Product::query()->create([
+            'product_code' => $sharedCode,
+            'product_name' => 'Organization A product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'vat_id' => 1,
+            'organization_id' => $admin->organization_id,
+        ]);
+        Product::query()->create([
+            'product_code' => $sharedCode,
+            'product_name' => 'Organization B product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'vat_id' => 1,
+            'organization_id' => $orgB->id,
+        ]);
+        $history = new PriceHistory([
+            'product_code' => $sharedCode,
+            'organization_id' => $admin->organization_id,
+        ]);
+        $resolvedProduct = $history->product()->first();
+        $this->assertSame('Organization A product', $resolvedProduct?->product_name);
+
+        $otherBranch = Branch::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_code' => 'REL-BR-'.substr(uniqid(), -5),
+            'branch_name' => 'Relation Other Branch',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $branchCode = 'BRANCH-RELATION-'.uniqid();
+        $branchProduct = Product::query()->create([
+            'product_code' => $branchCode,
+            'product_name' => 'Other branch product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'vat_id' => 1,
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $otherBranch->id,
+        ]);
+        $foreignBranchReceipt = new StockReceipt([
+            'product_code' => $branchCode,
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $admin->branch_id,
+        ]);
+        $validBranchReceipt = new StockReceipt([
+            'product_code' => $branchCode,
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $otherBranch->id,
+        ]);
+
+        $this->assertNull($foreignBranchReceipt->product()->first());
+        $this->assertSame('Other branch product', $validBranchReceipt->product()->first()?->product_name);
+
+        $branchlessHistory = new PriceHistory([
+            'product_code' => $branchCode,
+            'organization_id' => $admin->organization_id,
+        ]);
+        $foreignBranchHistory = new PriceHistory([
+            'product_code' => $branchCode,
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $admin->branch_id,
+        ]);
+        $validBranchHistory = new PriceHistory([
+            'product_code' => $branchCode,
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $otherBranch->id,
+        ]);
+
+        $this->assertNull($branchlessHistory->product()->first());
+        $this->assertNull($foreignBranchHistory->product()->first());
+        $this->assertSame('Other branch product', $validBranchHistory->product()->first()?->product_name);
+    }
+
+    public function test_price_history_reads_and_writes_are_scoped_by_organization_and_branch(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        ['org' => $orgB, 'branch' => $branchB] = $this->createOtherTenant();
+        $admin->forceFill([
+            'access_scope' => 'branch',
+            'is_admin' => false,
+        ])->save();
+        $otherBranch = Branch::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_code' => 'PRICE-HISTORY-'.substr(uniqid(), -5),
+            'branch_name' => 'Price History Other Branch',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+
+        $createProduct = function (string $code, string $name, int $organizationId, ?int $branchId): Product {
+            return Product::query()->create([
+                'product_code' => $code,
+                'product_name' => $name,
+                'subcategory_id' => 1,
+                'unit_id' => 1,
+                'unit_price' => 10,
+                'discount_percentage' => 0,
+                'vat_id' => 1,
+                'organization_id' => $organizationId,
+                'branch_id' => $branchId,
+            ]);
+        };
+        $globalProduct = $createProduct(
+            'PRICE-HISTORY-GLOBAL-'.uniqid(),
+            'Global Price History Product',
+            $admin->organization_id,
+            null,
+        );
+        $ownBranchProduct = $createProduct(
+            'PRICE-HISTORY-OWN-'.uniqid(),
+            'Own Branch Price History Product',
+            $admin->organization_id,
+            $admin->branch_id,
+        );
+        $otherBranchProduct = $createProduct(
+            'PRICE-HISTORY-OTHER-'.uniqid(),
+            'Other Branch Price History Product',
+            $admin->organization_id,
+            $otherBranch->id,
+        );
+        $foreignProduct = $createProduct(
+            'PRICE-HISTORY-FOREIGN-'.uniqid(),
+            'Foreign Tenant Price History Product',
+            $orgB->id,
+            $branchB->id,
+        );
+
+        $createHistory = function (Product $product) use ($admin): PriceHistory {
+            return PriceHistory::query()->create([
+                'product_code' => $product->product_code,
+                'unit_price' => 10,
+                'cost_price' => 8,
+                'changed_by' => $admin->id,
+                'organization_id' => $product->organization_id,
+                'branch_id' => $product->branch_id,
+                'changed_at' => now(),
+            ]);
+        };
+        $createHistory($globalProduct);
+        $ownBranchHistory = $createHistory($ownBranchProduct);
+        $otherBranchHistory = $createHistory($otherBranchProduct);
+        $createHistory($foreignProduct);
+
+        Sanctum::actingAs($admin);
+
+        $historyRows = collect($this->getJson('/api/v1/price-history?per_page=100')
+            ->assertOk()
+            ->json('data'));
+        $visibleCodes = $historyRows->pluck('product_code')->all();
+        $visibleNames = $historyRows->pluck('product.product_name')->all();
+
+        $this->assertContains($globalProduct->product_code, $visibleCodes);
+        $this->assertContains($ownBranchProduct->product_code, $visibleCodes);
+        $this->assertNotContains($otherBranchProduct->product_code, $visibleCodes);
+        $this->assertNotContains($foreignProduct->product_code, $visibleCodes);
+        $this->assertNotContains('Foreign Tenant Price History Product', $visibleNames);
+
+        $this->putJson('/api/v1/price-history/'.$otherBranchHistory->id, ['unit_price' => 20])
+            ->assertNotFound();
+        $this->putJson('/api/v1/price-history/'.$ownBranchHistory->id, [
+            'product_code' => $globalProduct->product_code,
+        ])->assertUnprocessable();
+        $this->assertDatabaseHas('price_history', [
+            'id' => $ownBranchHistory->id,
+            'product_code' => $ownBranchProduct->product_code,
+            'branch_id' => $admin->branch_id,
+        ]);
+        $this->postJson('/api/v1/price-history', [
+            'product_code' => $otherBranchProduct->product_code,
+            'unit_price' => 20,
+            'cost_price' => 15,
+        ])->assertUnprocessable();
+    }
+
+    public function test_eager_loaded_sale_item_products_are_scoped_by_parent_sale_tenant(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        ['org' => $orgB, 'branch' => $branchB, 'user' => $userB] = $this->createOtherTenant();
+        $code = 'SALE-RELATION-'.uniqid();
+        Product::query()->create([
+            'product_code' => $code,
+            'product_name' => 'Tenant A sale product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'vat_id' => 1,
+            'organization_id' => $admin->organization_id,
+        ]);
+        Product::query()->create([
+            'product_code' => $code,
+            'product_name' => 'Tenant B sale product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'vat_id' => 1,
+            'organization_id' => $orgB->id,
+        ]);
+        $saleA = Sale::query()->create([
+            'order_num' => random_int(10000000, 99999999),
+            'branch_id' => $admin->branch_id,
+            'organization_id' => $admin->organization_id,
+            'channel' => 'mobile',
+            'cashier_id' => $admin->id,
+            'status' => 'completed',
+            'payment_status' => 'paid',
+            'order_total' => 10,
+            'amount_paid' => 10,
+        ]);
+        $saleB = Sale::query()->create([
+            'order_num' => random_int(10000000, 99999999),
+            'branch_id' => $branchB->id,
+            'organization_id' => $orgB->id,
+            'channel' => 'mobile',
+            'cashier_id' => $userB->id,
+            'status' => 'completed',
+            'payment_status' => 'paid',
+            'order_total' => 10,
+            'amount_paid' => 10,
+        ]);
+        foreach ([$saleA, $saleB] as $sale) {
+            SaleItem::query()->create([
+                'sale_id' => $sale->id,
+                'product_code' => $code,
+                'product_name' => $code,
+                'quantity' => 1,
+                'uom' => 'piece',
+                'selling_price' => 10,
+                'amount' => 10,
+            ]);
+        }
+
+        $items = SaleItem::query()
+            ->with('product')
+            ->whereIn('sale_id', [$saleA->id, $saleB->id])
+            ->get()
+            ->keyBy('sale_id');
+
+        $this->assertSame('Tenant A sale product', $items[$saleA->id]->product?->product_name);
+        $this->assertSame('Tenant B sale product', $items[$saleB->id]->product?->product_name);
     }
 
     public function test_customer_search_is_scoped_to_authenticated_organization(): void

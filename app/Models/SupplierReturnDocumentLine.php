@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Relations\BelongsToProductByParent;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -33,8 +34,18 @@ class SupplierReturnDocumentLine extends Model
         return $this->belongsTo(SupplierReturnDocument::class, 'document_id');
     }
 
-    public function product(): BelongsTo
+    public function product(): BelongsToProductByParent
     {
-        return $this->belongsTo(Product::class, 'product_code', 'product_code');
+        $product = $this->newRelatedInstance(Product::class);
+
+        return new BelongsToProductByParent(
+            $product->newQuery(),
+            $this,
+            'product_code',
+            'product_code',
+            'product',
+            'supplier_return_documents',
+            'document_id',
+        );
     }
 }

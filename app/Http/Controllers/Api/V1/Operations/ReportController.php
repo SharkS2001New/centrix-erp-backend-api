@@ -3163,6 +3163,7 @@ class ReportController extends Controller
         $perPage = min(max((int) ($filters['per_page'] ?? 200), 1), 200);
         $page = max((int) $request->input('page', 1), 1);
         $orgId = app(UserAccessService::class)->organizationId($request->user(), $request);
+        abort_if(! $orgId, 403, 'Organization context is required.');
 
         $query = DB::table('products as p')
             ->leftJoin('uoms as u', 'p.unit_id', '=', 'u.id')
@@ -4365,6 +4366,7 @@ class ReportController extends Controller
     protected function buildPriceList(Request $request, array $filters, int $page, int $perPage)
     {
         $orgId = app(UserAccessService::class)->organizationId($request->user(), $request);
+        abort_if(! $orgId, 403, 'Organization context is required.');
 
         $query = DB::table('products as p')
             ->join('uoms as u', 'p.unit_id', '=', 'u.id')

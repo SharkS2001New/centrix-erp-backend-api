@@ -326,6 +326,11 @@ class HospitalityReportService
         $recipes = DB::table('hospitality_recipes')
             ->where('organization_id', $org->id)
             ->where('is_active', true)
+            ->when($branchId !== null, function ($query) use ($branchId): void {
+                $query->where(function ($scope) use ($branchId): void {
+                    $scope->whereNull('branch_id')->orWhere('branch_id', $branchId);
+                });
+            })
             ->whereIn('menu_product_code', $productCodes)
             ->get()
             ->keyBy('menu_product_code');
@@ -349,6 +354,11 @@ class HospitalityReportService
 
         $costs = DB::table('products')
             ->where('organization_id', $org->id)
+            ->when($branchId !== null, function ($query) use ($branchId): void {
+                $query->where(function ($scope) use ($branchId): void {
+                    $scope->whereNull('branch_id')->orWhere('branch_id', $branchId);
+                });
+            })
             ->whereIn('product_code', $costCodes)
             ->pluck('last_cost_price', 'product_code');
 

@@ -142,6 +142,7 @@ class HospitalityPosCatalogService
                     'discount_pct' => (float) ($product->discount_percentage ?? 0),
                     'changed_by' => $user->id,
                     'organization_id' => $product->organization_id ?? $org->id,
+                    'branch_id' => $product->branch_id,
                     'changed_at' => now(),
                 ]);
             }

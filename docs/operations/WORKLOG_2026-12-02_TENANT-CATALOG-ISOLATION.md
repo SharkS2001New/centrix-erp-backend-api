@@ -64,6 +64,35 @@ Related operational context: [performance work log](./WORKLOG_2026-11-28_PERF.md
 - No production database access, commit, or push was performed. Oracle
   validation remains required before any commit or push.
 
+## Follow-up — fail-closed tenant reads and ambiguous cutover (2026-12-04)
+
+- The earlier decision to duplicate ambiguous legacy retail-package settings
+  was superseded: a shared `product_code` cannot identify which tenant's
+  setting is authoritative. The cutover now stops before index changes if a
+  legacy setting maps to multiple product rows; unambiguous rows are assigned
+  in place. The runbook was updated to require explicit resolution first.
+- Retail-package settings reads now require matching organization and physical
+  product ID; API lists and report/stock joins no longer fall back to
+  `organization_id IS NULL`. Pre-cutover shared-code writes remain rejected.
+- Organization-scoped product relations and parent-derived sale/return product
+  relations were hardened to include organization context and compatible
+  branch scope. Missing organization context now fails closed in product and
+  shared organization query scopes. Product create/update derives its tenant
+  from active request context instead of trusting a submitted organization ID.
+- Focused regressions were added for same-code tenant relation resolution,
+  branch-incompatible product relations, missing organization context, and
+  ambiguous cutover.
+- `php -l` passed for all changed PHP files and `git diff --check` passed.
+  Focused PHPUnit runs could not complete: the shared `pos_erp_test` database
+  reported migration-table absence and MySQL DDL deadlocks while
+  `RefreshesErpDatabase` was wiping/rebuilding it. An earlier focused run also
+  exposed an unresolved relation assertion; the test was adjusted to assert
+  product identity by name rather than the model's non-primary `id` property,
+  but has not been rerun successfully. Treat the new relation tests as
+  unverified until the dedicated test database is stable.
+- No production database access, commit, or push was performed. Oracle
+  validation remains required before any commit or push.
+
 ## Follow-up — branch-scoped retail-package imports
 
 - The user confirmed that package settings should follow product catalog scope:
@@ -79,6 +108,116 @@ Related operational context: [performance work log](./WORKLOG_2026-11-28_PERF.md
   focused regression reports 1 passed / 6 assertions, although the Artisan test
   command exits 1 after PHPUnit's existing suite-overlap/deprecation warnings.
 - No production database access, commit, or push was performed.
+
+## Security revalidation — hospitality shared recipes (2026-12-03)
+
+- Fixed the HIGH finding that branch-limited users could modify or delete
+  organization-wide recipes. Upsert now requires an owned branch menu product
+  and rejects shared recipes for branch users; delete applies the same
+  ownership check. Regression coverage verifies rejected upsert/delete and
+  unchanged shared recipe data.
+- Added hospitality recipe and ingredient tables to the schema snapshot. The
+  base-schema rollback now includes those tables, and the 2026-08 recipe
+  migration skips table creation when the snapshot has already created them.
+  The initial test run exposed this duplicate-table collision; the migration
+  guard resolved it.
+- Verification: hospitality isolation tests passed (2 tests, 10 assertions);
+  retail-package and AI price-history regressions passed (3 tests, 18
+  assertions). Changed PHP files passed lint and `git diff --check` was clean.
+- Final oracle verdict: **APPROVE** for the reviewed tenant/branch isolation
+  changes; **APPROVE WITH NIT** for the intentionally non-reversible retail
+  tenant cutover, whose rollback refuses to collapse tenant settings and risk
+  data loss. No exploitable cross-tenant or cross-branch finding remains in
+  the reviewed diff. The separate price-history mutation permission contract
+  remains unchanged pending explicit approval.
+- This is a bounded diff review, not proof that every endpoint/job/cache/offline
+  path in the full application is leak-free. Full Smoke/Critical suites were
+  not run. No production database access, commit, or push was performed.
+
+## Follow-up — retail cutover rollback decision (2026-12-03)
+
+- After the user selected all remaining findings for remediation, reviewed the
+  tenant cutover rollback path. It cannot safely merge distinct per-tenant
+  package settings into the legacy global product-code row without a data
+  conflict policy. The existing fail-fast `down()` is retained to prevent data
+  loss or cross-tenant conflation.
+- The cutover runbook already requires a verified backup and documents restore
+  or forward recovery; no further code change is safe without an explicit
+  tenant-setting merge/data-loss policy.
+
+## Follow-up — branch-scoped price history and hospitality recipes (2026-12-03)
+
+- Added branch ownership to price history and hospitality recipes. Price-history
+  reads, writes, AI lookups, and updates now use organization and branch context;
+  history updates cannot transfer a row to another branch.
+- Recipe list, upsert, find, delete, ingredient resolution, stock deduction,
+  and COGS estimation now enforce menu-item branch context while allowing
+  organization-wide products where intended. Added a reversible migration to
+  backfill recipe branches and align product-code collations.
+- Verification after the final migration change: hospitality recipe and
+  tenant/price-history regressions passed (3 tests, 22 assertions); retail
+  package and AI price-history regressions passed (3 tests, 18 assertions).
+  `php -l` passed on changed PHP files and `git diff --check` was clean.
+- Oracle security revalidation of the current isolation diff is pending.
+  The existing price-history route still authorizes mutations with
+  `catalogue.view`; tightening this changes the existing permission contract
+  and is awaiting explicit approval. Full-system isolation has not been proven.
+- No production database access, commit, or push was performed.
+
+## Follow-up — branch-scoped price history (2026-12-03)
+
+- Oracle review found that product relations without owner `branch_id` matched
+  branch-specific products. Product-code relations now resolve only
+  organization-wide products when branch context is absent. Retail-package
+  settings retain their exact `product_id` association; their API additionally
+  applies the caller's product-catalog scope.
+- Added nullable `branch_id` to price history through an additive, reversible
+  migration. Existing rows inherit the product branch by matching both
+  organization and product code; unmatched rows are excluded from scoped API
+  reads because they cannot resolve to a scoped product.
+- Price-history API writes now resolve products within the active organization
+  and accessible branch, set branch from the product, and use scoped lookups
+  for updates. List/show/update/delete queries restrict branch-limited users to
+  their branch and shared products. Product edits and hospitality price changes
+  also record the product branch.
+- The AI price-history tool now applies the same branch scope to product
+  resolution and history rows.
+- Verification: focused tenant/relation, price-history API, retail-package API,
+  and AI history regressions passed (4 tests, 26 assertions). PHP lint and
+  `git diff --check` passed.
+- No production database access, commit, or push was performed. Full Smoke and
+  Critical suites and oracle revalidation remain outstanding.
+
+## Verification addendum (2026-12-03)
+
+- After the final branchless-relation and AI query guards, the focused tenant,
+  retail-package, and branch-user AI regressions passed again (4 tests, 26
+  assertions). The organization-wide AI price-history regression also passed
+  (1 test, 6 assertions).
+- All changed PHP files pass `php -l`; `git diff --check` is clean.
+- Oracle revalidation is still pending. No production database access, commit,
+  or push was performed.
+
+## Follow-up — organization package-selling switch persistence (2026-12-03)
+
+- The Inventory panel sends `enable_retail_package_selling` in its PATCH payload
+  and resets the toggle from the server response. The backend stores the value
+  under the organization-scoped `module_settings.sales` section and returns it
+  in the inventory response.
+- Added a fresh-GET assertion to
+  `tests/Feature/TenantOrganizationSettingsTest.php`. The focused test passed
+  (1 test, 7 assertions); the frontend inventory payload tests passed (6 tests).
+  Local backend PATCH followed by a fresh GET returns the switch enabled.
+- The backend implementation is already present on `origin/master` at
+  `aa84afe08e150e12a76d2cde388bca2b409df2a3`. The reported live behavior
+  requires this backend version to be deployed; the UI turns the switch back
+  off when the API response reports it as disabled.
+- Deployment was not run: GitHub CLI is unauthenticated in this environment,
+  and the GitHub Actions API could not access the repository. The user chose to
+  deploy `origin/master` themselves. No push or production change was made.
+- The worktree contains additional uncommitted retail-package/migration changes
+  and untracked product images. These were left untouched and must not be
+  included in a release without review.
 
 ## Follow-up — retail package quantity selection
 

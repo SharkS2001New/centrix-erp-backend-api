@@ -3,6 +3,7 @@
 namespace App\Services\Hospitality;
 
 use App\Http\Controllers\Api\V1\Operations\Concerns\HandlesInventory;
+use App\Models\Branch;
 use App\Models\HospitalityCheck;
 use App\Models\HospitalityCheckLine;
 use App\Models\HospitalityRecipe;
@@ -10,6 +11,7 @@ use App\Models\InventoryTransaction;
 use App\Models\Organization;
 use App\Models\Product;
 use App\Models\User;
+use App\Services\Auth\UserAccessService;
 use App\Services\Erp\CapabilityGate;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -67,10 +69,35 @@ class HospitalityCheckStockService
             return;
         }
 
+        $branchId = $check->branch_id ?? $user->branch_id;
+        $access = app(UserAccessService::class);
+        if (! $access->isOrgWide($user) && $branchId === null) {
+            throw ValidationException::withMessages([
+                'stock' => ['A branch context is required to deduct hospitality stock.'],
+            ]);
+        }
+        if ($branchId !== null) {
+            $access->assertBranchAccess($user, (int) $branchId);
+            if (! Branch::query()
+                ->where('id', $branchId)
+                ->where('organization_id', $org->id)
+                ->exists()) {
+                throw ValidationException::withMessages([
+                    'stock' => ['The check branch does not belong to its organization.'],
+                ]);
+            }
+        }
+
         $recipes = HospitalityRecipe::query()
             ->with('ingredients')
             ->where('organization_id', $org->id)
             ->where('is_active', true)
+            ->where(function ($scope) use ($branchId): void {
+                $scope->whereNull('branch_id');
+                if ($branchId !== null) {
+                    $scope->orWhere('branch_id', $branchId);
+                }
+            })
             ->whereIn('menu_product_code', $lines->pluck('product_code')->unique()->all())
             ->get()
             ->keyBy('menu_product_code');
@@ -134,7 +161,7 @@ class HospitalityCheckStockService
             return;
         }
 
-        DB::transaction(function () use ($check, $user, $org, $location, $allowBelow, $deductByCode) {
+        DB::transaction(function () use ($check, $user, $org, $location, $allowBelow, $deductByCode, $branchId) {
             $locked = HospitalityCheck::query()->lockForUpdate()->find($check->id);
             if (! $locked || (int) ($locked->stock_balanced ?? 0) === 1) {
                 return;
@@ -145,11 +172,22 @@ class HospitalityCheckStockService
                 if ($qty <= 0) {
                     continue;
                 }
-                $product = Product::query()
+                $productQuery = Product::query()
                     ->where('organization_id', $org->id)
                     ->where('product_code', $productCode)
-                    ->first();
-                $unitCost = max(0, (float) ($product?->last_cost_price ?? 0));
+                    ->where(function ($scope) use ($branchId): void {
+                        $scope->whereNull('branch_id');
+                        if ($branchId !== null) {
+                            $scope->orWhere('branch_id', $branchId);
+                        }
+                    });
+                $product = $productQuery->first();
+                if (! $product) {
+                    throw ValidationException::withMessages([
+                        'stock' => ["Recipe product {$productCode} is not available at this branch."],
+                    ]);
+                }
+                $unitCost = max(0, (float) ($product->last_cost_price ?? 0));
 
                 try {
                     $this->postStockLedger([

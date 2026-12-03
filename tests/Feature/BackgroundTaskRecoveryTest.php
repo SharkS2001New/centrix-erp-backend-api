@@ -3,10 +3,12 @@
 namespace Tests\Feature;
 
 use App\Jobs\GenerateReportExportJob;
-use App\Models\Branch;
 use App\Models\BackgroundTask;
+use App\Models\Branch;
+use App\Models\Organization;
+use App\Models\Product;
 use App\Models\User;
-use App\Services\Background\BackgroundTaskService;
+use App\Models\UserMembership;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
@@ -113,6 +115,18 @@ class BackgroundTaskRecoveryTest extends TestCase
     public function test_product_catalog_export_job_completes(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
+        $productCode = 'EXPORT-'.Str::upper(Str::random(8));
+        Product::query()->create([
+            'product_code' => $productCode,
+            'product_name' => 'Export verification product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'discount_percentage' => 0,
+            'vat_id' => 1,
+            'organization_id' => (int) $admin->organization_id,
+            'branch_id' => null,
+        ]);
 
         $task = BackgroundTask::createPending(
             'report_export',
@@ -122,7 +136,7 @@ class BackgroundTaskRecoveryTest extends TestCase
                 'format' => 'csv',
                 'filename' => 'products-test',
                 'source' => 'product_catalog',
-                'search_params' => ['page' => 1, 'per_page' => 25],
+                'search_params' => ['q' => $productCode, 'page' => 1, 'per_page' => 25],
                 'columns' => [
                     ['key' => 'product_code', 'label' => 'Code'],
                     ['key' => 'product_name', 'label' => 'Name'],
@@ -132,17 +146,88 @@ class BackgroundTaskRecoveryTest extends TestCase
         );
 
         $job = new GenerateReportExportJob($task->id);
-        $job->handle(
-            app(BackgroundTaskService::class),
-            app(\App\Services\Background\InternalApiPaginator::class),
-            app(\App\Services\Background\ProductCatalogExportFetcher::class),
-            app(\App\Services\Background\ProductCatalogExportMapper::class),
-            app(\App\Services\Background\ReportExportService::class),
-        );
+        app()->call([$job, 'handle']);
 
         $task->refresh();
 
         $this->assertSame('completed', $task->status);
         $this->assertNotEmpty($task->result['disk_path'] ?? null);
+        $this->assertSame(1, $task->result['row_count'] ?? null);
+        $csvPath = storage_path('app/'.$task->result['disk_path']);
+        $this->assertFileExists($csvPath);
+        $this->assertStringContainsString(
+            $productCode,
+            file_get_contents($csvPath),
+        );
+    }
+
+    public function test_export_uses_the_tasks_linked_organization_membership(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $primaryOrganization = Organization::query()->findOrFail($admin->organization_id);
+        $organization = Organization::query()->create([
+            'company_code' => 'EXP'.Str::upper(Str::random(5)),
+            'org_name' => 'Export Membership Tenant',
+            'org_email' => 'export-'.Str::lower(Str::random(8)).'@test.com',
+            'primary_tel' => '0700000099',
+            'org_address' => 'Nairobi',
+            'deployment_profile' => 'wholesale_retail',
+            'enabled_modules' => $primaryOrganization->enabled_modules,
+            'module_settings' => $primaryOrganization->module_settings,
+        ]);
+        UserMembership::query()->create([
+            'user_id' => $admin->id,
+            'organization_id' => $organization->id,
+            'branch_id' => null,
+            'role_id' => $admin->role_id,
+            'username' => 'export_'.Str::lower(Str::random(8)),
+            'access_scope' => 'org',
+            'is_admin' => true,
+            'is_active' => true,
+        ]);
+        $productCode = 'MEM-EXPORT-'.Str::upper(Str::random(6));
+        Product::query()->create([
+            'product_code' => $productCode,
+            'product_name' => 'Membership export product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'discount_percentage' => 0,
+            'vat_id' => 1,
+            'organization_id' => (int) $organization->id,
+            'branch_id' => null,
+        ]);
+
+        $task = BackgroundTask::createPending(
+            'report_export',
+            (int) $organization->id,
+            (int) $admin->id,
+            [
+                'format' => 'csv',
+                'filename' => 'membership-products',
+                'source' => 'api',
+                'path' => '/products',
+                'search_params' => ['q' => $productCode, 'page' => 1, 'per_page' => 25],
+                'columns' => [
+                    ['key' => 'product_code', 'label' => 'Code'],
+                    ['key' => 'product_name', 'label' => 'Name'],
+                ],
+                'meta' => [],
+            ],
+        );
+
+        $job = new GenerateReportExportJob($task->id);
+        app()->call([$job, 'handle']);
+
+        $task->refresh();
+
+        $this->assertSame('completed', $task->status);
+        $this->assertSame(1, $task->result['row_count'] ?? null);
+        $csvPath = storage_path('app/'.$task->result['disk_path']);
+        $this->assertFileExists($csvPath);
+        $this->assertStringContainsString(
+            $productCode,
+            file_get_contents($csvPath),
+        );
     }
 }

@@ -7,6 +7,7 @@ use App\Models\Product;
 use App\Models\User;
 use App\Services\Ai\AiNearMissHelper;
 use App\Services\Ai\Tools\Concerns\ResolvesAiToolOrganization;
+use App\Services\Auth\UserAccessService;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Erp\ErpContext;
 use Illuminate\Support\Facades\Schema;
@@ -113,7 +114,15 @@ class GetProductPriceHistoryTool implements AiToolInterface
             ];
         }
 
-        $resolved = $this->resolveProduct($orgId, $code, $name);
+        $access = app(UserAccessService::class);
+        $branchId = $access->branchId($user);
+        if (! $access->isOrgWide($user) && $branchId === null) {
+            throw ValidationException::withMessages([
+                'branch' => ['Your account is not linked to an accessible branch.'],
+            ]);
+        }
+
+        $resolved = $this->resolveProduct($orgId, $code, $name, $branchId);
         if (($resolved['error'] ?? false) === true) {
             return array_merge($resolved, ['screens' => $this->screens(null)]);
         }
@@ -127,9 +136,15 @@ class GetProductPriceHistoryTool implements AiToolInterface
         $query = PriceHistory::query()
             ->where('organization_id', $orgId)
             ->where('product_code', $productCode)
+            ->whereHas('product')
             ->with(['changedByUser:id,username,full_name'])
             ->orderByDesc('changed_at')
             ->orderByDesc('id');
+        if ($branchId !== null) {
+            $query->where(function ($scope) use ($branchId): void {
+                $scope->whereNull('branch_id')->orWhere('branch_id', $branchId);
+            });
+        }
 
         if ($days > 0) {
             $query->where('changed_at', '>=', now()->subDays(max(1, min(3650, $days)))->startOfDay());
@@ -203,11 +218,16 @@ class GetProductPriceHistoryTool implements AiToolInterface
     /**
      * @return array{error?: bool, message?: string, near_miss?: bool, closest_match?: mixed, alternatives?: mixed, customer?: never, product?: Product}
      */
-    protected function resolveProduct(int $organizationId, string $code, string $name): array
+    protected function resolveProduct(int $organizationId, string $code, string $name, ?int $branchId): array
     {
         $base = Product::query()
             ->where('organization_id', $organizationId)
             ->whereNull('deleted_at');
+        if ($branchId !== null) {
+            $base->where(function ($scope) use ($branchId): void {
+                $scope->whereNull('branch_id')->orWhere('branch_id', $branchId);
+            });
+        }
 
         if ($code !== '') {
             $exact = (clone $base)->where('product_code', $code)->first();
@@ -231,7 +251,7 @@ class GetProductPriceHistoryTool implements AiToolInterface
         }
 
         if ($matches->isEmpty()) {
-            $alternatives = $this->suggestClosest($organizationId, $needle);
+            $alternatives = $this->suggestClosest($organizationId, $needle, $branchId);
 
             return AiNearMissHelper::noExact(
                 $needle,
@@ -256,7 +276,7 @@ class GetProductPriceHistoryTool implements AiToolInterface
     /**
      * @return array{closest: ?array<string, mixed>, alternatives: list<array<string, mixed>>}
      */
-    protected function suggestClosest(int $organizationId, string $searched): array
+    protected function suggestClosest(int $organizationId, string $searched, ?int $branchId): array
     {
         $tokens = AiNearMissHelper::tokens($searched);
         if ($tokens === []) {
@@ -266,6 +286,11 @@ class GetProductPriceHistoryTool implements AiToolInterface
         $rows = Product::query()
             ->where('organization_id', $organizationId)
             ->whereNull('deleted_at')
+            ->when($branchId !== null, function ($query) use ($branchId): void {
+                $query->where(function ($scope) use ($branchId): void {
+                    $scope->whereNull('branch_id')->orWhere('branch_id', $branchId);
+                });
+            })
             ->where(function ($q) use ($tokens) {
                 foreach ($tokens as $token) {
                     if (mb_strlen($token) < 2) {

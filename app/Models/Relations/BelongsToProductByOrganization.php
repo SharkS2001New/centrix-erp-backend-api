@@ -5,13 +5,16 @@ namespace App\Models\Relations;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Facades\Schema;
 
 /**
- * belongsTo product via product_code scoped by organization_id.
- * product_code is only unique within an organization.
+ * Belongs to a product using a tenant-local key and compatible branch scope.
  */
 class BelongsToProductByOrganization extends BelongsTo
 {
+    /** @var array<string, bool> */
+    private static array $branchColumnByTable = [];
+
     public function addConstraints()
     {
         if (static::$constraints) {
@@ -22,6 +25,7 @@ class BelongsToProductByOrganization extends BelongsTo
                 '=',
                 $this->child->getAttribute('organization_id')
             );
+            $this->applyBranchConstraint($this->child->getAttribute('branch_id'));
         }
     }
 
@@ -39,9 +43,11 @@ class BelongsToProductByOrganization extends BelongsTo
                 }
 
                 $added = true;
-                $query->orWhere(function (Builder $inner) use ($productCode, $organizationId) {
+                $branchId = $model->getAttribute('branch_id');
+                $query->orWhere(function (Builder $inner) use ($productCode, $organizationId, $branchId) {
                     $inner->where($this->getQualifiedOwnerKeyName(), '=', $productCode)
                         ->where($this->related->qualifyColumn('organization_id'), '=', $organizationId);
+                    $this->applyBranchConstraintTo($inner, $branchId);
                 });
             }
 
@@ -87,11 +93,26 @@ class BelongsToProductByOrganization extends BelongsTo
 
         $parentTable = $parentQuery->getModel()->getTable();
 
-        return $query->whereColumn(
+        $query->whereColumn(
             $this->related->qualifyColumn('organization_id'),
             '=',
             $parentTable.'.organization_id'
         );
+
+        if (! $this->shouldApplyBranchScope()) {
+            return $query;
+        }
+
+        return $query->where(function (Builder $branchScope) use ($parentTable): void {
+            $branchScope->whereNull($this->related->qualifyColumn('branch_id'));
+            if ($this->childTableHasBranchColumn()) {
+                $branchScope->orWhereColumn(
+                    $this->related->qualifyColumn('branch_id'),
+                    '=',
+                    $parentTable.'.branch_id',
+                );
+            }
+        });
     }
 
     public function get($columns = ['*'])
@@ -116,5 +137,41 @@ class BelongsToProductByOrganization extends BelongsTo
         }
 
         $this->query->addSelect($orgColumn);
+    }
+
+    protected function applyBranchConstraint($branchId): void
+    {
+        $this->applyBranchConstraintTo($this->query, $branchId);
+    }
+
+    protected function applyBranchConstraintTo(Builder $query, $branchId): void
+    {
+        if (! $this->shouldApplyBranchScope()) {
+            return;
+        }
+
+        $query->where(function (Builder $scope) use ($branchId): void {
+            $scope->whereNull($this->related->qualifyColumn('branch_id'));
+            if ($this->childTableHasBranchColumn() && $branchId !== null) {
+                $scope->orWhere($this->related->qualifyColumn('branch_id'), '=', $branchId);
+            }
+        });
+    }
+
+    private function shouldApplyBranchScope(): bool
+    {
+        return $this->childTableHasBranchColumn()
+            || $this->getForeignKeyName() !== 'product_id'
+            || $this->getOwnerKeyName() !== 'id';
+    }
+
+    protected function childTableHasBranchColumn(): bool
+    {
+        $table = $this->child->getTable();
+        if (! array_key_exists($table, self::$branchColumnByTable)) {
+            self::$branchColumnByTable[$table] = Schema::hasColumn($table, 'branch_id');
+        }
+
+        return self::$branchColumnByTable[$table];
     }
 }

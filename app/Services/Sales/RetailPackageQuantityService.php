@@ -4,7 +4,6 @@ namespace App\Services\Sales;
 
 use App\Models\Organization;
 use App\Models\Product;
-use App\Models\RetailPackageSetting;
 use App\Models\Uom;
 use Illuminate\Validation\ValidationException;
 
@@ -91,10 +90,7 @@ class RetailPackageQuantityService
             ]);
         }
 
-        $setting = RetailPackageSetting::query()
-            ->where('organization_id', $product->organization_id)
-            ->where('product_id', $product->id)
-            ->first();
+        $setting = app(RetailPackageSettingRepository::class)->forProduct($product);
         if (! $setting) {
             throw ValidationException::withMessages([
                 'retail_quantity_unit' => ['Retail package settings are not configured for this product.'],

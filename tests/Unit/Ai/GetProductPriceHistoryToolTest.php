@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Ai;
 
+use App\Models\Branch;
 use App\Models\PriceHistory;
 use App\Models\Product;
 use App\Models\User;
@@ -71,5 +72,58 @@ class GetProductPriceHistoryToolTest extends TestCase
         $this->assertGreaterThanOrEqual(2, (int) ($result['count'] ?? 0));
         $this->assertEqualsWithDelta(6200.01, (float) ($result['history'][0]['unit_price'] ?? 0), 0.001);
         $this->assertStringContainsString('/price-history', (string) json_encode($result['screens'] ?? []));
+    }
+
+    public function test_branch_user_only_receives_accessible_product_price_history(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        if (! $admin->branch_id) {
+            $this->markTestSkipped('Admin test user has no assigned branch');
+        }
+
+        $admin->forceFill([
+            'access_scope' => 'branch',
+            'is_admin' => false,
+        ])->save();
+        $otherBranch = Branch::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_code' => 'AI-PRICE-'.substr(uniqid(), -5),
+            'branch_name' => 'AI Price History Other Branch',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $product = Product::query()->create([
+            'product_code' => 'AI-PRICE-'.uniqid(),
+            'product_name' => 'Branch Price History Product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 20,
+            'discount_percentage' => 0,
+            'vat_id' => 1,
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $admin->branch_id,
+        ]);
+        foreach ([
+            ['branch_id' => $admin->branch_id, 'unit_price' => 20],
+            ['branch_id' => $otherBranch->id, 'unit_price' => 999],
+        ] as $row) {
+            PriceHistory::query()->create([
+                'organization_id' => $admin->organization_id,
+                'branch_id' => $row['branch_id'],
+                'product_code' => $product->product_code,
+                'unit_price' => $row['unit_price'],
+                'cost_price' => 10,
+                'discount_pct' => 0,
+                'changed_by' => $admin->id,
+                'changed_at' => now(),
+            ]);
+        }
+
+        $result = app(GetProductPriceHistoryTool::class)->execute($admin, [
+            'product_code' => $product->product_code,
+        ]);
+
+        $this->assertSame(1, $result['count']);
+        $this->assertSame(20.0, $result['history'][0]['unit_price']);
     }
 }

@@ -2,8 +2,8 @@
 
 namespace App\Models;
 
+use App\Models\Relations\BelongsToProductByOrganization;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class HospitalityRecipe extends Model
@@ -12,6 +12,7 @@ class HospitalityRecipe extends Model
 
     protected $fillable = [
         'organization_id',
+        'branch_id',
         'menu_product_code',
         'deduct_mode',
         'is_active',
@@ -29,8 +30,16 @@ class HospitalityRecipe extends Model
             ->orderBy('id');
     }
 
-    public function menuProduct(): BelongsTo
+    public function menuProduct(): BelongsToProductByOrganization
     {
-        return $this->belongsTo(Product::class, 'menu_product_code', 'product_code');
+        $product = $this->newRelatedInstance(Product::class);
+
+        return new BelongsToProductByOrganization(
+            $product->newQuery(),
+            $this,
+            'menu_product_code',
+            'product_code',
+            'menuProduct',
+        );
     }
 }

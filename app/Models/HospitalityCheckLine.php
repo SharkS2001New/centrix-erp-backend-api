@@ -2,8 +2,8 @@
 
 namespace App\Models;
 
+use App\Models\Relations\BelongsToProductByParent;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class HospitalityCheckLine extends Model
 {
@@ -38,8 +38,18 @@ class HospitalityCheckLine extends Model
         return $this->belongsTo(HospitalityCheck::class, 'check_id');
     }
 
-    public function product(): BelongsTo
+    public function product(): BelongsToProductByParent
     {
-        return $this->belongsTo(Product::class);
+        $product = $this->newRelatedInstance(Product::class);
+
+        return new BelongsToProductByParent(
+            $product->newQuery(),
+            $this,
+            'product_id',
+            'id',
+            'product',
+            'hospitality_checks',
+            'check_id',
+        );
     }
 }

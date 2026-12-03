@@ -137,12 +137,13 @@ class InternalApiPaginator
         ?int $maxRows = null,
         ?callable $onProgress = null,
         ?BackgroundTask $cancelTask = null,
+        ?int $userMembershipId = null,
     ): array {
         $normalizedPath = $this->assertAllowedPath($path);
         $searchParams = ReportExportSearchParams::sanitize($searchParams);
         $perPage = $perPage ?? (int) config('background.fetch_per_page', self::BACKGROUND_PER_PAGE);
         $maxRows = $maxRows ?? (int) config('background.max_fetch_rows', 50_000);
-        $token = $this->createBackgroundToken($user);
+        $token = $this->createBackgroundToken($user, $userMembershipId);
 
         try {
             $all = [];
@@ -223,12 +224,13 @@ class InternalApiPaginator
         ?int $maxRows = null,
         ?callable $onProgress = null,
         ?BackgroundTask $cancelTask = null,
+        ?int $userMembershipId = null,
     ): array {
         $normalizedPath = $this->assertAllowedPath($path);
         $searchParams = ReportExportSearchParams::sanitize($searchParams);
         $perPage = $perPage ?? (int) config('background.fetch_per_page', self::BACKGROUND_PER_PAGE);
         $maxRows = $maxRows ?? (int) config('background.max_export_rows', 100_000);
-        $token = $this->createBackgroundToken($user);
+        $token = $this->createBackgroundToken($user, $userMembershipId);
 
         try {
             $rowCount = 0;
@@ -299,16 +301,23 @@ class InternalApiPaginator
         }
     }
 
-    protected function createBackgroundToken(User $user): NewAccessToken
+    protected function createBackgroundToken(User $user, ?int $userMembershipId = null): NewAccessToken
     {
         $token = $user->createToken('background-fetch', ['*'], now()->addMinutes(10));
         /** @var PersonalAccessToken|null $accessToken */
         $accessToken = $token->accessToken;
 
-        if ($accessToken !== null && $user->organization_id) {
-            $accessToken->forceFill([
-                'organization_id' => (int) $user->organization_id,
-            ])->save();
+        if ($accessToken !== null) {
+            $metadata = [];
+            if ($user->organization_id) {
+                $metadata['organization_id'] = (int) $user->organization_id;
+            }
+            if ($userMembershipId !== null) {
+                $metadata['user_membership_id'] = $userMembershipId;
+            }
+            if ($metadata !== []) {
+                $accessToken->forceFill($metadata)->save();
+            }
         }
 
         return $token;

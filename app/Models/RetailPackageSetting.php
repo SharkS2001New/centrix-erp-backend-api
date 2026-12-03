@@ -1,6 +1,8 @@
 <?php
 namespace App\Models;
 
+use App\Models\Relations\BelongsToProductByOrganization;
+
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 
@@ -27,8 +29,16 @@ class RetailPackageSetting extends Model
         'enable_retail_package_quantity_selection' => 'boolean',
     ];
 
-    public function product()
+    public function product(): BelongsToProductByOrganization
     {
-        return $this->belongsTo(Product::class, 'product_id', 'id');
+        $product = $this->newRelatedInstance(Product::class);
+
+        return new BelongsToProductByOrganization(
+            $product->newQuery(),
+            $this,
+            'product_id',
+            'id',
+            'product',
+        );
     }
 }

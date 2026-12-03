@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Relations\BelongsToProductByParent;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -29,9 +30,19 @@ class HospitalityRecipeIngredient extends Model
         return $this->belongsTo(HospitalityRecipe::class, 'recipe_id');
     }
 
-    public function ingredientProduct(): BelongsTo
+    public function ingredientProduct(): BelongsToProductByParent
     {
-        return $this->belongsTo(Product::class, 'ingredient_product_code', 'product_code');
+        $product = $this->newRelatedInstance(Product::class);
+
+        return new BelongsToProductByParent(
+            $product->newQuery(),
+            $this,
+            'ingredient_product_code',
+            'product_code',
+            'ingredientProduct',
+            'hospitality_recipes',
+            'recipe_id',
+        );
     }
 
     /** Quantity to deduct per 1 menu unit, including waste. */

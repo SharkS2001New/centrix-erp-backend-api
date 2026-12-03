@@ -4,7 +4,6 @@ namespace App\Services\Ai\Tools;
 
 use App\Models\Organization;
 use App\Models\Product;
-use App\Models\RetailPackageSetting;
 use App\Models\Uom;
 use App\Models\User;
 use App\Services\Ai\AiNearMissHelper;
@@ -13,6 +12,7 @@ use App\Services\Auth\UserPermissionService;
 use App\Services\Erp\ErpContext;
 use App\Services\Inventory\StockCostCalculation;
 use App\Services\Inventory\StockUomDisplayService;
+use App\Services\Sales\RetailPackageSettingRepository;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
@@ -451,10 +451,13 @@ class GetProductDetailsTool implements AiToolInterface
             return $payload;
         }
 
-        $rps = RetailPackageSetting::query()
+        $product = Product::query()
             ->where('organization_id', $organizationId)
             ->where('product_code', $productCode)
             ->first();
+        $rps = $product
+            ? app(RetailPackageSettingRepository::class)->forProduct($product)
+            : null;
         if (! $rps) {
             return $payload;
         }

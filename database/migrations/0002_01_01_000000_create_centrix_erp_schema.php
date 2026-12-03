@@ -21,6 +21,7 @@ return new class extends Migration {
     {
         DB::unprepared('SET FOREIGN_KEY_CHECKS=0');
         $objects = [
+            'hospitality_recipe_ingredients','hospitality_recipes',
             'v_invoice_payment_history','v_stock_transfers','v_discount_summary',
             'v_top_debtors','v_journal_register','v_payroll_summary','v_till_session_summary',
             'v_category_sales','v_vat_collected','v_sales_pipeline','v_stock_reservations_active',

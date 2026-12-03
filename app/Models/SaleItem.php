@@ -1,6 +1,7 @@
 <?php
 namespace App\Models;
 
+use App\Models\Relations\BelongsToProductByParent;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 
@@ -21,7 +22,17 @@ class SaleItem extends Model
     {
         // Include soft-deleted catalogue rows so historical sales still resolve a name
         // when product_name was not snapshotted (legacy rows).
-        return $this->belongsTo(Product::class, 'product_code', 'product_code')->withTrashed();
+        $product = $this->newRelatedInstance(Product::class);
+
+        return (new BelongsToProductByParent(
+            $product->newQuery(),
+            $this,
+            'product_code',
+            'product_code',
+            'product',
+            'sales',
+            'sale_id',
+        ))->withTrashed();
     }
 
     /**

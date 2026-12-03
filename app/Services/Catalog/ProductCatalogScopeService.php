@@ -76,10 +76,11 @@ class ProductCatalogScopeService
     public function scopeForUser(Builder $query, User $user, ?Request $request = null): Builder
     {
         $orgId = $this->access->organizationId($user, $request);
-        if ($orgId) {
-            $query->where('products.organization_id', $orgId);
+        if (! $orgId) {
+            return $query->whereRaw('0 = 1');
         }
 
+        $query->where('products.organization_id', $orgId);
         $limitedBranch = $this->access->branchId($user);
         if ($limitedBranch !== null) {
             $filterBranch = $request?->input('filter.branch_id') ?? $request?->input('branch_id');
@@ -92,11 +93,11 @@ class ProductCatalogScopeService
                     abort(403, 'You can only access your assigned branch.');
                 }
             }
-            return $orgId ? $this->scopeVisibleToBranch($query, (int) $orgId, $limitedBranch) : $query;
+            return $this->scopeVisibleToBranch($query, (int) $orgId, $limitedBranch);
         }
 
         $filterBranch = $request?->input('filter.branch_id') ?? $request?->input('branch_id');
-        if ($filterBranch !== null && $filterBranch !== '' && $orgId) {
+        if ($filterBranch !== null && $filterBranch !== '') {
             $branchId = (int) $filterBranch;
             $this->assertBranchInOrganization((int) $orgId, $branchId);
 
@@ -120,14 +121,37 @@ class ProductCatalogScopeService
     }
 
     /** @param  array<string, mixed>  $data */
-    public function normalizeWriteData(User $user, array $data, ?Product $existing = null): array
+    public function normalizeWriteData(
+        User $user,
+        array $data,
+        ?Product $existing = null,
+        ?Request $request = null,
+    ): array
     {
-        $orgId = (int) ($data['organization_id'] ?? $existing?->organization_id ?? $user->organization_id ?? 0);
+        $resolvedOrgId = $this->access->organizationId($user, $request);
+        if ($request !== null && $resolvedOrgId === null) {
+            throw ValidationException::withMessages([
+                'organization_id' => ['An active organization is required.'],
+            ]);
+        }
+        if ($resolvedOrgId !== null) {
+            if (
+                (isset($data['organization_id']) && (int) $data['organization_id'] !== $resolvedOrgId)
+                || ($existing && (int) $existing->organization_id !== $resolvedOrgId)
+            ) {
+                throw ValidationException::withMessages([
+                    'organization_id' => ['The product must belong to your active organization.'],
+                ]);
+            }
+        }
+
+        $orgId = (int) ($resolvedOrgId ?? $existing?->organization_id ?? $user->organization_id ?? $data['organization_id'] ?? 0);
         if ($orgId <= 0) {
             throw ValidationException::withMessages([
                 'organization_id' => ['Organization is required.'],
             ]);
         }
+        $data['organization_id'] = $orgId;
 
         $catalogScope = strtolower((string) ($data['catalog_scope'] ?? ''));
         unset($data['catalog_scope']);

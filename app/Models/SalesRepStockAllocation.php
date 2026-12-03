@@ -2,10 +2,13 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\BelongsToOrganizationProduct;
 use Illuminate\Database\Eloquent\Model;
 
 class SalesRepStockAllocation extends Model
 {
+    use BelongsToOrganizationProduct;
+
     protected $table = 'sales_rep_stock_allocations';
 
     protected $fillable = [
@@ -26,8 +29,4 @@ class SalesRepStockAllocation extends Model
         return $this->belongsTo(User::class);
     }
 
-    public function product()
-    {
-        return $this->belongsTo(Product::class, 'product_code', 'product_code');
-    }
 }

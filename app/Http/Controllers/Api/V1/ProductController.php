@@ -10,19 +10,21 @@ use App\Models\RetailPackageSetting;
 use App\Models\StockReservation;
 use App\Models\Uom;
 use App\Models\Vat;
-use App\Services\Catalog\ProductCatalogScopeService;
 use App\Services\Catalog\CatalogPricingBroadcastService;
+use App\Services\Catalog\ProductCatalogScopeService;
+use App\Services\Erp\ErpContext;
 use App\Services\Inventory\BranchStockService;
 use App\Services\Inventory\OpeningStockService;
-use App\Services\Inventory\SaleStockLocationResolver;
 use App\Services\Inventory\SalesRepStockAllocationService;
+use App\Services\Inventory\SaleStockLocationResolver;
 use App\Services\Inventory\StockLocationResolver;
-use App\Services\Erp\ErpContext;
 use App\Services\Sales\MobileProductListSettings;
 use App\Services\Sales\RetailPackageQuantityService;
+use App\Services\Sales\RetailPackageSettingRepository;
+use App\Services\Storage\PublicMediaR2SettingsResolver;
 use App\Support\OrganizationPublicStorage;
-use App\Support\RemoteProductImageImporter;
 use App\Support\ReferentialIntegrityMessage;
+use App\Support\RemoteProductImageImporter;
 use App\Support\SqlLikeSearch;
 use App\Support\StoredPublicFile;
 use App\Support\UploadedImageProcessor;
@@ -280,10 +282,12 @@ class ProductController extends BaseResourceController
                 } elseif ($val === 'branch') {
                     $query->whereNotNull('branch_id');
                 }
+
                 continue;
             }
             if ($col === 'category_id') {
                 $query->where('subcategory_id', (int) $val);
+
                 continue;
             }
             if (in_array($col, $this->filterableColumns(), true)) {
@@ -452,6 +456,13 @@ class ProductController extends BaseResourceController
                 'products.deleted_at',
             ]
             : ['products.*'];
+        if (
+            $useLeanSelect
+            && ($leanSalesList || $leanOptIn)
+            && $request->boolean('include_sales_helpers', true)
+        ) {
+            $select[] = 'products.id as _retail_package_product_id';
+        }
         if ($useLeanSelect && $this->productImagesEnabledForRequest($request)) {
             $select[] = 'products.image_path';
         }
@@ -588,7 +599,7 @@ class ProductController extends BaseResourceController
     }
 
     /** @param  array<string, mixed>  $item
-     *  @return array<string, mixed>
+     * @return array<string, mixed>
      */
     protected function applyRepStockCatalogItem(
         array $item,
@@ -622,7 +633,6 @@ class ProductController extends BaseResourceController
 
         $unitIds = $rows->pluck('unit_id')->filter()->unique()->values()->all();
         $vatIds = $rows->pluck('vat_id')->filter()->unique()->values()->all();
-        $productCodes = $rows->pluck('product_code')->filter()->unique()->values()->all();
         $organizationIds = $rows->pluck('organization_id')->filter()->unique()->values()->all();
         $packageSelectionEnabled = Organization::query()
             ->whereIn('id', $organizationIds)
@@ -658,39 +668,14 @@ class ProductController extends BaseResourceController
                 ->get(['id', 'vat_percentage', 'vat_code'])
                 ->keyBy('id');
 
-        $retail = $productCodes === []
-            ? collect()
-            : RetailPackageSetting::query()
-                ->join('products as setting_products', function ($join): void {
-                    $join->on('retail_package_settings.product_id', '=', 'setting_products.id')
-                        ->on('retail_package_settings.organization_id', '=', 'setting_products.organization_id');
-                })
-                ->whereIn('setting_products.product_code', $productCodes)
-                ->whereIn(
-                    'setting_products.organization_id',
-                    $rows->pluck('organization_id')->filter()->unique()->values(),
-                )
-                ->get([
-                    'retail_package_settings.product_code',
-                    'retail_package_settings.organization_id',
-                    'retail_package_settings.max_qty_measure',
-                    'retail_package_settings.markup_price',
-                    'retail_package_settings.min_uom_measure',
-                    'retail_package_settings.wholesale_qty_measure',
-                    'retail_package_settings.wholesale_markup_price',
-                    'retail_package_settings.max_uom_measure',
-                    'retail_package_settings.pricing_tiers',
-                    'retail_package_settings.sell_retail_packages_only',
-                    'retail_package_settings.enable_retail_package_quantity_selection',
-                ])
-                ->keyBy(fn (RetailPackageSetting $setting) => $setting->organization_id.':'.$setting->product_code);
+        $retail = app(RetailPackageSettingRepository::class)->forProductRows($rows);
 
         return $rows->map(function (array $item) use ($uoms, $vats, $retail, $packageSelectionEnabled) {
             $unitId = (int) ($item['unit_id'] ?? 0);
             $vatId = (int) ($item['vat_id'] ?? 0);
-            $code = (string) ($item['product_code'] ?? '');
             $organizationId = (int) ($item['organization_id'] ?? 0);
-            $retailKey = (string) ($item['organization_id'] ?? '').':'.$code;
+            $productId = (int) ($item['_retail_package_product_id'] ?? $item['id'] ?? 0);
+            $retailKey = $organizationId.':'.$productId;
             $packageSelectionForOrganization =
                 (bool) $packageSelectionEnabled->get($organizationId, false)
                 && (bool) ($item['sell_on_retail'] ?? false)
@@ -708,7 +693,7 @@ class ProductController extends BaseResourceController
                 $item['vat_percentage'] = (float) ($vat->vat_percentage ?? 0);
             }
 
-            $rps = $code !== '' ? $retail->get($retailKey) : null;
+            $rps = $organizationId > 0 && $productId > 0 ? $retail->get($retailKey) : null;
             if ($rps) {
                 $item['retail_package'] = [
                     'product_code' => $rps->product_code,
@@ -735,6 +720,8 @@ class ProductController extends BaseResourceController
                 $item['wholesale_markup_price'] = $rps->wholesale_markup_price;
                 $item['max_uom_measure'] = $rps->max_uom_measure;
             }
+
+            unset($item['_retail_package_product_id']);
 
             return $item;
         });
@@ -950,7 +937,7 @@ class ProductController extends BaseResourceController
 
         if ($request->user()) {
             $data['created_by'] = $request->user()->id;
-            $data = $this->catalogScope->normalizeWriteData($request->user(), $data);
+            $data = $this->catalogScope->normalizeWriteData($request->user(), $data, request: $request);
         }
 
         $this->assertProductCodeAvailableForCreate($data);
@@ -1099,7 +1086,7 @@ class ProductController extends BaseResourceController
         if ($request->user()) {
             $data['updated_by'] = $request->user()->id;
             if (array_key_exists('catalog_scope', $data) || array_key_exists('branch_id', $data)) {
-                $data = $this->catalogScope->normalizeWriteData($request->user(), $data, $model);
+                $data = $this->catalogScope->normalizeWriteData($request->user(), $data, $model, $request);
             }
         }
 
@@ -1330,6 +1317,7 @@ class ProductController extends BaseResourceController
             'discount_pct' => $discountPct,
             'changed_by' => $user->id,
             'organization_id' => $product->organization_id ?? $user->organization_id,
+            'branch_id' => $product->branch_id,
             'changed_at' => now(),
         ]);
     }
@@ -1342,7 +1330,7 @@ class ProductController extends BaseResourceController
         $this->assertAssignedProductVisible($request, $model);
 
         // Honor Platform → Cloudflare R2 media vs local public disk for reads.
-        \App\Services\Storage\PublicMediaR2SettingsResolver::applyToRuntime();
+        PublicMediaR2SettingsResolver::applyToRuntime();
 
         $headers = [];
         if ($request->boolean('download')) {
@@ -1485,7 +1473,7 @@ class ProductController extends BaseResourceController
         ]);
 
         // Ensure Platform → R2 media settings are applied before delete + put.
-        \App\Services\Storage\PublicMediaR2SettingsResolver::applyToRuntime();
+        PublicMediaR2SettingsResolver::applyToRuntime();
 
         if ($model->image_path) {
             Storage::disk('public')->delete($model->image_path);
@@ -1538,7 +1526,7 @@ class ProductController extends BaseResourceController
         ]);
 
         // Honor Platform → Cloudflare R2 media vs local public disk for writes.
-        \App\Services\Storage\PublicMediaR2SettingsResolver::applyToRuntime();
+        PublicMediaR2SettingsResolver::applyToRuntime();
 
         $directory = OrganizationPublicStorage::path(
             $model->organization_id ?? $request->user()?->organization_id,
@@ -1565,7 +1553,7 @@ class ProductController extends BaseResourceController
         $model = $this->findScopedProduct($request, $product);
 
         // Honor Platform → Cloudflare R2 media vs local public disk.
-        \App\Services\Storage\PublicMediaR2SettingsResolver::applyToRuntime();
+        PublicMediaR2SettingsResolver::applyToRuntime();
 
         if ($model->image_path) {
             Storage::disk('public')->delete($model->image_path);

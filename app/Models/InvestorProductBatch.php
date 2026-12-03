@@ -2,11 +2,14 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\BelongsToOrganizationProduct;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class InvestorProductBatch extends Model
 {
+    use BelongsToOrganizationProduct;
+
     protected $fillable = [
         'organization_id',
         'investor_id',
@@ -38,11 +41,6 @@ class InvestorProductBatch extends Model
     public function contribution(): BelongsTo
     {
         return $this->belongsTo(InvestorContribution::class, 'contribution_id');
-    }
-
-    public function product(): BelongsTo
-    {
-        return $this->belongsTo(Product::class, 'product_code', 'product_code');
     }
 
     public function stockValue(): float

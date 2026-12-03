@@ -238,6 +238,10 @@ class TenantOrganizationSettingsTest extends TestCase
         $org = \App\Models\Organization::findOrFail($orgAdmin->organization_id);
         $this->assertTrue((bool) ($org->module_settings['sales']['enable_retail_package_selling'] ?? false));
 
+        $this->getJson('/api/v1/erp/settings/inventory')
+            ->assertOk()
+            ->assertJsonPath('inventory.enable_retail_package_selling', true);
+
         $this->patchJson('/api/v1/erp/settings/inventory', [
             'allow_sell_from_shop' => true,
             'allow_sell_from_store' => false,

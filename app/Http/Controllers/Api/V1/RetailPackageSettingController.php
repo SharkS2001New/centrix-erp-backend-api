@@ -8,6 +8,7 @@ use App\Models\SubCategory;
 use App\Services\Catalog\ProductCatalogScopeService;
 use App\Services\Catalog\CatalogPricingBroadcastService;
 use App\Services\Sales\RetailPackageQuantityService;
+use App\Services\Sales\RetailPackageSettingRepository;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -17,6 +18,11 @@ class RetailPackageSettingController extends BaseResourceController
     protected function modelClass(): string
     {
         return RetailPackageSetting::class;
+    }
+
+    protected function scopesByOrganization(): bool
+    {
+        return false;
     }
 
     protected function fillableFields(): array
@@ -31,23 +37,26 @@ class RetailPackageSettingController extends BaseResourceController
             'product.unit',
         ]);
         $user = $request->user();
-        if ($user) {
-            $organizationId = $this->access()->organizationId($user, $request);
-            if (! $organizationId) {
-                return $query->whereRaw('0 = 1');
-            }
-
-            $query->where('retail_package_settings.organization_id', $organizationId)
-                ->whereHas('product', function (Builder $productQuery) use ($request, $user): void {
-                    app(ProductCatalogScopeService::class)
-                        ->scopeForUser($productQuery, $user, $request);
-                });
+        if (! $user) {
+            return $query->whereRaw('0 = 1');
         }
+
+        $organizationId = $this->access()->organizationId($user, $request);
+        if (! $organizationId) {
+            return $query->whereRaw('0 = 1');
+        }
+
+        $query
+            ->where('retail_package_settings.organization_id', $organizationId)
+            ->whereHas('product', function (Builder $productQuery) use ($request, $user): void {
+                app(ProductCatalogScopeService::class)
+                    ->scopeForUser($productQuery, $user, $request);
+            });
 
         return $query;
     }
 
-    protected function presentSetting(RetailPackageSetting $setting): array
+    protected function presentSetting(RetailPackageSetting $setting, ?Request $request = null): array
     {
         $payload = $setting->toArray();
         $product = $setting->relationLoaded('product') ? $setting->product : null;
@@ -120,7 +129,7 @@ class RetailPackageSettingController extends BaseResourceController
 
         return response()->json(
             $query->paginate($perPage)->through(
-                fn (RetailPackageSetting $row) => $this->presentSetting($row),
+                fn (RetailPackageSetting $row) => $this->presentSetting($row, $request),
             ),
         );
     }
@@ -131,7 +140,7 @@ class RetailPackageSettingController extends BaseResourceController
             ->where($this->routeKeyColumn(), $this->resolveResourceId($id, $nestedId))
             ->firstOrFail();
 
-        return response()->json($this->presentSetting($model));
+        return response()->json($this->presentSetting($model, $request));
     }
 
     public function store(Request $request)
@@ -156,20 +165,12 @@ class RetailPackageSettingController extends BaseResourceController
         $data['organization_id'] = $product->organization_id;
         $data['product_id'] = $product->id;
 
-        $existing = $this->settingsQuery($request)
-            ->where('organization_id', $product->organization_id)
-            ->where('product_code', $productCode)
-            ->first();
-        $prevMarkup = $existing ? (float) ($existing->markup_price ?? 0) : 0;
-        $wasExisting = $existing !== null;
-
-        $model = RetailPackageSetting::query()->updateOrCreate(
-            [
-                'organization_id' => $product->organization_id,
-                'product_code' => $productCode,
-            ],
-            $data,
-        );
+        $result = app(RetailPackageSettingRepository::class)->upsertForProduct($product, $data);
+        $model = $result['setting'];
+        $prevMarkup = $result['wasExisting']
+            ? (float) ($result['oldValues']['markup_price'] ?? 0)
+            : 0;
+        $wasExisting = $result['wasExisting'];
         $model = $this->settingsQuery($request)->findOrFail($model->id);
 
         $user = $request->user();
@@ -178,7 +179,7 @@ class RetailPackageSettingController extends BaseResourceController
                 $user,
                 $wasExisting ? 'update' : 'create',
                 $model,
-                $wasExisting ? $existing?->getAttributes() : null,
+                $wasExisting ? $result['oldValues'] : null,
                 $model->getAttributes(),
                 $request,
             );
@@ -189,7 +190,7 @@ class RetailPackageSettingController extends BaseResourceController
             $this->broadcastMarkupChanged($model, $prevMarkup, $nextMarkup);
         }
 
-        return response()->json($this->presentSetting($model), $wasExisting ? 200 : 201);
+        return response()->json($this->presentSetting($model, $request), $wasExisting ? 200 : 201);
     }
 
     public function update(Request $request, string $id, ?string $nestedId = null)
@@ -204,6 +205,13 @@ class RetailPackageSettingController extends BaseResourceController
             ]);
         }
         $product = $this->findProductForRequest($request, $productCode);
+        if ($existing->organization_id === null && $existing->product_code !== $product->product_code) {
+            throw ValidationException::withMessages([
+                'product_code' => [
+                    'A legacy retail package setting cannot be reassigned before tenant cutover.',
+                ],
+            ]);
+        }
         $request->validate([
             'sell_retail_packages_only' => 'sometimes|boolean',
             'enable_retail_package_quantity_selection' => 'sometimes|boolean',
@@ -218,36 +226,70 @@ class RetailPackageSettingController extends BaseResourceController
         ) {
             app(RetailPackageQuantityService::class)->assertCanEnable($product);
         }
+        app(RetailPackageSettingRepository::class)->assertCanWriteForProduct($product);
 
-        $response = parent::update($request, $id, $nestedId);
-        $payload = $response->getData(true);
-        $resolvedId = $payload['id'] ?? $settingId;
+        $rules = array_fill_keys($this->fillableFields(), 'nullable');
+        $data = $request->validate($rules);
+        unset($data['organization_id'], $data['product_id']);
 
-        $model = RetailPackageSetting::query()
-            ->where('organization_id', $existing->organization_id)
-            ->findOrFail($resolvedId);
-        if ((int) $model->product_id !== (int) $product->id
-            || $model->product_code !== $product->product_code) {
-            $model->forceFill([
-                'product_code' => $product->product_code,
-                'product_id' => $product->id,
-            ])->save();
+        $duplicate = RetailPackageSetting::query()
+            ->where('organization_id', $product->organization_id)
+            ->where('product_code', $product->product_code)
+            ->where('id', '!=', $existing->id)
+            ->exists();
+        if ($duplicate) {
+            throw ValidationException::withMessages([
+                'product_code' => ['This product already has retail package settings.'],
+            ]);
         }
-        $model = $this->settingsQuery($request)->findOrFail($resolvedId);
+
+        $oldValues = $existing->getAttributes();
+        $data['product_code'] = $product->product_code;
+        $data['organization_id'] = $product->organization_id;
+        $data['product_id'] = $product->id;
+        $existing->fill($data)->save();
+        $model = $existing->refresh();
+
+        $user = $request->user();
+        if ($user && $this->auditable()) {
+            $this->auditLogger()->logModel(
+                $user,
+                'update',
+                $model,
+                $oldValues,
+                $model->getAttributes(),
+                $request,
+            );
+        }
 
         $nextMarkup = (float) ($model->markup_price ?? 0);
         if ($nextMarkup !== $prevMarkup) {
             $this->broadcastMarkupChanged($model, $prevMarkup, $nextMarkup);
         }
 
-        return response()->json($this->presentSetting($model));
+        return response()->json($this->presentSetting($model, $request));
     }
 
     public function destroy(Request $request, string $id)
     {
-        $this->settingsQuery($request)->findOrFail($this->resolveResourceId($id));
+        $model = $this->settingsQuery($request)->findOrFail($this->resolveResourceId($id));
+        $product = $this->findProductForRequest($request, (string) $model->product_code);
+        app(RetailPackageSettingRepository::class)->assertCanWriteForProduct($product);
 
-        return parent::destroy($request, $id);
+        $user = $request->user();
+        if ($user && $this->auditable()) {
+            $this->auditLogger()->logModel(
+                $user,
+                'delete',
+                $model,
+                $model->getAttributes(),
+                null,
+                $request,
+            );
+        }
+        $model->delete();
+
+        return response()->json(null, 204);
     }
 
     protected function findProductForRequest(Request $request, string $productCode): Product

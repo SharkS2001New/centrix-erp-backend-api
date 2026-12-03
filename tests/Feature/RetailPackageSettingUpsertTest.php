@@ -5,14 +5,19 @@ namespace Tests\Feature;
 use App\Jobs\ImportRetailPackagesJob;
 use App\Models\BackgroundTask;
 use App\Models\Branch;
-use App\Models\PlatformSubscription;
 use App\Models\Organization;
+use App\Models\PlatformSubscription;
 use App\Models\Product;
 use App\Models\RetailPackageSetting;
 use App\Models\Uom;
 use App\Models\User;
 use App\Services\Sales\PosLinePricingService;
 use App\Services\Sales\RetailPackageQuantityService;
+use App\Services\Sales\RetailPackageSettingRepository;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -53,6 +58,7 @@ class RetailPackageSettingUpsertTest extends TestCase
             'branch_id' => $branch->id,
         ])->save();
         $sharedCode = 'RPS-SHARED-'.uniqid();
+        $ownBranchCode = 'RPS-OWN-BRANCH-'.uniqid();
         $otherBranchCode = 'RPS-OTHER-BRANCH-'.uniqid();
         Product::query()->create([
             'product_code' => $sharedCode,
@@ -67,6 +73,16 @@ class RetailPackageSettingUpsertTest extends TestCase
             ->where('organization_id', $organizationId)
             ->where('product_code', $sharedCode)
             ->value('id');
+        Product::query()->create([
+            'product_code' => $ownBranchCode,
+            'product_name' => 'Own branch package product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 100,
+            'vat_id' => 1,
+            'organization_id' => $organizationId,
+            'branch_id' => $branch->id,
+        ]);
         Product::query()->create([
             'product_code' => $otherBranchCode,
             'product_name' => 'Other branch package product',
@@ -101,6 +117,32 @@ class RetailPackageSettingUpsertTest extends TestCase
             'organization_id' => $organizationId,
             'product_code' => $otherBranchCode,
         ]);
+
+        foreach ([$ownBranchCode, $otherBranchCode] as $code) {
+            RetailPackageSetting::query()->create([
+                'product_code' => $code,
+                'organization_id' => $organizationId,
+                'product_id' => Product::query()
+                    ->where('organization_id', $organizationId)
+                    ->where('product_code', $code)
+                    ->value('id'),
+                'max_qty_measure' => 5,
+                'markup_price' => 10,
+                'wholesale_qty_measure' => 0,
+                'wholesale_markup_price' => 0,
+            ]);
+        }
+
+        Sanctum::actingAs($user);
+        $settingCodes = collect($this->getJson('/api/v1/retail-package-settings?per_page=100')
+            ->assertOk()
+            ->json('data'))
+            ->pluck('product_code')
+            ->all();
+
+        $this->assertContains($sharedCode, $settingCodes);
+        $this->assertContains($ownBranchCode, $settingCodes);
+        $this->assertNotContains($otherBranchCode, $settingCodes);
     }
 
     protected function ensureActiveSubscription(User $user): void
@@ -228,6 +270,14 @@ class RetailPackageSettingUpsertTest extends TestCase
         ])->assertCreated()
             ->assertJsonPath('sell_retail_packages_only', true);
 
+        $this->assertTrue(
+            (bool) app(RetailPackageSettingRepository::class)
+                ->forProduct($product)?->sell_retail_packages_only,
+        );
+        $this->assertTrue(
+            app(RetailPackageQuantityService::class)->isEnabledForOrganization($product),
+        );
+
         $product->setRelation('unit', $uom);
         $pricing = new PosLinePricingService;
         $pricing->assertRetailPackageMeasure($product, 24, true, 'full');
@@ -236,7 +286,7 @@ class RetailPackageSettingUpsertTest extends TestCase
         try {
             $pricing->assertRetailPackageMeasure($product, 6, true, 'middle');
             $this->fail('A partial dozen must not be accepted.');
-        } catch (\Illuminate\Validation\ValidationException $exception) {
+        } catch (ValidationException $exception) {
             $this->assertArrayHasKey('retail_measure_level', $exception->errors());
         }
     }
@@ -329,7 +379,7 @@ class RetailPackageSettingUpsertTest extends TestCase
         try {
             $quantityService->normalizeInput($product, 1, 'full', true);
             $this->fail('Package selection must be disabled until the organization enables it.');
-        } catch (\Illuminate\Validation\ValidationException $exception) {
+        } catch (ValidationException $exception) {
             $this->assertArrayHasKey('retail_quantity_unit', $exception->errors());
         }
 
@@ -386,7 +436,7 @@ class RetailPackageSettingUpsertTest extends TestCase
         try {
             $pricing->assertRetailPackageMeasure($product, 0.5, true, 'middle');
             $this->fail('A fractional middle package must not be accepted.');
-        } catch (\Illuminate\Validation\ValidationException $exception) {
+        } catch (ValidationException $exception) {
             $this->assertArrayHasKey('retail_measure_level', $exception->errors());
         }
     }
@@ -497,30 +547,111 @@ class RetailPackageSettingUpsertTest extends TestCase
         $this->assertSame(180.0, $pricing->lineTotalBeforeDiscount($otherProduct, 1, false));
     }
 
-    public function test_migration_duplicates_ambiguous_legacy_settings_for_each_matching_organization(): void
+    public function test_pre_cutover_hides_legacy_settings_and_blocks_writes_for_shared_product_codes(): void
     {
+        $hadTenantUniqueIndex = Schema::hasIndex('retail_package_settings', 'uq_rps_org_product_code', 'unique');
+        $hadGlobalUniqueIndex = Schema::hasIndex('retail_package_settings', 'uq_product_code', 'unique');
         $admin = User::where('username', 'admin')->firstOrFail();
         $source = Product::query()
             ->where('organization_id', $admin->organization_id)
             ->firstOrFail();
         $otherOrg = Organization::create([
-            'company_code' => 'RPSM'.strtoupper(substr(uniqid(), -8)),
-            'org_name' => 'Other Migration Org',
-            'org_email' => 'migration-'.uniqid().'@test.com',
+            'company_code' => 'RPSP'.strtoupper(substr(uniqid(), -8)),
+            'org_name' => 'Other Pre-cutover Org',
+            'org_email' => 'pre-cutover-'.uniqid().'@test.com',
             'primary_tel' => '0700444333',
             'org_address' => 'Nairobi',
             'deployment_profile' => 'wholesale_retail',
         ]);
-        $code = 'RPS-MIGRATION-'.uniqid();
-        Product::query()->create([
+        $code = 'RPS-PRECUTOVER-'.uniqid();
+        $currentProduct = Product::query()->create([
             'product_code' => $code,
-            'product_name' => 'Other migration product',
+            'product_name' => 'Current pre-cutover product',
+            'subcategory_id' => $source->subcategory_id,
+            'unit_id' => $source->unit_id,
+            'unit_price' => 100,
+            'vat_id' => $source->vat_id,
+            'organization_id' => $admin->organization_id,
+        ]);
+        $otherProduct = Product::query()->create([
+            'product_code' => $code,
+            'product_name' => 'Other pre-cutover product',
             'subcategory_id' => $source->subcategory_id,
             'unit_id' => $source->unit_id,
             'unit_price' => 100,
             'vat_id' => $source->vat_id,
             'organization_id' => $otherOrg->id,
         ]);
+        if (Schema::hasIndex('retail_package_settings', 'uq_rps_org_product_code', 'unique')) {
+            Schema::table('retail_package_settings', function (Blueprint $table): void {
+                $table->dropUnique('uq_rps_org_product_code');
+            });
+        }
+        if (! Schema::hasIndex('retail_package_settings', 'uq_product_code', 'unique')) {
+            Schema::table('retail_package_settings', function (Blueprint $table): void {
+                $table->unique('product_code', 'uq_product_code');
+            });
+        }
+        RetailPackageSetting::query()->create([
+            'product_code' => $code,
+            'organization_id' => null,
+            'product_id' => null,
+            'markup_price' => 17,
+        ]);
+
+        $repository = app(RetailPackageSettingRepository::class);
+        $this->assertNull($repository->forProduct($currentProduct));
+        $this->assertNull($repository->forProduct($otherProduct));
+
+        $uniqueCode = 'RPS-LEGACY-'.uniqid();
+        $uniqueProduct = Product::query()->create([
+            'product_code' => $uniqueCode,
+            'product_name' => 'Unique pre-cutover product',
+            'subcategory_id' => $source->subcategory_id,
+            'unit_id' => $source->unit_id,
+            'unit_price' => 100,
+            'vat_id' => $source->vat_id,
+            'organization_id' => $admin->organization_id,
+        ]);
+        RetailPackageSetting::query()->create([
+            'product_code' => $uniqueCode,
+            'organization_id' => null,
+            'product_id' => null,
+            'markup_price' => 17,
+        ]);
+        $uniqueProduct->refresh();
+        $this->assertSame(17.0, (float) $repository->forProduct($uniqueProduct)?->markup_price);
+        $this->assertSame(
+            17.0,
+            (float) $repository->forProductRows(collect([$uniqueProduct->toArray()]))
+                ->get((int) $uniqueProduct->organization_id.':'.(int) $uniqueProduct->id)?->markup_price,
+        );
+
+        try {
+            $repository->upsertForProduct($currentProduct, ['markup_price' => 25]);
+            $this->fail('A shared product code must not be written before the tenant cutover.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('product_code', $exception->errors());
+        }
+
+        $this->assertDatabaseHas('retail_package_settings', [
+            'product_code' => $code,
+            'organization_id' => null,
+            'markup_price' => 17,
+        ]);
+        RetailPackageSetting::query()->where('product_code', $code)->delete();
+        $this->restoreRetailPackageIndexes($hadTenantUniqueIndex, $hadGlobalUniqueIndex);
+    }
+
+    public function test_staged_migration_is_additive_then_idempotently_tenant_scopes_legacy_settings(): void
+    {
+        $hadTenantUniqueIndex = Schema::hasIndex('retail_package_settings', 'uq_rps_org_product_code', 'unique');
+        $hadGlobalUniqueIndex = Schema::hasIndex('retail_package_settings', 'uq_product_code', 'unique');
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $source = Product::query()
+            ->where('organization_id', $admin->organization_id)
+            ->firstOrFail();
+        $code = 'RPS-MIGRATION-'.uniqid();
         Product::query()->create([
             'product_code' => $code,
             'product_name' => 'Current migration product',
@@ -530,40 +661,249 @@ class RetailPackageSettingUpsertTest extends TestCase
             'vat_id' => $source->vat_id,
             'organization_id' => $admin->organization_id,
         ]);
-        RetailPackageSetting::query()->create([
-            'product_code' => $code,
-            'organization_id' => null,
-            'product_id' => null,
-            'markup_price' => 17,
-        ]);
-
-        $migration = require database_path('migrations/2026_12_02_120000_tenant_scope_retail_package_settings.php');
-        $migration->up();
-
-        $rows = RetailPackageSetting::query()
-            ->where('product_code', $code)
-            ->orderBy('organization_id')
-            ->get();
-
-        $this->assertCount(2, $rows);
-        $this->assertEqualsCanonicalizing(
-            [$admin->organization_id, $otherOrg->id],
-            $rows->pluck('organization_id')->all(),
+        if (Schema::hasIndex('retail_package_settings', 'uq_rps_org_product_code', 'unique')) {
+            Schema::table('retail_package_settings', function (Blueprint $table): void {
+                $table->dropUnique('uq_rps_org_product_code');
+            });
+        }
+        $migrationB = require database_path(
+            'tenant_scope_migrations/2026_12_02_120001_tenant_scope_retail_package_settings.php',
         );
-        $this->assertEquals(
-            Product::query()
+        try {
+            if (! Schema::hasIndex('retail_package_settings', 'uq_product_code', 'unique')) {
+                Schema::table('retail_package_settings', function (Blueprint $table): void {
+                    $table->unique('product_code', 'uq_product_code');
+                });
+            }
+            RetailPackageSetting::query()->create([
+                'product_code' => $code,
+                'organization_id' => null,
+                'product_id' => null,
+                'markup_price' => 17,
+                'sell_retail_packages_only' => true,
+                'enable_retail_package_quantity_selection' => true,
+                'pricing_tiers' => [['min_qty' => 1, 'markup_price' => 17]],
+            ]);
+
+            $migrationA = require database_path('migrations/2026_12_02_120000_tenant_scope_retail_package_settings.php');
+            $migrationA->up();
+            $this->assertDatabaseHas('retail_package_settings', [
+                'product_code' => $code,
+                'organization_id' => null,
+                'markup_price' => 17,
+            ]);
+            $this->assertTrue(Schema::hasIndex('retail_package_settings', 'uq_product_code', 'unique'));
+
+            $migrationB->up();
+            $migrationB->up();
+
+            $rows = RetailPackageSetting::query()
                 ->where('product_code', $code)
-                ->whereIn('organization_id', [$admin->organization_id, $otherOrg->id])
                 ->orderBy('organization_id')
-                ->pluck('id')
-                ->all(),
-            $rows->pluck('product_id')->all(),
-        );
-        $this->assertSame(
-            [17.0, 17.0],
-            $rows->pluck('markup_price')->map(fn ($value) => (float) $value)->all(),
-        );
-        $this->assertSame(1, $rows->whereNotNull('backfill_source_id')->count());
-        $this->assertSame(2, $rows->whereNotNull('product_id')->count());
+                ->get();
+
+            $this->assertCount(1, $rows);
+            $this->assertSame([(int) $admin->organization_id], $rows->pluck('organization_id')->all());
+            $this->assertEquals(
+                Product::query()
+                    ->where('product_code', $code)
+                    ->where('organization_id', $admin->organization_id)
+                    ->orderBy('organization_id')
+                    ->pluck('id')
+                    ->all(),
+                $rows->pluck('product_id')->all(),
+            );
+            $this->assertSame([17.0], $rows->pluck('markup_price')->map(fn ($value) => (float) $value)->all());
+            $this->assertSame([true], $rows->pluck('sell_retail_packages_only')->all());
+            $this->assertSame([true], $rows->pluck('enable_retail_package_quantity_selection')->all());
+            $this->assertSame([1], $rows->pluck('pricing_tiers')->map(fn ($tiers) => count($tiers))->all());
+            $this->assertSame(1, $rows->whereNotNull('backfill_source_id')->count());
+            $this->assertSame(1, $rows->whereNotNull('product_id')->count());
+            $this->assertFalse(Schema::hasIndex('retail_package_settings', 'uq_product_code', 'unique'));
+            $this->assertTrue(Schema::hasIndex('retail_package_settings', 'uq_rps_org_product_code', 'unique'));
+        } finally {
+            $this->restorePreCutoverRetailPackageSchema(
+                $code,
+                $hadTenantUniqueIndex,
+                $hadGlobalUniqueIndex,
+            );
+            Product::query()->where('product_code', $code)->forceDelete();
+        }
+    }
+
+    public function test_tenant_cutover_rejects_orphan_legacy_settings_before_index_changes(): void
+    {
+        $hadTenantUniqueIndex = Schema::hasIndex('retail_package_settings', 'uq_rps_org_product_code', 'unique');
+        $hadGlobalUniqueIndex = Schema::hasIndex('retail_package_settings', 'uq_product_code', 'unique');
+        if (Schema::hasIndex('retail_package_settings', 'uq_rps_org_product_code', 'unique')) {
+            Schema::table('retail_package_settings', function (Blueprint $table): void {
+                $table->dropUnique('uq_rps_org_product_code');
+            });
+        }
+
+        $orphanCode = 'RPS-ORPHAN-'.uniqid();
+        try {
+            RetailPackageSetting::query()->create([
+                'product_code' => $orphanCode,
+                'organization_id' => null,
+                'product_id' => null,
+                'markup_price' => 17,
+            ]);
+            $migration = require database_path(
+                'tenant_scope_migrations/2026_12_02_120001_tenant_scope_retail_package_settings.php',
+            );
+
+            try {
+                $migration->up();
+                $this->fail('Tenant cutover must refuse orphaned legacy settings.');
+            } catch (\RuntimeException $exception) {
+                $this->assertStringContainsString('legacy orphans: 1', $exception->getMessage());
+            }
+
+            $this->assertFalse(Schema::hasIndex('retail_package_settings', 'uq_rps_org_product_code', 'unique'));
+            $this->assertDatabaseHas('retail_package_settings', [
+                'product_code' => $orphanCode,
+                'organization_id' => null,
+            ]);
+        } finally {
+            RetailPackageSetting::query()->where('product_code', $orphanCode)->delete();
+            $this->restoreRetailPackageIndexes($hadTenantUniqueIndex, $hadGlobalUniqueIndex);
+        }
+    }
+
+    public function test_tenant_cutover_rejects_ambiguous_legacy_settings_before_index_changes(): void
+    {
+        $hadTenantUniqueIndex = Schema::hasIndex('retail_package_settings', 'uq_rps_org_product_code', 'unique');
+        $hadGlobalUniqueIndex = Schema::hasIndex('retail_package_settings', 'uq_product_code', 'unique');
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $source = Product::query()
+            ->where('organization_id', $admin->organization_id)
+            ->firstOrFail();
+        $otherOrg = Organization::create([
+            'company_code' => 'RPSA'.strtoupper(substr(uniqid(), -8)),
+            'org_name' => 'Other Ambiguous Org',
+            'org_email' => 'ambiguous-'.uniqid().'@test.com',
+            'primary_tel' => '0700444333',
+            'org_address' => 'Nairobi',
+            'deployment_profile' => 'wholesale_retail',
+        ]);
+        $ambiguousCode = 'RPS-AMBIGUOUS-'.uniqid();
+        foreach ([$admin->organization_id, $otherOrg->id] as $organizationId) {
+            Product::query()->create([
+                'product_code' => $ambiguousCode,
+                'product_name' => 'Ambiguous migration product',
+                'subcategory_id' => $source->subcategory_id,
+                'unit_id' => $source->unit_id,
+                'unit_price' => 100,
+                'vat_id' => $source->vat_id,
+                'organization_id' => $organizationId,
+            ]);
+        }
+
+        try {
+            RetailPackageSetting::query()->create([
+                'product_code' => $ambiguousCode,
+                'organization_id' => null,
+                'product_id' => null,
+                'markup_price' => 17,
+            ]);
+            $migration = require database_path(
+                'tenant_scope_migrations/2026_12_02_120001_tenant_scope_retail_package_settings.php',
+            );
+
+            try {
+                $migration->up();
+                $this->fail('Tenant cutover must refuse ambiguous legacy settings.');
+            } catch (\RuntimeException $exception) {
+                $this->assertStringContainsString('ambiguous legacy rows: 1', $exception->getMessage());
+            }
+
+            $this->assertSame(
+                $hadTenantUniqueIndex,
+                Schema::hasIndex('retail_package_settings', 'uq_rps_org_product_code', 'unique'),
+            );
+            $this->assertSame(
+                $hadGlobalUniqueIndex,
+                Schema::hasIndex('retail_package_settings', 'uq_product_code', 'unique'),
+            );
+            $this->assertDatabaseHas('retail_package_settings', [
+                'product_code' => $ambiguousCode,
+                'organization_id' => null,
+            ]);
+        } finally {
+            RetailPackageSetting::query()->where('product_code', $ambiguousCode)->delete();
+            Product::query()->where('product_code', $ambiguousCode)->forceDelete();
+        }
+    }
+
+    private function restorePreCutoverRetailPackageSchema(
+        string $productCode,
+        bool $hadTenantUniqueIndex,
+        bool $hadGlobalUniqueIndex,
+    ): void {
+        RetailPackageSetting::query()->where('product_code', $productCode)->delete();
+        DB::statement('ALTER TABLE retail_package_settings MODIFY organization_id INT NULL');
+        DB::statement('ALTER TABLE retail_package_settings MODIFY product_id INT NULL');
+        $this->restoreRetailPackageIndexes($hadTenantUniqueIndex, $hadGlobalUniqueIndex);
+        $this->restoreLegacyStockOnHandView();
+    }
+
+    private function restoreRetailPackageIndexes(bool $hadTenantUniqueIndex, bool $hadGlobalUniqueIndex): void
+    {
+        $hasTenantIndex = Schema::hasIndex('retail_package_settings', 'uq_rps_org_product_code', 'unique');
+        $hasGlobalIndex = Schema::hasIndex('retail_package_settings', 'uq_product_code', 'unique');
+
+        if ($hasTenantIndex && ! $hadTenantUniqueIndex) {
+            Schema::table('retail_package_settings', function (Blueprint $table): void {
+                $table->dropUnique('uq_rps_org_product_code');
+            });
+        } elseif (! $hasTenantIndex && $hadTenantUniqueIndex) {
+            Schema::table('retail_package_settings', function (Blueprint $table): void {
+                $table->unique(['organization_id', 'product_code'], 'uq_rps_org_product_code');
+            });
+        }
+
+        if ($hasGlobalIndex && ! $hadGlobalUniqueIndex) {
+            Schema::table('retail_package_settings', function (Blueprint $table): void {
+                $table->dropUnique('uq_product_code');
+            });
+        } elseif (! $hasGlobalIndex && $hadGlobalUniqueIndex) {
+            Schema::table('retail_package_settings', function (Blueprint $table): void {
+                $table->unique('product_code', 'uq_product_code');
+            });
+        }
+    }
+
+    private function restoreLegacyStockOnHandView(): void
+    {
+        DB::statement(<<<'SQL'
+CREATE OR REPLACE VIEW v_stock_on_hand AS
+SELECT
+    b.organization_id,
+    cs.branch_id,
+    p.product_code,
+    p.product_name,
+    p.unit_price AS wholesale_price,
+    u.full_name AS uom_name,
+    u.conversion_factor,
+    cs.shop_quantity,
+    cs.store_quantity,
+    (cs.shop_quantity + cs.store_quantity) AS total_base_units,
+    p.reorder_point,
+    p.low_stock_alert_enabled,
+    CASE
+        WHEN (cs.shop_quantity + cs.store_quantity) <= p.reorder_point THEN 'REORDER'
+        ELSE 'OK'
+    END AS product_alert,
+    rps.max_qty_measure,
+    rps.markup_price,
+    rps.wholesale_markup_price
+FROM current_stock cs
+JOIN branches b ON b.id = cs.branch_id
+JOIN products p ON cs.product_code = p.product_code AND p.organization_id = b.organization_id
+JOIN uoms u ON p.unit_id = u.id
+LEFT JOIN retail_package_settings rps ON p.product_code = rps.product_code
+WHERE p.deleted_at IS NULL
+SQL);
     }
 }

@@ -7,10 +7,10 @@ use App\Jobs\Concerns\ResolvesImportRowsFromTask;
 use App\Jobs\Concerns\RunsBackgroundTaskOnce;
 use App\Models\BackgroundTask;
 use App\Models\Product;
-use App\Models\RetailPackageSetting;
 use App\Models\User;
 use App\Services\Auth\UserAccessService;
 use App\Services\Background\BackgroundTaskService;
+use App\Services\Sales\RetailPackageSettingRepository;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 
@@ -100,13 +100,7 @@ class ImportRetailPackagesJob implements ShouldQueue
                     $body['organization_id'] = $organizationId;
                     $body['product_id'] = $product->id;
 
-                    RetailPackageSetting::query()->updateOrCreate(
-                        [
-                            'organization_id' => $organizationId,
-                            'product_code' => $body['product_code'],
-                        ],
-                        $body,
-                    );
+                    app(RetailPackageSettingRepository::class)->upsertForProduct($product, $body);
 
                     $created++;
                 } catch (\Throwable $e) {

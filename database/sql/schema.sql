@@ -376,7 +376,8 @@ CREATE TABLE retail_package_settings (
     created_at             TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_product_code (product_code),
     INDEX rps_org_product_idx (organization_id, product_code),
-    INDEX rps_product_id_idx (product_id)
+    INDEX rps_product_id_idx (product_id),
+    UNIQUE KEY uq_rps_org_product_code (organization_id, product_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 DROP TABLE IF EXISTS price_history;
@@ -388,11 +389,47 @@ CREATE TABLE price_history (
     discount_pct    DECIMAL(10,2) DEFAULT 0,
     changed_by      INT           NOT NULL,
     organization_id INT           NOT NULL,
+    branch_id       INT           NULL,
     changed_at      TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (changed_by)      REFERENCES users(id),
     FOREIGN KEY (organization_id) REFERENCES organizations(id),
     INDEX idx_product_code (product_code),
-    INDEX idx_changed_at   (changed_at)
+    INDEX idx_changed_at   (changed_at),
+    INDEX price_history_org_branch_changed_idx (organization_id, branch_id, changed_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+DROP TABLE IF EXISTS hospitality_recipe_ingredients;
+DROP TABLE IF EXISTS hospitality_recipes;
+CREATE TABLE hospitality_recipes (
+    id                  BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    organization_id     INT           NOT NULL,
+    branch_id           INT           NULL,
+    menu_product_code   VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL,
+    deduct_mode         VARCHAR(16)   NOT NULL DEFAULT 'recipe',
+    is_active           BOOLEAN       NOT NULL DEFAULT TRUE,
+    notes               VARCHAR(255)  NULL,
+    created_at          TIMESTAMP     NULL,
+    updated_at          TIMESTAMP     NULL,
+    FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
+    UNIQUE KEY hosp_recipe_menu_uq (organization_id, menu_product_code),
+    INDEX hosp_recipe_active_idx (organization_id, is_active),
+    INDEX hosp_recipe_org_branch_idx (organization_id, branch_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE hospitality_recipe_ingredients (
+    id                       BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    recipe_id                BIGINT UNSIGNED NOT NULL,
+    organization_id          INT              NOT NULL,
+    ingredient_product_code  VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL,
+    quantity                 DECIMAL(14,4)    NOT NULL,
+    waste_percent            DECIMAL(8,2)     NOT NULL DEFAULT 0,
+    sort_order               SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    created_at               TIMESTAMP        NULL,
+    updated_at               TIMESTAMP        NULL,
+    FOREIGN KEY (recipe_id) REFERENCES hospitality_recipes(id) ON DELETE CASCADE,
+    FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
+    UNIQUE KEY hosp_recipe_ing_uq (recipe_id, ingredient_product_code),
+    INDEX hosp_recipe_ing_org_idx (organization_id, ingredient_product_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ================================================================

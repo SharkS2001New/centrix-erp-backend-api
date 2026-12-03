@@ -4,18 +4,20 @@ namespace App\Jobs;
 
 use App\Jobs\Concerns\RunsBackgroundTaskOnce;
 use App\Models\BackgroundTask;
+use App\Models\Organization;
 use App\Models\User;
+use App\Services\Auth\TenantAccountResolver;
 use App\Services\Background\BackgroundTaskService;
-use App\Services\Background\InternalApiPaginator;
 use App\Services\Background\CustomerCatalogExportFetcher;
 use App\Services\Background\CustomerCatalogExportMapper;
+use App\Services\Background\InternalApiPaginator;
+use App\Services\Background\ListExportMapperResolver;
 use App\Services\Background\ProductCatalogExportFetcher;
 use App\Services\Background\ProductCatalogExportMapper;
 use App\Services\Background\ReportExportSearchParams;
+use App\Services\Background\ReportExportService;
 use App\Services\Background\SupplierCatalogExportFetcher;
 use App\Services\Background\SupplierCatalogExportMapper;
-use App\Services\Background\ListExportMapperResolver;
-use App\Services\Background\ReportExportService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use InvalidArgumentException;
@@ -39,6 +41,7 @@ class GenerateReportExportJob implements ShouldQueue
 
     public function handle(
         BackgroundTaskService $tasks,
+        TenantAccountResolver $tenantAccounts,
         InternalApiPaginator $paginator,
         ProductCatalogExportFetcher $productCatalog,
         ProductCatalogExportMapper $productCatalogMapper,
@@ -56,10 +59,15 @@ class GenerateReportExportJob implements ShouldQueue
         $tasks->updateProgress($task, 2, 'Started fetching…');
 
         try {
-            $user = User::query()->find($task->user_id);
-            if ($user === null) {
-                throw new InvalidArgumentException('User not found for report export task.');
+            $organization = Organization::query()->find($task->organization_id);
+            if ($organization === null) {
+                throw new InvalidArgumentException('Organization not found for report export task.');
             }
+            $account = $tenantAccounts->resolveForCanonicalUser($organization, (int) $task->user_id);
+            if ($account === null) {
+                throw new InvalidArgumentException('User does not have access to the report export organization.');
+            }
+            $user = $account->effectiveUser();
 
             $payload = is_array($task->payload) ? $task->payload : [];
             $format = (string) ($payload['format'] ?? 'csv');
@@ -90,6 +98,7 @@ class GenerateReportExportJob implements ShouldQueue
                 $supplierCatalogMapper,
                 $listExportMappers,
                 $user,
+                $account->membership?->id,
                 $task,
                 $tasks,
                 $onProgress,
@@ -105,7 +114,7 @@ class GenerateReportExportJob implements ShouldQueue
                 $meta,
                 $columns,
                 is_array($footerRow) ? $footerRow : null,
-                (int) $user->organization_id,
+                (int) $task->organization_id,
                 $task->id,
                 $streamSource,
                 function (int $progress, string $message, ?int $processed = null, ?int $total = null) use ($tasks, $task): void {
@@ -139,6 +148,7 @@ class GenerateReportExportJob implements ShouldQueue
         SupplierCatalogExportMapper $supplierCatalogMapper,
         ListExportMapperResolver $listExportMappers,
         User $user,
+        ?int $userMembershipId,
         BackgroundTask $task,
         BackgroundTaskService $tasks,
         callable $onProgress,
@@ -156,8 +166,8 @@ class GenerateReportExportJob implements ShouldQueue
             $supplierCatalogMapper,
             $listExportMappers,
             $user,
+            $userMembershipId,
             $task,
-            $tasks,
             $onProgress,
             &$truncated,
         ): void {
@@ -183,6 +193,7 @@ class GenerateReportExportJob implements ShouldQueue
                     null,
                     $onProgress,
                     $task,
+                    $userMembershipId,
                 );
                 $truncated = $truncated || $result['truncated'];
 
@@ -251,5 +262,4 @@ class GenerateReportExportJob implements ShouldQueue
 
         };
     }
-
 }

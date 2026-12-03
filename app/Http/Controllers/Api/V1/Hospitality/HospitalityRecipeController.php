@@ -19,7 +19,7 @@ class HospitalityRecipeController extends Controller
         $org = $this->erp->resolveOrganization($request);
 
         return response()->json([
-            'data' => $this->recipes->list($org),
+            'data' => $this->recipes->list($org, $request->user(), $request),
         ]);
     }
 
@@ -27,7 +27,7 @@ class HospitalityRecipeController extends Controller
     {
         $org = $this->erp->resolveOrganization($request);
         $data = $this->validated($request);
-        $recipe = $this->recipes->upsert($org, $data);
+        $recipe = $this->recipes->upsert($org, $data, user: $request->user(), request: $request);
 
         return response()->json([
             'recipe' => $this->recipes->toArray($recipe),
@@ -38,7 +38,7 @@ class HospitalityRecipeController extends Controller
     {
         $org = $this->erp->resolveOrganization($request);
         $data = $this->validated($request);
-        $recipe = $this->recipes->upsert($org, $data, $recipeId);
+        $recipe = $this->recipes->upsert($org, $data, $recipeId, $request->user(), $request);
 
         return response()->json([
             'recipe' => $this->recipes->toArray($recipe),
@@ -48,7 +48,7 @@ class HospitalityRecipeController extends Controller
     public function destroy(Request $request, int $recipeId)
     {
         $org = $this->erp->resolveOrganization($request);
-        $this->recipes->delete($org, $recipeId);
+        $this->recipes->delete($org, $recipeId, $request->user(), $request);
 
         return response()->json(['ok' => true]);
     }

@@ -43,7 +43,7 @@ class UserAccessService
     ): Builder {
         $orgId = $this->organizationId($user, $request);
         if (! $orgId) {
-            return $query;
+            return $query->whereRaw('0 = 1');
         }
 
         return $query->whereIn($branchColumn, function ($sub) use ($orgId) {
@@ -61,7 +61,7 @@ class UserAccessService
     ): void {
         $orgId = $this->organizationId($user, $request);
         if (! $orgId) {
-            return;
+            abort(403, $message);
         }
 
         $exists = \App\Models\Branch::query()
@@ -84,11 +84,11 @@ class UserAccessService
         ?Request $request = null,
     ): Builder {
         $orgId = $this->organizationId($user, $request);
-        if ($orgId) {
-            $query->where($column, $orgId);
+        if (! $orgId) {
+            return $query->whereRaw('0 = 1');
         }
 
-        return $query;
+        return $query->where($column, $orgId);
     }
 
     /**
@@ -106,7 +106,7 @@ class UserAccessService
     ): Builder {
         $orgId = $this->organizationId($user, $request);
         if (! $orgId) {
-            return $query;
+            return $query->whereRaw('0 = 1');
         }
 
         return $query->where(function (Builder $scoped) use ($orgId, $orgColumn, $branchColumn) {

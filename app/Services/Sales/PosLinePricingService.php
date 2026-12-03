@@ -158,10 +158,7 @@ class PosLinePricingService
             return null;
         }
 
-        return RetailPackageSetting::query()
-            ->where('organization_id', $organizationId)
-            ->where('product_code', $product->product_code)
-            ->first();
+        return app(RetailPackageSettingRepository::class)->forProduct($product);
     }
 
     public function assertRetailPackageMeasure(
