@@ -771,7 +771,7 @@ class RetailPackageSettingUpsertTest extends TestCase
         }
     }
 
-    public function test_tenant_cutover_rejects_ambiguous_legacy_settings_before_index_changes(): void
+    public function test_tenant_cutover_copies_ambiguous_legacy_settings_per_organization(): void
     {
         $hadTenantUniqueIndex = Schema::hasIndex('retail_package_settings', 'uq_rps_org_product_code', 'unique');
         $hadGlobalUniqueIndex = Schema::hasIndex('retail_package_settings', 'uq_product_code', 'unique');
@@ -799,39 +799,77 @@ class RetailPackageSettingUpsertTest extends TestCase
                 'organization_id' => $organizationId,
             ]);
         }
+        $products = Product::query()
+            ->where('product_code', $ambiguousCode)
+            ->orderBy('organization_id')
+            ->get();
 
         try {
-            RetailPackageSetting::query()->create([
+            if ($hadTenantUniqueIndex) {
+                Schema::table('retail_package_settings', function (Blueprint $table): void {
+                    $table->dropUnique('uq_rps_org_product_code');
+                });
+            }
+            if (! $hadGlobalUniqueIndex) {
+                Schema::table('retail_package_settings', function (Blueprint $table): void {
+                    $table->unique('product_code', 'uq_product_code');
+                });
+            }
+            $legacySetting = RetailPackageSetting::query()->create([
                 'product_code' => $ambiguousCode,
                 'organization_id' => null,
                 'product_id' => null,
                 'markup_price' => 17,
+                'sell_retail_packages_only' => true,
+                'enable_retail_package_quantity_selection' => true,
+                'pricing_tiers' => [['min_qty' => 1, 'markup_price' => 17]],
             ]);
             $migration = require database_path(
                 'tenant_scope_migrations/2026_12_02_120001_tenant_scope_retail_package_settings.php',
             );
+            $migration->up();
 
-            try {
-                $migration->up();
-                $this->fail('Tenant cutover must refuse ambiguous legacy settings.');
-            } catch (\RuntimeException $exception) {
-                $this->assertStringContainsString('ambiguous legacy rows: 1', $exception->getMessage());
-            }
-
+            $settings = RetailPackageSetting::query()
+                ->where('product_code', $ambiguousCode)
+                ->orderBy('organization_id')
+                ->get();
+            $this->assertCount(2, $settings);
             $this->assertSame(
-                $hadTenantUniqueIndex,
-                Schema::hasIndex('retail_package_settings', 'uq_rps_org_product_code', 'unique'),
+                $products->pluck('organization_id')->map(fn ($id) => (int) $id)->all(),
+                $settings->pluck('organization_id')->map(fn ($id) => (int) $id)->all(),
             );
             $this->assertSame(
-                $hadGlobalUniqueIndex,
-                Schema::hasIndex('retail_package_settings', 'uq_product_code', 'unique'),
+                $products->pluck('id')->map(fn ($id) => (int) $id)->all(),
+                $settings->pluck('product_id')->map(fn ($id) => (int) $id)->all(),
             );
-            $this->assertDatabaseHas('retail_package_settings', [
-                'product_code' => $ambiguousCode,
-                'organization_id' => null,
-            ]);
+            $this->assertSame([17.0, 17.0], $settings->pluck('markup_price')
+                ->map(fn ($value) => (float) $value)->all());
+            $this->assertSame([$legacySetting->id, $legacySetting->id], $settings
+                ->pluck('backfill_source_id')->map(fn ($id) => (int) $id)->all());
+            $this->assertSame([true, true], $settings->pluck('sell_retail_packages_only')->all());
+            $this->assertSame(
+                [true, true],
+                $settings->pluck('enable_retail_package_quantity_selection')->all(),
+            );
+
+            $repository = app(RetailPackageSettingRepository::class);
+            $repository->upsertForProduct($products[0], ['markup_price' => 25]);
+            $this->assertSame(25.0, (float) $repository->forProduct($products[0])?->markup_price);
+            $this->assertSame(17.0, (float) $repository->forProduct($products[1])?->markup_price);
+
+            $this->ensureActiveSubscription($admin);
+            Sanctum::actingAs($admin);
+            $this->getJson('/api/v1/retail-package-settings?q='.rawurlencode($ambiguousCode))
+                ->assertOk()
+                ->assertJsonPath('data.0.organization_id', $admin->organization_id)
+                ->assertJsonPath('data.0.product_name', 'Ambiguous migration product')
+                ->assertJsonPath('data.0.markup_price', 25);
         } finally {
-            RetailPackageSetting::query()->where('product_code', $ambiguousCode)->delete();
+            $this->restorePreCutoverRetailPackageSchema(
+                $ambiguousCode,
+                $hadTenantUniqueIndex,
+                $hadGlobalUniqueIndex,
+            );
             Product::query()->where('product_code', $ambiguousCode)->forceDelete();
         }
     }

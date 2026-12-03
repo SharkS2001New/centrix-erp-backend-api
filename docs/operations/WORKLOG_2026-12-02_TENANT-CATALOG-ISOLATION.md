@@ -145,6 +145,29 @@ Related operational context: [performance work log](./WORKLOG_2026-11-28_PERF.md
   or forward recovery; no further code change is safe without an explicit
   tenant-setting merge/data-loss policy.
 
+## Follow-up — retail settings hidden during staged cutover (2026-12-03)
+
+- The screenshot warning and empty settings table trace to the staged cutover:
+  the endpoint only lists tenant-linked settings, while the Stage B cutover had
+  been blocked on every product code shared across organizations.
+- To restore the historical global setting values without retaining shared
+  runtime records, Stage B now copies each legacy setting into an independent
+  organization/product row for every matching product. Copies retain a common
+  `backfill_source_id`; after cutover, reads and writes remain tenant-scoped.
+  Existing tenant-specific conflicts, duplicate legacy rows, and orphaned
+  settings still fail preflight instead of being overwritten or dropped.
+- The pre-cutover write guard remains in place until the cutover has completed;
+  removing it while the global unique index and legacy rows remain would risk
+  one organization changing another's package settings.
+- The migration regression now verifies ambiguous legacy settings are copied
+  to both organizations and subsequent writes are independent. The focused
+  cutover and pre-cutover safety regressions passed (4 tests, 35 assertions).
+  PHP lint and `git diff --check` passed.
+- No production database was accessed or changed. To restore production
+  settings, deploy the migration update, drain legacy API/workers, take and
+  verify a backup, then run Stage B using the cutover runbook and confirm all
+  rows are tenant-linked.
+
 ## Follow-up — reported cross-tenant product deletion incident (2026-12-03)
 
 - Inspected the report against local refs and code. Fix `2a33aad6` is an

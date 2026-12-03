@@ -31,13 +31,17 @@ Run this migration explicitly, after the drain. It is outside Laravel's normal
 php artisan migrate --path=database/tenant_scope_migrations/2026_12_02_120001_tenant_scope_retail_package_settings.php --force
 ```
 
-The migration preflights orphaned settings, ambiguous product-code mappings,
-invalid product links, duplicate product/settings mappings, and collisions
-with already tenant-scoped rows. It stops before changing indexes if any check
-fails. A legacy setting is assigned only when its product code identifies one
-product row globally; ambiguous settings are never copied to every matching
-organization. Resolve those rows explicitly before retrying. It installs the
-tenant unique index and rebuilds `v_stock_on_hand` after backfill.
+The migration preflights orphaned settings, invalid product links, duplicate
+product/settings mappings, and collisions with already tenant-scoped rows. It
+stops before changing indexes if any check fails. For a legacy global setting
+whose code matches products in multiple organizations, it creates an
+organization/product-linked copy for each matching product. These copies start
+with the same values the old global setting supplied, then can be edited
+independently per organization. The original row is assigned to one matching
+product, and `backfill_source_id` records the common source row. Existing
+tenant-specific settings that conflict with a legacy row still fail preflight
+and require explicit resolution. The migration installs the tenant unique
+index and rebuilds `v_stock_on_hand` after backfill.
 
 Verify that no settings are left unscoped and that the tenant unique index is
 present:
@@ -49,6 +53,11 @@ WHERE organization_id IS NULL OR product_id IS NULL;
 
 SHOW INDEX FROM retail_package_settings;
 ```
+
+After successful cutover, the retail-package settings table should return
+tenant-linked rows and the temporary read-only warning for ambiguous codes
+should no longer appear. Confirm settings under more than one organization
+remain independently editable and do not change one another.
 
 The cutover cannot safely be reversed to one global row per product code after
 tenant-specific values exist. Its `down()` intentionally fails; restore a

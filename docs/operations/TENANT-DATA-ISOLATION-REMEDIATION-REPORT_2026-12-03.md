@@ -33,7 +33,7 @@ leak-free.
 |---|---|---|---|
 | Product updates/deletes/restores keyed by tenant-local `product_code` | Scoped product lookup is retained; writes use the physical product `id` key. Force deletion targets the selected row, and retail-setting cleanup is organization-scoped. | Targeted delete/restore regression passed: 1 test, 8 assertions. | Production image not verified or deployed by this review. |
 | Product-code relations potentially resolving products from another organization or incompatible branch | Reviewed relations constrain organization and compatible branch context; missing required tenant context fails closed in the reviewed paths. | Included in the bounded security revalidation, which found no remaining exploitable cross-tenant/branch issue in the reviewed diff. | No full-application audit performed. |
-| Retail package settings shared by colliding product codes | Settings are associated with tenant/product identity and scoped on reads/writes; ambiguous legacy cutover rows fail closed instead of being assigned speculatively. | Retail/package-related focused regressions passed in prior verification recorded in the work log. | The tenant cutover must be deployed and verified separately. Its rollback intentionally fails rather than merging tenant-specific settings and risking data loss. |
+| Retail package settings shared by colliding product codes | Settings are associated with tenant/product identity and scoped on reads/writes. The updated cutover copies each old global setting into a separate row for every matching tenant/product, then permits independent edits. | Ambiguous cutover regression passed locally: 4 focused retail tests, 35 assertions. | The updated cutover still must be deployed and run in production. Its rollback intentionally fails rather than merging tenant-specific settings and risking data loss. |
 | Branch access to price history and AI price-history lookups | Price-history rows carry branch context; reviewed reads and writes resolve products within organization and accessible branch scope. | AI and tenant price-history focused regressions passed in prior verification recorded in the work log. | No claim beyond the reviewed routes/tools. |
 | Branch access to hospitality recipes, ingredients, stock deduction, and COGS | Recipe reads/writes use branch context; branch-limited users cannot modify or delete organization-wide recipes. Ingredient/product and stock/report paths apply compatible branch constraints. | Hospitality isolation regressions passed: 2 tests, 10 assertions. | Bounded review only; not a complete audit of all hospitality workflows. |
 | Hospitality schema snapshot missing recipe tables | Recipe and ingredient tables were added to the schema snapshot; migration guards prevent duplicate table creation when the base schema already created them. | Snapshot and migration paths were reviewed; focused hospitality tests passed. | No known outstanding schema finding in the reviewed changes. |
@@ -97,6 +97,10 @@ Do not mark the incident fully closed until all of the following are verified:
 - The oracle security revalidation approved the reviewed isolation changes;
   it did not certify the entire application.
 - No code commit or push was performed as part of this report.
+- Follow-up to the original cutover decision: legacy shared package settings
+  are now copied to each matching tenant/product row by Stage B; this preserves
+  the old visible values while preventing shared runtime settings. Production
+  remains unchanged until that migration is deployed and executed.
 
 ## Related records
 

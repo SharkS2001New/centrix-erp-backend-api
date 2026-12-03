@@ -38,13 +38,18 @@ return new class extends Migration
         }
 
         DB::transaction(function (): void {
+            $this->duplicateLegacySettingsForMatchingProducts();
+
             DB::statement(<<<'SQL'
 UPDATE retail_package_settings AS r
 JOIN (
-    SELECT product_code, MIN(id) AS product_id, MIN(organization_id) AS organization_id
-    FROM products
-    GROUP BY product_code
-    HAVING COUNT(*) = 1
+    SELECT p.product_code, p.id AS product_id, p.organization_id
+    FROM products AS p
+    JOIN (
+        SELECT product_code, MIN(id) AS product_id
+        FROM products
+        GROUP BY product_code
+    ) AS first_product ON first_product.product_id = p.id
 ) AS first_product ON first_product.product_code = r.product_code
 SET r.organization_id = first_product.organization_id,
     r.product_id = first_product.product_id,
@@ -99,17 +104,6 @@ SQL);
             })
             ->count();
 
-        $ambiguousLegacyRows = DB::table('retail_package_settings as r')
-            ->whereNull('r.organization_id')
-            ->whereExists(function ($query): void {
-                $query->selectRaw('1')
-                    ->from('products as p')
-                    ->whereColumn('p.product_code', 'r.product_code')
-                    ->groupBy('p.product_code')
-                    ->havingRaw('COUNT(*) > 1');
-            })
-            ->count();
-
         $duplicateLegacySettings = DB::table('retail_package_settings')
             ->whereNull('organization_id')
             ->select('product_code')
@@ -153,24 +147,22 @@ SQL);
             ->count();
 
         $legacyTargetCollisions = DB::table('retail_package_settings as legacy')
-            ->join('products as first_product', function ($join): void {
-                $join->on('first_product.product_code', '=', 'legacy.product_code')
-                    ->whereRaw(
-                        'first_product.id = (SELECT MIN(p2.id) FROM products p2 WHERE p2.product_code = legacy.product_code)',
-                    );
-            })
-            ->join('retail_package_settings as target', function ($join): void {
-                $join->on('target.organization_id', '=', 'first_product.organization_id')
-                    ->on('target.product_code', '=', 'legacy.product_code');
-            })
             ->whereNull('legacy.organization_id')
+            ->whereExists(function ($query): void {
+                $query->selectRaw('1')
+                    ->from('products as p')
+                    ->join('retail_package_settings as target', function ($join): void {
+                        $join->on('target.organization_id', '=', 'p.organization_id')
+                            ->on('target.product_code', '=', 'legacy.product_code');
+                    })
+                    ->whereColumn('p.product_code', 'legacy.product_code');
+            })
             ->count();
 
         if (
             $orphanedLegacyRows > 0
             || $orphanedTenantRows > 0
             || $duplicateLegacySettings > 0
-            || $ambiguousLegacyRows > 0
             || $tenantRowsMissingProducts > 0
             || $incorrectProductLinks > 0
             || $duplicateProducts > 0
@@ -178,9 +170,8 @@ SQL);
             || $legacyTargetCollisions > 0
         ) {
             throw new RuntimeException(sprintf(
-                'Retail package tenant cutover preflight failed (legacy orphans: %d, ambiguous legacy rows: %d, tenant orphans: %d, duplicate legacy settings: %d, missing product links: %d, incorrect product links: %d, duplicate products: %d, duplicate settings: %d, legacy conflicts: %d).',
+                'Retail package tenant cutover preflight failed (legacy orphans: %d, tenant orphans: %d, duplicate legacy settings: %d, missing product links: %d, incorrect product links: %d, duplicate products: %d, duplicate settings: %d, legacy conflicts: %d).',
                 $orphanedLegacyRows,
-                $ambiguousLegacyRows,
                 $orphanedTenantRows,
                 $duplicateLegacySettings,
                 $tenantRowsMissingProducts,
@@ -190,6 +181,59 @@ SQL);
                 $legacyTargetCollisions,
             ));
         }
+    }
+
+    private function duplicateLegacySettingsForMatchingProducts(): void
+    {
+        DB::statement(<<<'SQL'
+INSERT INTO retail_package_settings (
+    product_code,
+    organization_id,
+    product_id,
+    backfill_source_id,
+    max_qty_measure,
+    markup_price,
+    min_uom_measure,
+    wholesale_qty_measure,
+    wholesale_markup_price,
+    max_uom_measure,
+    pricing_tiers,
+    sell_retail_packages_only,
+    enable_retail_package_quantity_selection,
+    created_at
+)
+SELECT
+    legacy.product_code,
+    product.organization_id,
+    product.id,
+    COALESCE(legacy.backfill_source_id, legacy.id),
+    legacy.max_qty_measure,
+    legacy.markup_price,
+    legacy.min_uom_measure,
+    legacy.wholesale_qty_measure,
+    legacy.wholesale_markup_price,
+    legacy.max_uom_measure,
+    legacy.pricing_tiers,
+    legacy.sell_retail_packages_only,
+    legacy.enable_retail_package_quantity_selection,
+    legacy.created_at
+FROM retail_package_settings AS legacy
+JOIN products AS product
+  ON product.product_code = legacy.product_code
+WHERE legacy.organization_id IS NULL
+  AND legacy.product_id IS NULL
+  AND product.id <> (
+      SELECT MIN(first_product.id)
+      FROM products AS first_product
+      WHERE first_product.product_code = legacy.product_code
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM retail_package_settings AS existing
+      WHERE existing.organization_id = product.organization_id
+        AND existing.product_code = legacy.product_code
+  )
+SQL);
     }
 
     /** @return list<string> */
