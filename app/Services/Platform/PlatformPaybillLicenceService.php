@@ -751,6 +751,17 @@ class PlatformPaybillLicenceService
     {
         $this->assertPlanMatchesIndustry($org, $plan);
 
+        $requestedCycle = match ($billing) {
+            'monthly' => 'monthly',
+            'yearly', 'installment' => 'yearly',
+            default => null,
+        };
+        if ($requestedCycle !== null && ! $org->allowsBillingCycle($requestedCycle)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'billing' => ['This organisation is limited to '.$org->billingCyclePreference().' billing.'],
+            ]);
+        }
+
         if ($billing === 'installment') {
             $interval = (int) ($plan->installment_interval_months ?? 0);
             $amount = (float) ($plan->installment_amount ?? 0);

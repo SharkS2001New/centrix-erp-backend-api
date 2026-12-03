@@ -33,7 +33,7 @@ class Organization extends Model
         'secondary_tel', 'addn_tel1', 'addn_tel2', 'org_address', 'org_pin', 'vat_regno', 'additional_info', 'business_type',
         'business_category',
         'deployment_profile', 'enabled_modules', 'module_settings', 'is_active', 'is_live',
-        'registration_source',
+        'registration_source', 'billing_cycle_preference',
     ];
 
     protected $casts = [
@@ -97,7 +97,30 @@ class Organization extends Model
             'is_active',
             'is_live',
             'business_category',
+            'billing_cycle_preference',
         ];
+    }
+
+    public function billingCyclePreference(): string
+    {
+        $preference = strtolower(trim((string) $this->getAttribute('billing_cycle_preference')));
+
+        return in_array($preference, ['monthly', 'yearly'], true) ? $preference : 'both';
+    }
+
+    /** @return list<string> */
+    public function availableBillingCycles(): array
+    {
+        return match ($this->billingCyclePreference()) {
+            'monthly' => ['monthly'],
+            'yearly' => ['yearly'],
+            default => ['monthly', 'yearly'],
+        };
+    }
+
+    public function allowsBillingCycle(string $cycle): bool
+    {
+        return in_array(strtolower(trim($cycle)), $this->availableBillingCycles(), true);
     }
 
     /** Day-to-day profile fields organization admins may update. */
@@ -197,6 +220,7 @@ class Organization extends Model
             'enabled_modules',
             'registration_source',
             'module_settings',
+            'billing_cycle_preference',
             'is_active',
             'is_live',
             'created_at',

@@ -154,6 +154,43 @@ class PlatformPaybillLicenceTest extends TestCase
         $this->assertSame(5000.0, (float) $renewal->amount);
     }
 
+    public function test_organization_billing_preference_is_exposed_and_restricts_checkout(): void
+    {
+        [$org, $plan] = $this->seedLicensedOrg('YEARLYONLY', '0712000123', '2026-09-01');
+        $plan->update(['self_serve' => true]);
+        $org->update(['billing_cycle_preference' => 'yearly']);
+        Sanctum::actingAs($this->userForOrg($org));
+
+        $this->getJson('/api/v1/erp/organization/billing')
+            ->assertOk()
+            ->assertJsonPath('data.billing_cycle_preference', 'yearly')
+            ->assertJsonPath('data.available_billing_cycles', ['yearly']);
+
+        $this->postJson('/api/v1/erp/organization/licence/checkout', [
+            'plan_id' => $plan->id,
+            'months' => 1,
+            'billing' => 'monthly',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('billing');
+
+        $this->assertSame(0, \App\Models\PlatformLicenceCheckout::query()
+            ->where('organization_id', $org->id)
+            ->count());
+    }
+
+    public function test_platform_admin_can_set_an_organizations_billing_preference(): void
+    {
+        [$org] = $this->seedLicensedOrg('MONTHLYONLY', '0712000124', '2026-09-01');
+        Sanctum::actingAs(User::query()->where('username', 'superadmin')->firstOrFail());
+
+        $this->patchJson("/api/v1/admin/organizations/{$org->id}", [
+            'billing_cycle_preference' => 'monthly',
+        ])->assertOk()
+            ->assertJsonPath('organization.billing_cycle_preference', 'monthly');
+
+        $this->assertSame('monthly', $org->fresh()->billing_cycle_preference);
+    }
+
     public function test_shop_starter_enforces_ten_seat_minimum_when_assigning_subscription(): void
     {
         [$org, $plan] = $this->seedLicensedOrg('STARTER', '0712000122', '2026-09-01');

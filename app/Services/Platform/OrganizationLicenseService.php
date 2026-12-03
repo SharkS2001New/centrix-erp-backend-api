@@ -81,6 +81,9 @@ class OrganizationLicenseService
      */
     public function withPaymentUi(Organization $org, array $license): array
     {
+        $license['billing_cycle_preference'] = $org->billingCyclePreference();
+        $license['available_billing_cycles'] = $org->availableBillingCycles();
+
         if (array_key_exists('paybill', $license) && array_key_exists('offers', $license)) {
             return $license;
         }

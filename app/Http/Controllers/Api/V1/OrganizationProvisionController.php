@@ -49,7 +49,7 @@ class OrganizationProvisionController extends Controller
         $organizations = Organization::query()
             ->where('company_code', '!=', $platformCode)
             ->orderBy('org_name')
-            ->get(['id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'deployment_profile', 'registration_source', 'is_active', 'is_live', 'created_at', 'enabled_modules']);
+            ->get(['id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'deployment_profile', 'registration_source', 'is_active', 'is_live', 'billing_cycle_preference', 'created_at', 'enabled_modules']);
         $setupLabels = collect(app(SetupProfileMenuService::class)->all())->keyBy('key');
 
         $data = $organizations->map(function (Organization $org) use ($setupLabels) {
@@ -63,7 +63,7 @@ class OrganizationProvisionController extends Controller
             $industry = IndustryRegistry::summaryForOrganization($org->deployment_profile);
 
             return array_merge($org->only([
-                'id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'deployment_profile', 'registration_source', 'is_active', 'is_live', 'created_at',
+                'id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'deployment_profile', 'registration_source', 'is_active', 'is_live', 'billing_cycle_preference', 'created_at',
             ]), [
                 'industry' => $industry['id'],
                 'industry_label' => $industry['label'],
@@ -265,6 +265,7 @@ class OrganizationProvisionController extends Controller
             [
                 'is_active' => 'sometimes|boolean',
                 'is_live' => 'sometimes|boolean',
+                'billing_cycle_preference' => 'sometimes|in:both,monthly,yearly',
                 'enabled_modules' => 'sometimes|array',
                 'enabled_modules.*' => 'boolean',
                 // When true, replace applications / sales / payroll with the setup type baseline.
@@ -305,7 +306,7 @@ class OrganizationProvisionController extends Controller
         if (array_key_exists('deployment_profile', $data)) {
             $org->deployment_profile = $data['deployment_profile'];
         }
-        foreach (['org_name', 'org_email', 'primary_tel', 'secondary_tel', 'addn_tel1', 'addn_tel2', 'org_address', 'org_pin', 'vat_regno', 'business_category'] as $field) {
+        foreach (['org_name', 'org_email', 'primary_tel', 'secondary_tel', 'addn_tel1', 'addn_tel2', 'org_address', 'org_pin', 'vat_regno', 'business_category', 'billing_cycle_preference'] as $field) {
             if (array_key_exists($field, $data)) {
                 $org->{$field} = $data[$field];
             }

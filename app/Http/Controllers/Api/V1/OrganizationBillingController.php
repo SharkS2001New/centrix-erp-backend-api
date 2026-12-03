@@ -31,6 +31,8 @@ class OrganizationBillingController extends Controller
 
             return response()->json([
                 'data' => [
+                    'billing_cycle_preference' => $org->billingCyclePreference(),
+                    'available_billing_cycles' => $org->availableBillingCycles(),
                     'policy' => $policy->current(),
                     'equity' => $licencePayments->equityInstructionsFor($org),
                     'payment_methods' => $licencePayments->paymentMethodsFor($org),
@@ -47,6 +49,8 @@ class OrganizationBillingController extends Controller
         return response()->json([
             'data' => [
                 'license' => $license,
+                'billing_cycle_preference' => $org->billingCyclePreference(),
+                'available_billing_cycles' => $org->availableBillingCycles(),
                 'policy' => $policy->current(),
                 'equity' => $licencePayments->equityInstructionsFor($org),
                 'payment_methods' => $licencePayments->paymentMethodsFor($org),
