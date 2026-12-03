@@ -145,6 +145,26 @@ Related operational context: [performance work log](./WORKLOG_2026-11-28_PERF.md
   or forward recovery; no further code change is safe without an explicit
   tenant-setting merge/data-loss policy.
 
+## Follow-up — reported cross-tenant product deletion incident (2026-12-03)
+
+- Inspected the report against local refs and code. Fix `2a33aad6` is an
+  ancestor of both `origin/main` and `origin/master`; current local/remote
+  `master` is `864634ae`, and `origin/main` is `aa84afe0`. `destroy()` scopes
+  the product lookup before changing the Eloquent key to physical `id` for
+  soft delete; restore does the same. Force delete and retail-setting cleanup
+  operate on the selected row / organization.
+- The product deletion regression passed locally: 1 test, 8 assertions.
+- Deployment status and the reported production image were not independently
+  verified. GitHub CLI is unauthenticated here, and no production environment
+  was accessed. The Docker Publish workflow on `main` and `master` publishes
+  an image and dispatches a deploy event to `chegelawrence/centrixerpk3setup`;
+  verify the relevant workflow/deploy run and live image SHA before declaring
+  production remediated.
+- No source change, production access, recovery write, commit, or push was
+  performed. Treat restoration as a separate, read-only candidate audit first;
+  restore only collateral rows confirmed against the original tenant/catalog
+  state and a verified backup.
+
 ## Follow-up — branch-scoped price history and hospitality recipes (2026-12-03)
 
 - Added branch ownership to price history and hospitality recipes. Price-history
