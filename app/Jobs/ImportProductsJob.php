@@ -201,7 +201,7 @@ class ImportProductsJob implements ShouldQueue
         } elseif ($rowBranchId > 0 && $catalogScopeValue === '') {
             $catalogScopeValue = 'branch';
         } elseif ($catalogScopeValue === '') {
-            $catalogScopeValue = 'organization';
+            $catalogScopeValue = 'branch';
         }
 
         $scoped = $catalogScope->normalizeWriteData($user, [

@@ -21,7 +21,7 @@ class SameDayCustomerOrderServiceTest extends TestCase
             'amount' => 10,
             'on_wholesale_retail' => 0,
         ]);
-        $sale = new Sale();
+        $sale = new Sale;
         $sale->setRelation('items', collect([$item]));
 
         $line = app(SameDayCustomerOrderService::class)
@@ -31,11 +31,33 @@ class SameDayCustomerOrderServiceTest extends TestCase
         $this->assertNull($line->mixture_group_id);
         $this->assertNull($line->mixture_group_label);
         $this->assertNull($line->serial_unit_id);
+        $this->assertNull($line->retail_measure_level);
+    }
+
+    public function test_prior_sale_checkout_lines_preserve_retail_measure_level(): void
+    {
+        $item = new SaleItem([
+            'product_code' => 'RETAIL',
+            'quantity' => 1,
+            'uom' => 'pack',
+            'selling_price' => 10,
+            'amount' => 10,
+            'on_wholesale_retail' => 1,
+            'retail_measure_level' => 'middle',
+        ]);
+        $sale = new Sale;
+        $sale->setRelation('items', collect([$item]));
+
+        $line = app(SameDayCustomerOrderService::class)
+            ->priorItemsAsCheckoutLines($sale)
+            ->sole();
+
+        $this->assertSame('middle', $line->retail_measure_level);
     }
 
     public function test_enabled_defaults_off(): void
     {
-        $service = new SameDayCustomerOrderService();
+        $service = new SameDayCustomerOrderService;
         $this->assertFalse($service->enabled([]));
         $this->assertFalse($service->enabled(['append_same_day_customer_orders' => false]));
         $this->assertTrue($service->enabled(['append_same_day_customer_orders' => true]));
@@ -43,8 +65,8 @@ class SameDayCustomerOrderServiceTest extends TestCase
 
     public function test_resolve_append_target_ignores_pos_and_backoffice(): void
     {
-        $service = new SameDayCustomerOrderService();
-        $user = new User();
+        $service = new SameDayCustomerOrderService;
+        $user = new User;
         $user->organization_id = 1;
         $user->branch_id = 1;
         $gate = $this->createMock(CapabilityGate::class);
@@ -74,8 +96,8 @@ class SameDayCustomerOrderServiceTest extends TestCase
 
     public function test_find_open_order_today_rejects_non_mobile_channel(): void
     {
-        $service = new SameDayCustomerOrderService();
-        $user = new User();
+        $service = new SameDayCustomerOrderService;
+        $user = new User;
         $user->organization_id = 1;
         $user->branch_id = 1;
 
@@ -85,7 +107,7 @@ class SameDayCustomerOrderServiceTest extends TestCase
 
     public function test_fold_checkout_lines_by_sku_sums_matching_wholesale_rows(): void
     {
-        $service = new SameDayCustomerOrderService();
+        $service = new SameDayCustomerOrderService;
         $lines = collect([
             (object) [
                 'product_code' => 'SUGAR',

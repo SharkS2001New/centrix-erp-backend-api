@@ -51,7 +51,7 @@ class ImportProductsTest extends TestCase
 
         $this->assertSame((int) $subcategory->id, (int) $product->subcategory_id);
         $this->assertSame((int) $uom->id, (int) $product->unit_id);
-        $this->assertNull($product->branch_id);
+        $this->assertSame((int) $admin->branch_id, (int) $product->branch_id);
     }
 
     public function test_hospitality_menu_import_defaults_bar_and_hotel_channels(): void

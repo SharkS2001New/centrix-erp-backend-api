@@ -9,7 +9,11 @@ class KraFiscalPolicyTest extends TestCase
 {
     public function test_should_not_fiscalize_when_device_not_configured(): void
     {
-        $this->assertFalse(KraFiscalPolicy::shouldFiscalizeSale(['enable_kra_device' => false], 1000));
+        $this->assertFalse(KraFiscalPolicy::shouldFiscalizeSale(
+            ['enable_kra_device' => false],
+            1000,
+            true,
+        ));
     }
 
     public function test_should_not_fiscalize_when_master_switch_off(): void

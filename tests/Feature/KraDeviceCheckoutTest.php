@@ -577,6 +577,38 @@ class KraDeviceCheckoutTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_checkout_skips_kra_when_device_is_disabled_even_if_requested(): void
+    {
+        $org = Organization::findOrFail($this->user->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['finance']['enable_kra_device'] = false;
+        $org->update(['module_settings' => $settings]);
+
+        $productCode = Product::firstOrFail()->product_code;
+        $cartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->user->branch_id,
+        ])->assertCreated()->json('id');
+
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => $productCode,
+            'quantity' => 1,
+        ])->assertCreated();
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'status' => 'completed',
+            'submit_kra' => true,
+        ])->assertCreated()->json();
+
+        $this->assertDatabaseMissing('kra_responses', [
+            'sale_id' => $sale['id'],
+        ]);
+        $this->assertDatabaseMissing('kra_agent_commands', [
+            'path' => '/api/complete-workflow',
+        ]);
+        Http::assertNothingSent();
+    }
+
     public function test_checkout_skips_kra_when_order_total_meets_bypass_threshold(): void
     {
         Http::fake();

@@ -1085,9 +1085,7 @@ class ProductController extends BaseResourceController
 
         if ($request->user()) {
             $data['updated_by'] = $request->user()->id;
-            if (array_key_exists('catalog_scope', $data) || array_key_exists('branch_id', $data)) {
-                $data = $this->catalogScope->normalizeWriteData($request->user(), $data, $model, $request);
-            }
+            $data = $this->catalogScope->normalizeWriteData($request->user(), $data, $model, $request);
         }
 
         unset($data['stock_in_shop'], $data['stock_in_store']);

@@ -3,7 +3,6 @@
 namespace Tests\Feature;
 
 use App\Models\Branch;
-use App\Models\Organization;
 use App\Models\Product;
 use App\Models\User;
 use Laravel\Sanctum\Sanctum;
@@ -14,7 +13,7 @@ class ProductCatalogScopeTest extends TestCase
 {
     use RefreshesErpDatabase;
 
-    public function test_single_branch_org_creates_organization_wide_products(): void
+    public function test_single_branch_org_defaults_new_products_to_its_only_branch(): void
     {
         Sanctum::actingAs(User::where('username', 'admin')->firstOrFail());
         $branchId = (int) User::where('username', 'admin')->value('branch_id');
@@ -28,11 +27,11 @@ class ProductCatalogScopeTest extends TestCase
             'catalog_scope' => 'branch',
             'branch_id' => $branchId,
         ])->assertCreated()
-            ->assertJsonPath('catalog_scope', 'organization')
-            ->assertJsonPath('branch_id', null);
+            ->assertJsonPath('catalog_scope', 'branch')
+            ->assertJsonPath('branch_id', $branchId);
     }
 
-    public function test_multi_branch_org_can_create_branch_and_organization_products(): void
+    public function test_multi_branch_org_requires_a_branch_and_rejects_organization_scope(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
         $orgId = (int) $admin->organization_id;
@@ -53,14 +52,23 @@ class ProductCatalogScopeTest extends TestCase
             ->value('id');
 
         $this->postJson('/api/v1/products', [
+            'product_name' => 'Missing Branch Rice',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 90,
+            'vat_id' => 1,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['branch_id']);
+
+        $this->postJson('/api/v1/products', [
             'product_name' => 'Org Wide Rice',
             'subcategory_id' => 1,
             'unit_id' => 1,
             'unit_price' => 90,
             'vat_id' => 1,
             'catalog_scope' => 'organization',
-        ])->assertCreated()
-            ->assertJsonPath('catalog_scope', 'organization');
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['catalog_scope']);
 
         $this->postJson('/api/v1/products', [
             'product_name' => 'Branch Only Flour',

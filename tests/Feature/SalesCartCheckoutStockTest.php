@@ -102,6 +102,22 @@ class SalesCartCheckoutStockTest extends TestCase
             'product_code' => $product->product_code,
             'organization_id' => $this->user->organization_id,
             'product_id' => $product->id,
+            'pricing_tiers' => [
+                [
+                    'min_qty' => 1,
+                    'max_qty' => 12,
+                    'measure_level' => 'middle',
+                    'price_mode' => 'retail',
+                    'markup_price' => 10,
+                ],
+                [
+                    'min_qty' => 13,
+                    'max_qty' => 24,
+                    'measure_level' => 'full',
+                    'price_mode' => 'retail',
+                    'markup_price' => 15,
+                ],
+            ],
         ]);
 
         $cart = $this->postJson('/api/v1/sales/carts', [
@@ -143,6 +159,8 @@ class SalesCartCheckoutStockTest extends TestCase
             ->assertJsonPath('lines.0.retail_measure_level', 'middle')
             ->assertJsonPath('lines.0.display_quantity', 2)
             ->assertJsonPath('lines.0.qty_disp', '2 dozen')
+            ->assertJsonPath('lines.0.amount', 2430)
+            ->assertJsonPath('lines.0.display_unit_price', 1215)
             ->json();
 
         $this->assertDatabaseHas('stock_reservations', [
@@ -161,6 +179,8 @@ class SalesCartCheckoutStockTest extends TestCase
             ->assertJsonPath('items.0.retail_measure_level', 'middle')
             ->assertJsonPath('items.0.display_quantity', 2)
             ->assertJsonPath('items.0.qty_disp', '2 dozen')
+            ->assertJsonPath('items.0.amount', 2430)
+            ->assertJsonPath('items.0.display_unit_price', 1215)
             ->json();
 
         $this->assertDatabaseHas('sale_items', [

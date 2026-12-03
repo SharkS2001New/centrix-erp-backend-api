@@ -132,6 +132,7 @@ class SameDayCustomerOrderService
                 'product_vat' => (float) ($item->product_vat ?? 0),
                 'amount' => (float) $item->amount,
                 'on_wholesale_retail' => (int) ($item->on_wholesale_retail ?? 0),
+                'retail_measure_level' => $item->retail_measure_level ?? null,
                 'mixture_group_id' => $item->mixture_group_id ?? null,
                 'mixture_group_label' => $item->mixture_group_label ?? null,
                 'serial_unit_id' => $item->serial_unit_id ?? null,

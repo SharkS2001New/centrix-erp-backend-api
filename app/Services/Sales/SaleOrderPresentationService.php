@@ -117,6 +117,20 @@ class SaleOrderPresentationService
                         $entryQty,
                     ),
                 );
+                $item->setAttribute(
+                    'display_unit_price',
+                    $display->displayUnitPrice(
+                        $baseQty,
+                        (float) $item->amount,
+                        $product,
+                        $isRetail,
+                        (float) ($item->discount_given ?? 0),
+                        (float) ($item->selling_price ?? 0),
+                        $item->display_unit_price !== null ? (float) $item->display_unit_price : null,
+                        $entryQty,
+                        $measureLevel,
+                    ),
+                );
 
                 return $item;
             }),

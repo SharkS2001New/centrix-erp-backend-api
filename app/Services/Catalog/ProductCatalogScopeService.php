@@ -93,6 +93,7 @@ class ProductCatalogScopeService
                     abort(403, 'You can only access your assigned branch.');
                 }
             }
+
             return $this->scopeVisibleToBranch($query, (int) $orgId, $limitedBranch);
         }
 
@@ -126,8 +127,7 @@ class ProductCatalogScopeService
         array $data,
         ?Product $existing = null,
         ?Request $request = null,
-    ): array
-    {
+    ): array {
         $resolvedOrgId = $this->access->organizationId($user, $request);
         if ($request !== null && $resolvedOrgId === null) {
             throw ValidationException::withMessages([
@@ -153,72 +153,49 @@ class ProductCatalogScopeService
         }
         $data['organization_id'] = $orgId;
 
-        $catalogScope = strtolower((string) ($data['catalog_scope'] ?? ''));
+        $catalogScope = strtolower(trim((string) ($data['catalog_scope'] ?? '')));
         unset($data['catalog_scope']);
 
-        if (! $this->hasMultipleBranches($orgId)) {
-            $data['branch_id'] = null;
-
-            return $data;
-        }
-
-        if ($catalogScope === '') {
-            $catalogScope = $existing
-                ? $this->catalogScopeForProduct($existing)
-                : ($this->access->branchId($user) !== null || ($data['branch_id'] ?? null)
-                    ? 'branch'
-                    : 'organization');
-        }
-
         if ($catalogScope === 'organization') {
-            if (! $this->access->isOrgWide($user)) {
-                throw ValidationException::withMessages([
-                    'catalog_scope' => ['Only organization-wide users can create or assign organization-wide products.'],
-                ]);
-            }
-            $data['branch_id'] = null;
-
-            $supplierId = $data['supplier_id'] ?? $existing?->supplier_id;
-            if ($supplierId !== null && $supplierId !== '') {
-                $supplier = Supplier::query()
-                    ->whereKey((int) $supplierId)
-                    ->where('organization_id', $orgId)
-                    ->whereNull('branch_id')
-                    ->whereNull('deleted_at')
-                    ->exists();
-                if (! $supplier) {
-                    throw ValidationException::withMessages([
-                        'supplier_id' => ['Organization-wide products must use an organization-wide supplier.'],
-                    ]);
-                }
-            }
-
-            return $data;
+            throw ValidationException::withMessages([
+                'catalog_scope' => ['Products must be assigned to a branch. Organization-wide products are not supported.'],
+            ]);
+        }
+        if ($catalogScope !== '' && $catalogScope !== 'branch') {
+            throw ValidationException::withMessages([
+                'catalog_scope' => ['Catalog scope must be branch.'],
+            ]);
         }
 
-        if ($catalogScope !== 'branch') {
+        $branches = Branch::query()
+            ->where('organization_id', $orgId)
+            ->where('is_active', true)
+            ->orderByRaw("CASE WHEN branch_code = 'HQ' THEN 0 ELSE 1 END")
+            ->orderBy('id')
+            ->get(['id']);
+        if ($branches->isEmpty()) {
             throw ValidationException::withMessages([
-                'catalog_scope' => ['Catalog scope must be organization or branch.'],
+                'branch_id' => ['Create an active branch before registering products.'],
             ]);
         }
 
         $branchId = isset($data['branch_id']) && $data['branch_id'] !== ''
             ? (int) $data['branch_id']
-            : null;
-
-        if ($branchId === null) {
-            $branchId = $this->access->branchId($user) ?? $this->headOfficeBranch($orgId)?->id;
+            : ($existing?->branch_id ? (int) $existing->branch_id : null);
+        $limitedBranch = $this->access->branchId($user);
+        if ($limitedBranch !== null) {
+            $branchId = $limitedBranch;
+        } elseif ($branchId === null && $branches->count() === 1) {
+            $branchId = (int) $branches->first()->id;
         }
-
         if ($branchId === null) {
             throw ValidationException::withMessages([
-                'branch_id' => ['Branch is required for branch-scoped products.'],
+                'branch_id' => ['Select a branch for this product.'],
             ]);
         }
 
         $this->assertBranchInOrganization($orgId, $branchId);
 
-        $limitedBranch = $this->access->branchId($user);
         if ($limitedBranch !== null && $limitedBranch !== $branchId) {
             throw ValidationException::withMessages([
                 'branch_id' => ['You can only assign products to your branch.'],
