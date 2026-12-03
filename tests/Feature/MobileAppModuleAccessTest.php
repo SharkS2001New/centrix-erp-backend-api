@@ -188,6 +188,18 @@ class MobileAppModuleAccessTest extends TestCase
         $this->assertTrue($cards['staff']['org_enabled']);
         $this->assertFalse($cards['staff']['accessible']);
         $this->assertTrue($gate->enabled('customers_suppliers'));
+
+        $issued = $user->createToken('SPA card access test', ['*']);
+        $issued->accessToken->forceFill([
+            'organization_id' => $org->id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+        $this->withToken($issued->plainTextToken)
+            ->getJson('/api/v1/spa/staff')
+            ->assertOk();
+        $this->withToken($issued->plainTextToken)
+            ->getJson('/api/v1/customers')
+            ->assertOk();
     }
 
     public function test_mobile_user_and_role_admin_apis_require_an_organization_admin(): void

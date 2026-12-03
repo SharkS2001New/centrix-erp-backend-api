@@ -91,36 +91,46 @@ class BranchStockTransferController extends Controller
 
     public function bulkMoveProducts(Request $request)
     {
+        $operation = (string) $request->input('operation', 'move');
         $data = $request->validate([
-            'from_branch_id' => 'required|integer',
-            'to_branch_id' => 'required|integer|different:from_branch_id',
+            'operation' => 'sometimes|in:move,assign_unassigned',
+            'from_branch_id' => $operation === 'assign_unassigned'
+                ? 'prohibited'
+                : 'required|integer|different:to_branch_id',
+            'to_branch_id' => 'required|integer',
             'product_codes' => 'required|array|min:1|max:100',
             'product_codes.*' => 'required|string|max:100|distinct',
         ]);
+        $operation = (string) ($data['operation'] ?? 'move');
 
         $user = $request->user();
         $access = app(UserAccessService::class);
         $organizationId = (int) ($user->organization_id ?? 0);
         if ($organizationId <= 0 || ! $access->isOrgWide($user)) {
-            abort(403, 'Only organization-wide users can move products between branches.');
+            abort(403, 'Only organization-wide users can assign or move products between branches.');
         }
 
-        $fromBranchId = (int) $data['from_branch_id'];
+        $fromBranchId = $operation === 'move' ? (int) $data['from_branch_id'] : null;
         $toBranchId = (int) $data['to_branch_id'];
+        $branchIdsToValidate = $fromBranchId === null
+            ? [$toBranchId]
+            : [$fromBranchId, $toBranchId];
         $branches = Branch::query()
             ->where('organization_id', $organizationId)
-            ->whereIn('id', [$fromBranchId, $toBranchId])
+            ->whereIn('id', $branchIdsToValidate)
             ->where('is_active', true)
             ->get()
             ->keyBy('id');
-        if ($branches->count() !== 2) {
+        if ($branches->count() !== count($branchIdsToValidate)) {
             throw ValidationException::withMessages([
-                'to_branch_id' => ['Choose active source and destination branches in your organization.'],
+                'to_branch_id' => ['Choose an active destination branch in your organization.'],
             ]);
         }
 
-        $access->assertBranchAccess($user, $fromBranchId);
         $access->assertBranchAccess($user, $toBranchId);
+        if ($fromBranchId !== null) {
+            $access->assertBranchAccess($user, $fromBranchId);
+        }
 
         $productCodes = collect($data['product_codes'])
             ->map(fn ($code) => trim((string) $code))
@@ -135,15 +145,18 @@ class BranchStockTransferController extends Controller
             ]);
         }
 
-        $branchIds = Branch::query()
-            ->where('organization_id', $organizationId)
-            ->pluck('id')
-            ->map(fn ($id) => (int) $id)
-            ->all();
+        $branchIds = $fromBranchId === null
+            ? []
+            : Branch::query()
+                ->where('organization_id', $organizationId)
+                ->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
 
         [$products, $transfers] = DB::transaction(function () use (
             $user,
             $organizationId,
+            $operation,
             $fromBranchId,
             $toBranchId,
             $productCodes,
@@ -161,6 +174,36 @@ class BranchStockTransferController extends Controller
                 throw ValidationException::withMessages([
                     'product_codes' => ['One or more selected products are unavailable. Refresh the catalogue and try again.'],
                 ]);
+            }
+
+            if ($operation === 'assign_unassigned') {
+                $alreadyAssigned = $products
+                    ->filter(fn (Product $product) => $product->branch_id !== null)
+                    ->pluck('product_code')
+                    ->all();
+                if ($alreadyAssigned !== []) {
+                    throw ValidationException::withMessages([
+                        'product_codes' => [
+                            'Assign-only accepts products with no branch assignment. Filter for unassigned products and try again: '
+                            .implode(', ', $alreadyAssigned).'.',
+                        ],
+                    ]);
+                }
+
+                foreach ($products as $product) {
+                    $keyName = $product->getKeyName();
+                    $product->setKeyName('id');
+                    try {
+                        $product->forceFill([
+                            'branch_id' => $toBranchId,
+                            'updated_by' => $user->id,
+                        ])->save();
+                    } finally {
+                        $product->setKeyName($keyName);
+                    }
+                }
+
+                return [$products, []];
             }
 
             $serializedProducts = $products
@@ -295,7 +338,8 @@ class BranchStockTransferController extends Controller
         }
 
         return response()->json([
-            'moved_products' => $products->count(),
+            'moved_products' => $operation === 'move' ? $products->count() : 0,
+            'assigned_products' => $operation === 'assign_unassigned' ? $products->count() : 0,
             'stock_transfers' => count($transfers),
             'destination_branch_id' => $toBranchId,
         ]);

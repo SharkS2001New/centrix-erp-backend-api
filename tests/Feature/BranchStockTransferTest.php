@@ -158,6 +158,108 @@ class BranchStockTransferTest extends TestCase
         $this->assertSame(10.0, (float) $destinationStock->store_quantity);
     }
 
+    public function test_bulk_assignment_assigns_unassigned_products_without_moving_stock(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+
+        $branchId = (int) $user->branch_id;
+        $toBranch = Branch::query()->create([
+            'organization_id' => $user->organization_id,
+            'branch_code' => 'BULKASGN',
+            'branch_name' => 'Bulk Assignment Destination',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $productCode = 'BULKASGN001';
+        Product::query()->create([
+            'product_code' => $productCode,
+            'product_name' => 'Unassigned Bulk Item',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'discount_percentage' => 0,
+            'vat_id' => 1,
+            'organization_id' => $user->organization_id,
+            'branch_id' => null,
+            'manage_stock' => true,
+        ]);
+        CurrentStock::updateOrCreate(
+            ['product_code' => $productCode, 'branch_id' => $branchId],
+            ['shop_quantity' => 5, 'store_quantity' => 2],
+        );
+
+        $this->postJson('/api/v1/inventory/branch-transfer/products', [
+            'operation' => 'assign_unassigned',
+            'to_branch_id' => $toBranch->id,
+            'product_codes' => [$productCode],
+        ])->assertOk()
+            ->assertJsonPath('assigned_products', 1)
+            ->assertJsonPath('stock_transfers', 0)
+            ->assertJsonPath('destination_branch_id', $toBranch->id);
+
+        $this->assertSame(
+            (int) $toBranch->id,
+            (int) Product::query()
+                ->where('organization_id', $user->organization_id)
+                ->where('product_code', $productCode)
+                ->value('branch_id'),
+        );
+        $this->assertSame(5.0, (float) CurrentStock::query()
+            ->where('product_code', $productCode)
+            ->where('branch_id', $branchId)
+            ->value('shop_quantity'));
+        $this->assertSame(2.0, (float) CurrentStock::query()
+            ->where('product_code', $productCode)
+            ->where('branch_id', $branchId)
+            ->value('store_quantity'));
+        $this->assertDatabaseMissing('branch_stock_transfers', [
+            'product_code' => $productCode,
+        ]);
+    }
+
+    public function test_bulk_assignment_rejects_products_already_assigned_to_a_branch(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+
+        $toBranch = Branch::query()->create([
+            'organization_id' => $user->organization_id,
+            'branch_code' => 'BULKASG2',
+            'branch_name' => 'Bulk Assignment Destination Two',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $productCode = 'BULKASGN002';
+        Product::query()->create([
+            'product_code' => $productCode,
+            'product_name' => 'Already Assigned Bulk Item',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'discount_percentage' => 0,
+            'vat_id' => 1,
+            'organization_id' => $user->organization_id,
+            'branch_id' => $user->branch_id,
+            'manage_stock' => true,
+        ]);
+
+        $this->postJson('/api/v1/inventory/branch-transfer/products', [
+            'operation' => 'assign_unassigned',
+            'to_branch_id' => $toBranch->id,
+            'product_codes' => [$productCode],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['product_codes']);
+
+        $this->assertSame(
+            (int) $user->branch_id,
+            (int) Product::query()
+                ->where('organization_id', $user->organization_id)
+                ->where('product_code', $productCode)
+                ->value('branch_id'),
+        );
+    }
+
     public function test_bulk_product_move_rejects_products_with_active_reservations(): void
     {
         $user = User::where('username', 'admin')->firstOrFail();
