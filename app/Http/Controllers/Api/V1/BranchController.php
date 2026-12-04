@@ -14,6 +14,18 @@ class BranchController extends BaseResourceController
         return Branch::class;
     }
 
+    protected function baseQuery(Request $request)
+    {
+        $query = parent::baseQuery($request);
+        $user = $request->user();
+
+        if ($user && ! $this->access()->isOrgWide($user)) {
+            $query->whereKey($this->access()->branchId($user) ?? 0);
+        }
+
+        return $query;
+    }
+
     public function destroy(Request $request, string $id, ?string $nestedId = null)
     {
         $branch = $this->findScopedModel($request, $id, $nestedId);

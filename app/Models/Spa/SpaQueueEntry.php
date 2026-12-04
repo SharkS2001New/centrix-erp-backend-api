@@ -14,11 +14,12 @@ class SpaQueueEntry extends Model
     protected $fillable = [
         'organization_id', 'branch_id', 'appointment_id', 'service_id', 'resource_id',
         'staff_id', 'queue_number', 'customer_name', 'customer_phone', 'arrived_at',
-        'status', 'notes',
+        'status', 'notes', 'queue_position',
     ];
 
     protected $casts = [
         'arrived_at' => 'datetime',
+        'queue_position' => 'integer',
     ];
 
     public function service(): BelongsTo

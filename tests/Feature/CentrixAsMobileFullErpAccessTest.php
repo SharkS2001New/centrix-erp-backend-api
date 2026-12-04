@@ -12,6 +12,49 @@ class CentrixAsMobileFullErpAccessTest extends TestCase
 {
     use RefreshesErpDatabase;
 
+    public function test_centrix_as_mobile_branch_limited_user_stays_in_the_assigned_branch(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $otherBranch = \App\Models\Branch::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_code' => 'CAM-'.substr(uniqid(), -6),
+            'branch_name' => 'Other Centrix Mobile Branch',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $user = User::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $admin->role_id,
+            'username' => 'branch_centrix_mobile_'.uniqid(),
+            'email' => null,
+            'password' => Hash::make('password'),
+            'full_name' => 'Branch-limited Centrix Mobile User',
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'login_channels' => ['centrix_as_mobile'],
+            'is_active' => true,
+        ]);
+        $issued = $user->createToken('CENTRIX_AS_MOBILE_BRANCH_TEST', ['*']);
+        $issued->accessToken->forceFill([
+            'organization_id' => $user->organization_id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+
+        $this->withToken($issued->plainTextToken)
+            ->getJson('/api/v1/branches?per_page=50')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', (int) $user->branch_id);
+
+        $this->withToken($issued->plainTextToken)
+            ->postJson('/api/v1/sales/carts', [
+                'channel' => 'mobile',
+                'branch_id' => $otherBranch->id,
+            ])
+            ->assertForbidden();
+    }
+
     public function test_as_mobile_session_is_not_blocked_by_field_mobile_path_allowlist(): void
     {
         $org = Organization::where('company_code', 'DEMO')->firstOrFail();

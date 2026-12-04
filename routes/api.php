@@ -721,7 +721,7 @@ Route::prefix('v1')->group(function () {
 
         Route::prefix('spa')->middleware('erp.module:spa')->group(function () {
             Route::get('services', [SpaController::class, 'serviceList'])
-                ->middleware('erp.permission:spa.services.view');
+                ->middleware('erp.permission:spa.services.view|spa.appointments.view|spa.queue.view');
             Route::post('services', [SpaController::class, 'serviceStore'])
                 ->middleware('erp.permission:spa.services.create');
             Route::patch('services/{service}', [SpaController::class, 'serviceUpdate'])
@@ -729,7 +729,7 @@ Route::prefix('v1')->group(function () {
                 ->middleware('erp.permission:spa.services.edit');
 
             Route::get('resources', [SpaController::class, 'resourceList'])
-                ->middleware('erp.permission:spa.resources.view');
+                ->middleware('erp.permission:spa.resources.view|spa.appointments.view|spa.queue.view');
             Route::post('resources', [SpaController::class, 'resourceStore'])
                 ->middleware('erp.permission:spa.resources.create');
             Route::patch('resources/{resource}', [SpaController::class, 'resourceUpdate'])
@@ -742,7 +742,13 @@ Route::prefix('v1')->group(function () {
             Route::get('appointments', [SpaController::class, 'appointmentList'])
                 ->middleware('erp.permission:spa.appointments.view');
             Route::get('staff', [SpaController::class, 'staffList'])
+                ->middleware('erp.permission:spa.staff.view|spa.appointments.view|spa.queue.view');
+            Route::get('staff/{staff}/schedule', [SpaController::class, 'staffSchedule'])
+                ->whereNumber('staff')
                 ->middleware('erp.permission:spa.staff.view|spa.appointments.view');
+            Route::put('staff/{staff}/schedule', [SpaController::class, 'staffScheduleUpdate'])
+                ->whereNumber('staff')
+                ->middleware('erp.permission:spa.staff.edit');
             Route::post('appointments', [SpaController::class, 'appointmentStore'])
                 ->middleware('erp.permission:spa.appointments.create');
             Route::patch('appointments/{appointment}', [SpaController::class, 'appointmentUpdate'])
@@ -756,6 +762,8 @@ Route::prefix('v1')->group(function () {
                 ->middleware('erp.permission:spa.queue.view');
             Route::post('queue', [SpaController::class, 'queueStore'])
                 ->middleware('erp.permission:spa.queue.create');
+            Route::post('queue/reorder', [SpaController::class, 'queueReorder'])
+                ->middleware('erp.permission:spa.queue.edit');
             Route::patch('queue/{entry}', [SpaController::class, 'queueUpdate'])
                 ->whereNumber('entry')
                 ->middleware('erp.permission:spa.queue.edit');

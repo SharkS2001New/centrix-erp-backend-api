@@ -3,8 +3,11 @@
 namespace Tests\Feature;
 
 use App\Models\Role;
+use App\Models\Permission;
 use App\Models\User;
+use App\Services\Erp\PermissionMatrixService;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -319,5 +322,59 @@ class UserAccountGuardTest extends TestCase
 
         $this->assertFalse((bool) $target->fresh()->is_admin);
         $this->assertSame(0, $target->fresh()->tokens()->count());
+    }
+
+    public function test_user_can_change_their_own_role_without_losing_the_current_session(): void
+    {
+        PermissionMatrixService::ensure();
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $managePermission = Permission::query()->where('permission_code', 'admin.manage')->firstOrFail();
+        $viewSalesPermission = Permission::query()->where('permission_code', 'sales.view')->firstOrFail();
+
+        $managerRole = Role::query()->create([
+            'role_name' => 'Self Edit Manager '.uniqid(),
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        DB::table('role_permissions')->insert([
+            'role_id' => $managerRole->id,
+            'permission_id' => $managePermission->id,
+        ]);
+
+        $limitedRole = Role::query()->create([
+            'role_name' => 'Self Edit Limited '.uniqid(),
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        DB::table('role_permissions')->insert([
+            'role_id' => $limitedRole->id,
+            'permission_id' => $viewSalesPermission->id,
+        ]);
+
+        $user = User::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $managerRole->id,
+            'username' => 'self_role_edit_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Self Role Edit',
+            'access_scope' => 'org',
+            'login_channels' => ['backoffice'],
+            'is_admin' => false,
+            'is_active' => true,
+        ]);
+        $plainTextToken = $user->createToken('self-role-edit')->plainTextToken;
+        $this->withToken($plainTextToken);
+
+        $this->putJson("/api/v1/users/{$user->id}", [
+            'role_id' => $limitedRole->id,
+        ])->assertOk()
+            ->assertJsonPath('role_id', $limitedRole->id);
+
+        $this->assertSame($limitedRole->id, $user->fresh()->role_id);
+        $this->assertSame(1, $user->fresh()->tokens()->count());
+
+        $this->getJson('/api/v1/auth/me')->assertOk();
+        $this->getJson('/api/v1/users')->assertForbidden();
     }
 }

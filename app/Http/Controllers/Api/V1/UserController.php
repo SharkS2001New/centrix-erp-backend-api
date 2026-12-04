@@ -331,10 +331,18 @@ class UserController extends BaseResourceController
         $fresh = $model->fresh();
         CapabilitiesCacheInvalidator::forUser($fresh);
 
-        // Role / org-admin changes must take effect on the next request — drop sessions
-        // so clients cannot keep serving a stale permission map.
+        // Revoke stale sessions after access changes, but preserve the request's
+        // token when users edit their own role. Authorization is checked against
+        // the updated role on each request.
         if ($accessChanging && $fresh) {
-            \App\Support\LocalAgentTokens::excludeFromQuery($fresh->tokens())->delete();
+            $tokens = \App\Support\LocalAgentTokens::excludeFromQuery($fresh->tokens());
+            $currentToken = $request->user()?->is($fresh)
+                ? $request->user()?->currentAccessToken()
+                : null;
+            if ($currentToken && $currentToken->getKey()) {
+                $tokens->where('id', '!=', $currentToken->getKey());
+            }
+            $tokens->delete();
         }
 
         return response()->json($this->presentUser($fresh));

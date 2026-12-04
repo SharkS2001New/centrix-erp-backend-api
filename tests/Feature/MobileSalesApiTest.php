@@ -1530,7 +1530,7 @@ class MobileSalesApiTest extends TestCase
             ->assertJsonPath('route_id', $route->id);
     }
 
-    public function test_route_locked_rep_sees_assigned_route_customers_even_when_branch_differs(): void
+    public function test_branch_locked_route_rep_cannot_see_assigned_route_customers_from_other_branches(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
         $route = \App\Models\RouteModel::query()
@@ -1584,12 +1584,11 @@ class MobileSalesApiTest extends TestCase
                 ->json('data')
         )->pluck('customer_name')->all();
 
-        $this->assertContains($otherBranchCustomer->customer_name, $names);
+        $this->assertNotContains($otherBranchCustomer->customer_name, $names);
 
         $this->withToken($token)
             ->getJson('/api/v1/mobile/customers/'.$otherBranchCustomer->customer_num)
-            ->assertOk()
-            ->assertJsonPath('customer_num', $otherBranchCustomer->customer_num);
+            ->assertNotFound();
     }
 
     public function test_mobile_routes_list_is_scoped_to_user_organization(): void

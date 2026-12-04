@@ -20,6 +20,15 @@ class StockClerkAccessTest extends TestCase
     public function test_stock_clerk_can_list_branches_and_stock_without_admin_module(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
+        $otherBranchId = (int) DB::table('branches')->insertGetId([
+            'organization_id' => $admin->organization_id,
+            'branch_code' => 'SC-'.substr(uniqid(), -6),
+            'branch_name' => 'Stock Clerk Other Branch',
+            'branch_type' => 'retail',
+            'is_active' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
 
         PlatformSubscription::query()->firstOrCreate(
             ['organization_id' => $admin->organization_id],
@@ -94,8 +103,16 @@ class StockClerkAccessTest extends TestCase
 
         $this->getJson('/api/v1/branches?per_page=50')
             ->assertOk()
-            ->assertJsonStructure(['data']);
+            ->assertJsonStructure(['data'])
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', (int) $clerk->branch_id);
 
+        Sanctum::actingAs($admin);
+        $this->getJson('/api/v1/branches?per_page=50')
+            ->assertOk()
+            ->assertJsonFragment(['id' => $otherBranchId]);
+
+        Sanctum::actingAs($clerk);
         $this->getJson('/api/v1/categories?per_page=50')
             ->assertOk();
 

@@ -6,14 +6,12 @@ use App\Models\ActionRequest;
 use App\Models\InAppNotification;
 use App\Models\User;
 use App\Services\Mobile\FcmPushNotificationService;
-use App\Services\Notifications\ActionRequestService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
 use InvalidArgumentException;
 
 class InAppNotificationService
 {
-
     /** @param  array<string, mixed>  $data */
     public function createForUser(User $recipient, array $data): InAppNotification
     {
@@ -31,7 +29,7 @@ class InAppNotificationService
 
         app(InAppNotificationMailDelivery::class)->deliver($notification, $recipient);
 
-        if (in_array($data['type'] ?? '', ['approval', 'approval_outcome', 'catalog_pricing'], true)) {
+        if (in_array($data['type'] ?? '', ['approval', 'approval_outcome', 'catalog_pricing', 'spa_activity', 'spa_reminder'], true)) {
             app(FcmPushNotificationService::class)->notifyInAppNotification($notification, $recipient);
         }
 

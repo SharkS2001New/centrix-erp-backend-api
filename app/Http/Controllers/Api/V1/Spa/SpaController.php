@@ -9,12 +9,14 @@ use App\Models\Spa\SpaAppointment;
 use App\Models\Spa\SpaQueueEntry;
 use App\Models\Spa\SpaResource;
 use App\Models\Spa\SpaService;
+use App\Models\Spa\SpaStaffSchedule;
 use App\Services\Auth\UserAccessService;
+use App\Services\Notifications\InAppNotificationService;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -247,6 +249,121 @@ class SpaController extends Controller
         ]);
     }
 
+    public function staffSchedule(Request $request, Employee $staff)
+    {
+        $branchId = $this->requireBranchId(
+            $request,
+            $request->filled('branch_id') ? (int) $request->input('branch_id') : null,
+        );
+        $orgId = $this->access->organizationId($request->user(), $request);
+        $this->assertStaffAtBranch($staff, $orgId, $branchId);
+        $rows = SpaStaffSchedule::query()
+            ->where('organization_id', $orgId)
+            ->where('branch_id', $branchId)
+            ->where('staff_id', $staff->id)
+            ->orderBy('day_of_week')
+            ->get();
+
+        return response()->json([
+            'data' => [
+                'configured' => $rows->isNotEmpty(),
+                'schedule' => $rows->map(fn (SpaStaffSchedule $row) => $this->presentStaffSchedule($row))->values(),
+            ],
+        ]);
+    }
+
+    public function staffScheduleUpdate(Request $request, Employee $staff)
+    {
+        $data = $request->validate([
+            'branch_id' => ['nullable', 'integer'],
+            'schedule' => ['required', 'array', 'size:7'],
+            'schedule.*.day_of_week' => ['required', 'integer', 'between:0,6', 'distinct'],
+            'schedule.*.is_working' => ['required', 'boolean'],
+            'schedule.*.start_time' => ['nullable', 'date_format:H:i'],
+            'schedule.*.end_time' => ['nullable', 'date_format:H:i'],
+            'schedule.*.break_start' => ['nullable', 'date_format:H:i'],
+            'schedule.*.break_end' => ['nullable', 'date_format:H:i'],
+        ]);
+        $branchId = $this->requireBranchId($request, $data['branch_id'] ?? null);
+        $orgId = $this->access->organizationId($request->user(), $request);
+        $this->assertStaffAtBranch($staff, $orgId, $branchId);
+        $schedule = collect($data['schedule'])->sortBy('day_of_week')->values();
+        foreach ($schedule as $day) {
+            if (! $day['is_working']) {
+                continue;
+            }
+            if (empty($day['start_time']) || empty($day['end_time']) || $day['start_time'] >= $day['end_time']) {
+                throw ValidationException::withMessages([
+                    'schedule' => 'Working days need a valid start and end time.',
+                ]);
+            }
+            $hasBreakStart = ! empty($day['break_start']);
+            $hasBreakEnd = ! empty($day['break_end']);
+            if ($hasBreakStart !== $hasBreakEnd
+                || ($hasBreakStart && (
+                    $day['break_start'] >= $day['break_end']
+                    || $day['break_start'] < $day['start_time']
+                    || $day['break_end'] > $day['end_time']
+                ))) {
+                throw ValidationException::withMessages([
+                    'schedule' => 'Break times must fall within the working hours.',
+                ]);
+            }
+        }
+
+        DB::transaction(function () use ($schedule, $staff, $orgId, $branchId) {
+            Employee::query()->whereKey($staff->id)->lockForUpdate()->firstOrFail();
+            $hoursByDay = $schedule->keyBy('day_of_week');
+            $appointments = SpaAppointment::query()
+                ->where('organization_id', $orgId)
+                ->where('branch_id', $branchId)
+                ->where('staff_id', $staff->id)
+                ->whereIn('status', ['scheduled', 'checked_in', 'in_progress'])
+                ->where('starts_at', '>=', now())
+                ->lockForUpdate()
+                ->get(['starts_at', 'ends_at']);
+            foreach ($appointments as $appointment) {
+                $hours = $hoursByDay->get($appointment->starts_at->dayOfWeek);
+                $start = $appointment->starts_at->format('H:i');
+                $end = $appointment->ends_at->format('H:i');
+                $breakOverlaps = $hours
+                    && ! empty($hours['break_start'])
+                    && ! empty($hours['break_end'])
+                    && $start < $hours['break_end']
+                    && $end > $hours['break_start'];
+                if (! $hours
+                    || ! $hours['is_working']
+                    || $appointment->starts_at->toDateString() !== $appointment->ends_at->toDateString()
+                    || $start < $hours['start_time']
+                    || $end > $hours['end_time']
+                    || $breakOverlaps) {
+                    throw ValidationException::withMessages([
+                        'schedule' => 'The new hours conflict with an existing appointment. Reschedule or cancel it first.',
+                    ]);
+                }
+            }
+            foreach ($schedule as $day) {
+                SpaStaffSchedule::query()->updateOrCreate(
+                    [
+                        'organization_id' => $orgId,
+                        'branch_id' => $branchId,
+                        'staff_id' => $staff->id,
+                        'day_of_week' => (int) $day['day_of_week'],
+                    ],
+                    [
+                        'is_working' => (bool) $day['is_working'],
+                        'start_time' => $day['is_working'] ? ($day['start_time'] ?? null) : null,
+                        'end_time' => $day['is_working'] ? ($day['end_time'] ?? null) : null,
+                        'break_start' => $day['is_working'] ? ($day['break_start'] ?? null) : null,
+                        'break_end' => $day['is_working'] ? ($day['break_end'] ?? null) : null,
+                    ],
+                );
+            }
+        });
+
+        return $this->staffSchedule($request, $staff);
+    }
+
     public function appointmentList(Request $request)
     {
         $query = $this->scoped(SpaAppointment::query(), $request)
@@ -291,6 +408,7 @@ class SpaController extends Controller
             $startsAt = Carbon::parse($data['starts_at']);
             $endsAt = $startsAt->copy()->addMinutes((int) $service->duration_minutes);
             $status = $data['status'] ?? 'scheduled';
+            $this->assertStaffSchedule($orgId, $branchId, $staff?->id, $startsAt, $endsAt, $status);
             $this->assertAppointmentConflict($orgId, $branchId, $resource?->id, $staff?->id, $startsAt, $endsAt, null, $status);
 
             return SpaAppointment::create([
@@ -332,7 +450,15 @@ class SpaController extends Controller
                 : (int) $appointment->branch_id;
             $orgId = (int) $appointment->organization_id;
             $service = array_key_exists('service_id', $data)
-                ? SpaService::query()->where('organization_id', $orgId)->where('branch_id', $branchId)->whereKey($data['service_id'])->where('active', true)->first()
+                ? SpaService::query()
+                    ->where('organization_id', $orgId)
+                    ->where('branch_id', $branchId)
+                    ->whereKey($data['service_id'])
+                    ->when(
+                        (int) $data['service_id'] !== (int) $appointment->service_id,
+                        fn (Builder $query) => $query->where('active', true),
+                    )
+                    ->first()
                 : $appointment->service;
             abort_unless($service, 422, 'The selected service is unavailable at this branch.');
             [$resource, $staff] = $this->appointmentAssignments(
@@ -349,6 +475,7 @@ class SpaController extends Controller
             $startsAt = array_key_exists('starts_at', $data) ? Carbon::parse($data['starts_at']) : $appointment->starts_at;
             $endsAt = $startsAt->copy()->addMinutes((int) $service->duration_minutes);
             $status = $data['status'] ?? $appointment->status;
+            $this->assertStaffSchedule($orgId, $branchId, $staff?->id, $startsAt, $endsAt, $status);
             $this->assertAppointmentConflict($orgId, $branchId, $resource?->id, $staff?->id, $startsAt, $endsAt, $appointment->id, $status);
 
             $updates = $data;
@@ -359,6 +486,11 @@ class SpaController extends Controller
             $updates['staff_id'] = $staff?->id;
             $updates['starts_at'] = $startsAt;
             $updates['ends_at'] = $endsAt;
+            if (array_key_exists('starts_at', $data)
+                || array_key_exists('staff_id', $data)
+                || array_key_exists('customer_phone', $data)) {
+                $updates['reminder_sent_at'] = null;
+            }
             if (array_key_exists('customer_name', $updates)) {
                 $updates['customer_name'] = trim($updates['customer_name']);
             }
@@ -391,7 +523,12 @@ class SpaController extends Controller
                 (int) $appointment->id,
                 $data['status'],
             );
-            $appointment->update(['status' => $data['status']]);
+            $updates = ['status' => $data['status']];
+            if (in_array($data['status'], ['scheduled', 'checked_in'], true)
+                && in_array($appointment->status, ['cancelled', 'no_show'], true)) {
+                $updates['reminder_sent_at'] = null;
+            }
+            $appointment->update($updates);
 
             return $appointment->fresh(['service', 'resource', 'staff']);
         });
@@ -402,14 +539,45 @@ class SpaController extends Controller
     public function queueList(Request $request)
     {
         $query = $this->scoped(SpaQueueEntry::query(), $request)
-            ->with(['service:id,name', 'resource:id,name', 'staff:id,full_name']);
+            ->with(['service:id,name,duration_minutes', 'resource:id,name', 'staff:id,full_name']);
         if ($request->filled('status')) {
             $query->where('status', (string) $request->input('status'));
         }
 
-        return response()->json($query->orderBy('arrived_at')->orderBy('id')
+        $active = (clone $query)->whereIn('status', ['waiting', 'serving'])
+            ->orderByRaw('CASE WHEN queue_position = 0 THEN 0 ELSE 1 END')
+            ->orderBy('queue_position')
+            ->orderBy('arrived_at')
+            ->orderBy('id')
+            ->get();
+        $waits = [];
+        $waitMinutes = 0;
+        $position = 0;
+        foreach ($active as $entry) {
+            if ($entry->status === 'serving') {
+                $waitMinutes += max(1, (int) ($entry->service?->duration_minutes ?? 30));
+
+                continue;
+            }
+            $position++;
+            $waits[$entry->id] = [
+                'position' => $position,
+                'wait' => $waitMinutes,
+            ];
+            $waitMinutes += max(1, (int) ($entry->service?->duration_minutes ?? 30));
+        }
+
+        return response()->json($query
+            ->orderByRaw('CASE WHEN queue_position = 0 THEN 0 ELSE 1 END')
+            ->orderBy('queue_position')
+            ->orderBy('arrived_at')
+            ->orderBy('id')
             ->paginate($this->perPage($request))
-            ->through(fn (SpaQueueEntry $row) => $this->presentQueueEntry($row)));
+            ->through(fn (SpaQueueEntry $row) => $this->presentQueueEntry(
+                $row,
+                $waits[$row->id]['position'] ?? null,
+                $waits[$row->id]['wait'] ?? null,
+            )));
     }
 
     public function queueStore(Request $request)
@@ -433,6 +601,16 @@ class SpaController extends Controller
             [$service, $resource, $staff] = $this->queueAssignments($request, $orgId, $branchId, $data);
             $this->assertServiceStaffAssignment($service, $staff);
             $count = SpaQueueEntry::query()->where('organization_id', $orgId)->where('branch_id', $branchId)->count();
+            $lastPosition = SpaQueueEntry::query()
+                ->where('organization_id', $orgId)
+                ->where('branch_id', $branchId)
+                ->where('status', 'waiting')
+                ->max('queue_position');
+            $position = max((int) $lastPosition, (int) SpaQueueEntry::query()
+                ->where('organization_id', $orgId)
+                ->where('branch_id', $branchId)
+                ->where('status', 'waiting')
+                ->count()) + 1;
             $queueNumber = 'W'.str_pad((string) ($count + 1), 3, '0', STR_PAD_LEFT);
             while (SpaQueueEntry::query()->where('organization_id', $orgId)->where('branch_id', $branchId)->where('queue_number', $queueNumber)->exists()) {
                 $count++;
@@ -447,6 +625,7 @@ class SpaController extends Controller
                 'resource_id' => $resource?->id,
                 'staff_id' => $staff?->id,
                 'queue_number' => $queueNumber,
+                'queue_position' => $position,
                 'customer_name' => trim($data['customer_name']),
                 'customer_phone' => $data['customer_phone'] ?? null,
                 'arrived_at' => isset($data['arrived_at']) ? Carbon::parse($data['arrived_at']) : now(),
@@ -455,7 +634,66 @@ class SpaController extends Controller
             ]);
         });
 
+        $this->notifyAssignedStaff(
+            $row->staff_id ? (int) $row->staff_id : null,
+            'New walk-in assigned',
+            $row->customer_name.' has joined the walk-in queue.',
+            '/spa?tab=queue',
+        );
+
         return response()->json(['data' => $this->presentQueueEntry($row->load(['service', 'resource', 'staff']))], 201);
+    }
+
+    public function queueReorder(Request $request)
+    {
+        $data = $request->validate([
+            'branch_id' => ['nullable', 'integer'],
+            'order' => ['required', 'array', 'min:1'],
+            'order.*' => ['required', 'integer', 'distinct'],
+        ]);
+        $branchId = $this->requireBranchId($request, $data['branch_id'] ?? null);
+        $orgId = $this->access->organizationId($request->user(), $request);
+
+        $rows = DB::transaction(function () use ($data, $orgId, $branchId) {
+            Branch::query()->where('organization_id', $orgId)
+                ->whereKey($branchId)->lockForUpdate()->firstOrFail();
+            $waitingIds = SpaQueueEntry::query()
+                ->where('organization_id', $orgId)
+                ->where('branch_id', $branchId)
+                ->where('status', 'waiting')
+                ->orderByRaw('CASE WHEN queue_position = 0 THEN 0 ELSE 1 END')
+                ->orderBy('queue_position')
+                ->orderBy('arrived_at')
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+            $requestedIds = array_map('intval', $data['order']);
+            if (count($waitingIds) !== count($requestedIds)
+                || array_diff($waitingIds, $requestedIds) !== []
+                || array_diff($requestedIds, $waitingIds) !== []) {
+                throw ValidationException::withMessages([
+                    'order' => 'Refresh the queue and try reordering again.',
+                ]);
+            }
+            foreach ($requestedIds as $index => $id) {
+                SpaQueueEntry::query()->whereKey($id)->update(['queue_position' => $index + 1]);
+            }
+
+            return SpaQueueEntry::query()
+                ->whereIn('id', $requestedIds)
+                ->with(['service:id,name,duration_minutes', 'resource:id,name', 'staff:id,full_name'])
+                ->orderBy('queue_position')
+                ->get();
+        });
+
+        return response()->json([
+            'data' => $rows->values()->map(fn (SpaQueueEntry $entry, int $index) => $this->presentQueueEntry($entry, $index + 1, $rows->take($index)->sum(
+                fn (SpaQueueEntry $prior) => max(1, (int) ($prior->service?->duration_minutes ?? 30)),
+            ))
+            ),
+        ]);
     }
 
     public function queueUpdate(Request $request, SpaQueueEntry $entry)
@@ -522,6 +760,7 @@ class SpaController extends Controller
         }
         $this->access->scopeOrganization($query, $request->user(), 'organization_id', $request);
         $this->access->applyBranchListFilter($query, $request->user(), $request);
+
         return $query;
     }
 
@@ -533,6 +772,7 @@ class SpaController extends Controller
                 $this->access->assertBranchAccess($request->user(), $requested);
             }
             $this->access->assertBranchInOrganization($request->user(), $limited, $request);
+
             return $limited;
         }
         $branchId = $requested ?: ($request->user()->branch_id ? (int) $request->user()->branch_id : null);
@@ -544,6 +784,7 @@ class SpaController extends Controller
             abort(422, 'A branch is required.');
         }
         $this->access->assertBranchInOrganization($request->user(), $branchId, $request);
+
         return $branchId;
     }
 
@@ -573,6 +814,7 @@ class SpaController extends Controller
                 ->whereKey((int) $data['staff_id'])->where('is_active', true)->first();
             abort_unless($staff, 422, 'The selected staff member is not available at this branch.');
         }
+
         return [$resource, $staff];
     }
 
@@ -603,6 +845,82 @@ class SpaController extends Controller
                 'staff_id' => 'The selected staff member is not assigned to this service.',
             ]);
         }
+    }
+
+    protected function assertStaffAtBranch(Employee $staff, int $orgId, int $branchId): void
+    {
+        abort_unless(
+            (int) $staff->organization_id === $orgId
+                && $staff->is_active
+                && ($staff->branch_id === null || (int) $staff->branch_id === $branchId),
+            404,
+        );
+    }
+
+    protected function assertStaffSchedule(
+        int $orgId,
+        int $branchId,
+        ?int $staffId,
+        Carbon $startsAt,
+        Carbon $endsAt,
+        string $status,
+    ): void {
+        if (! $staffId || ! in_array($status, ['scheduled', 'checked_in', 'in_progress'], true)) {
+            return;
+        }
+        $schedules = SpaStaffSchedule::query()
+            ->where('organization_id', $orgId)
+            ->where('branch_id', $branchId)
+            ->where('staff_id', $staffId);
+        if (! $schedules->exists()) {
+            return;
+        }
+
+        $schedule = $schedules->where('day_of_week', $startsAt->dayOfWeek)->first();
+        $start = $startsAt->format('H:i');
+        $end = $endsAt->format('H:i');
+        if (! $schedule
+            || ! $schedule->is_working
+            || $startsAt->toDateString() !== $endsAt->toDateString()
+            || $start < substr((string) $schedule->start_time, 0, 5)
+            || $end > substr((string) $schedule->end_time, 0, 5)
+            || ($schedule->break_start && $schedule->break_end
+                && $start < substr((string) $schedule->break_end, 0, 5)
+                && $end > substr((string) $schedule->break_start, 0, 5))) {
+            throw ValidationException::withMessages([
+                'starts_at' => 'The appointment falls outside the staff member’s working hours or overlaps a break.',
+            ]);
+        }
+    }
+
+    protected function presentStaffSchedule(SpaStaffSchedule $row): array
+    {
+        return [
+            'day_of_week' => (int) $row->day_of_week,
+            'is_working' => (bool) $row->is_working,
+            'start_time' => $row->start_time ? substr((string) $row->start_time, 0, 5) : null,
+            'end_time' => $row->end_time ? substr((string) $row->end_time, 0, 5) : null,
+            'break_start' => $row->break_start ? substr((string) $row->break_start, 0, 5) : null,
+            'break_end' => $row->break_end ? substr((string) $row->break_end, 0, 5) : null,
+        ];
+    }
+
+    protected function notifyAssignedStaff(?int $staffId, string $title, string $message, string $actionUrl): void
+    {
+        if (! $staffId) {
+            return;
+        }
+        $recipient = Employee::query()->whereKey($staffId)->first()?->user;
+        if (! $recipient || ! $recipient->is_active) {
+            return;
+        }
+        app(InAppNotificationService::class)->createForUser($recipient, [
+            'type' => 'spa_activity',
+            'severity' => 'info',
+            'title' => $title,
+            'message' => $message,
+            'action_url' => $actionUrl,
+        ]);
     }
 
     protected function normalizeServiceStaffInput(Request $request): void
@@ -637,6 +955,7 @@ class SpaController extends Controller
                 'staff_ids' => 'One or more selected staff members are not available at this branch.',
             ]);
         }
+
         return $staffIds;
     }
 
@@ -671,6 +990,7 @@ class SpaController extends Controller
             $resource ??= $appointment->resource;
             $staff ??= $appointment->staff;
         }
+
         return [$service, $resource, $staff];
     }
 
@@ -764,8 +1084,11 @@ class SpaController extends Controller
         ];
     }
 
-    protected function presentQueueEntry(SpaQueueEntry $row): array
-    {
+    protected function presentQueueEntry(
+        SpaQueueEntry $row,
+        ?int $position = null,
+        ?int $estimatedWaitMinutes = null,
+    ): array {
         return [
             'id' => $row->id,
             'branch_id' => $row->branch_id,
@@ -780,6 +1103,8 @@ class SpaController extends Controller
             'resource_name' => $row->resource?->name,
             'arrived_at' => $row->arrived_at?->toIso8601String(),
             'status' => $row->status,
+            'position' => $position,
+            'estimated_wait_minutes' => $estimatedWaitMinutes,
             'notes' => $row->notes,
         ];
     }

@@ -8,10 +8,11 @@ use App\Models\Permission;
 use App\Models\PlatformSubscription;
 use App\Models\Role;
 use App\Models\User;
+use Carbon\Carbon;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -20,7 +21,9 @@ class SpaFoundationApiTest extends TestCase
     use RefreshDatabase;
 
     protected User $admin;
+
     protected Organization $organization;
+
     protected Branch $branch;
 
     protected function setUp(): void
@@ -97,6 +100,7 @@ class SpaFoundationApiTest extends TestCase
             'spa.appointments.view',
             'spa.appointments.create',
             'spa.appointments.edit',
+            'spa.staff.edit',
             'spa.queue.view',
             'spa.queue.create',
             'spa.queue.edit',
@@ -153,6 +157,10 @@ class SpaFoundationApiTest extends TestCase
             'duration_minutes' => 90,
         ])->assertOk();
         $this->assertEquals(2800, $serviceUpdate->json('data.price'));
+        $this->patchJson('/api/v1/spa/services/'.$service['id'], ['active' => false])
+            ->assertOk()->assertJsonPath('data.active', false);
+        $this->patchJson('/api/v1/spa/services/'.$service['id'], ['active' => true])
+            ->assertOk()->assertJsonPath('data.active', true);
 
         $queue = $this->postJson('/api/v1/spa/queue', [
             'branch_id' => $this->branch->id,
@@ -239,6 +247,31 @@ class SpaFoundationApiTest extends TestCase
         ])->assertUnprocessable()->assertJsonValidationErrors('starts_at');
     }
 
+    public function test_appointment_can_be_rescheduled_with_its_existing_inactive_service(): void
+    {
+        $service = $this->postJson('/api/v1/spa/services', [
+            'branch_id' => $this->branch->id,
+            'name' => 'Legacy service',
+            'duration_minutes' => 30,
+        ])->assertCreated()->json('data');
+        $appointment = $this->postJson('/api/v1/spa/appointments', [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'Amina',
+            'service_id' => $service['id'],
+            'starts_at' => now()->addDays(3)->setTime(10, 0)->toDateTimeString(),
+        ])->assertCreated()->json('data');
+
+        $this->patchJson('/api/v1/spa/services/'.$service['id'], ['active' => false])
+            ->assertOk();
+        $rescheduledStart = now()->addDays(4)->setTime(11, 0);
+        $this->patchJson('/api/v1/spa/appointments/'.$appointment['id'], [
+            'service_id' => $service['id'],
+            'starts_at' => $rescheduledStart->toDateTimeString(),
+        ])->assertOk()
+            ->assertJsonPath('data.service_id', $service['id'])
+            ->assertJsonPath('data.starts_at', $rescheduledStart->toIso8601String());
+    }
+
     public function test_service_restricts_bookings_to_assigned_staff(): void
     {
         $assignedStaffId = DB::table('employees')->insertGetId([
@@ -276,6 +309,173 @@ class SpaFoundationApiTest extends TestCase
             ->assertJsonValidationErrors('staff_id');
         $this->postJson('/api/v1/spa/appointments', [...$payload, 'staff_id' => $assignedStaffId])
             ->assertCreated();
+    }
+
+    public function test_staff_schedule_blocks_bookings_outside_hours_and_during_breaks(): void
+    {
+        $staffId = DB::table('employees')->insertGetId([
+            'organization_id' => $this->organization->id,
+            'branch_id' => $this->branch->id,
+            'employee_code' => 'SPA-SCHEDULE-'.uniqid(),
+            'full_name' => 'Scheduled Technician',
+            'employment_status' => 'active',
+            'is_active' => true,
+        ]);
+        $schedule = [];
+        for ($day = 0; $day < 7; $day++) {
+            $schedule[] = [
+                'day_of_week' => $day,
+                'is_working' => $day >= 1 && $day <= 5,
+                'start_time' => '09:00',
+                'end_time' => '17:00',
+                'break_start' => '12:00',
+                'break_end' => '13:00',
+            ];
+        }
+
+        $this->putJson('/api/v1/spa/staff/'.$staffId.'/schedule', [
+            'branch_id' => $this->branch->id,
+            'schedule' => $schedule,
+        ])->assertOk()->assertJsonPath('data.configured', true);
+
+        $appointmentStart = now()->next(Carbon::TUESDAY)->setTime(10, 0);
+        $service = $this->postJson('/api/v1/spa/services', [
+            'branch_id' => $this->branch->id,
+            'name' => 'Scheduled haircut',
+            'duration_minutes' => 30,
+        ])->assertCreated()->json('data');
+        $booking = [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'Amina',
+            'service_id' => $service['id'],
+            'staff_id' => $staffId,
+        ];
+
+        $this->postJson('/api/v1/spa/appointments', [
+            ...$booking,
+            'starts_at' => $appointmentStart->toDateTimeString(),
+        ])->assertCreated();
+
+        $conflictingSchedule = array_map(
+            fn (array $day) => $day['day_of_week'] === Carbon::TUESDAY
+                ? [...$day, 'start_time' => '10:15']
+                : $day,
+            $schedule,
+        );
+        $this->putJson('/api/v1/spa/staff/'.$staffId.'/schedule', [
+            'branch_id' => $this->branch->id,
+            'schedule' => $conflictingSchedule,
+        ])->assertUnprocessable()->assertJsonValidationErrors('schedule');
+
+        $this->postJson('/api/v1/spa/appointments', [
+            ...$booking,
+            'starts_at' => '2026-12-01 12:15:00',
+        ])->assertUnprocessable()->assertJsonValidationErrors('starts_at');
+        $this->postJson('/api/v1/spa/appointments', [
+            ...$booking,
+            'starts_at' => '2026-12-01 08:30:00',
+        ])->assertUnprocessable()->assertJsonValidationErrors('starts_at');
+        $this->postJson('/api/v1/spa/appointments', [
+            ...$booking,
+            'starts_at' => '2026-12-06 10:00:00',
+        ])->assertUnprocessable()->assertJsonValidationErrors('starts_at');
+    }
+
+    public function test_queue_reorder_persists_position_and_returns_wait_estimates(): void
+    {
+        $service = $this->postJson('/api/v1/spa/services', [
+            'branch_id' => $this->branch->id,
+            'name' => 'Queue service',
+            'duration_minutes' => 25,
+        ])->assertCreated()->json('data');
+        $first = $this->postJson('/api/v1/spa/queue', [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'First',
+            'service_id' => $service['id'],
+        ])->assertCreated()->json('data');
+        $second = $this->postJson('/api/v1/spa/queue', [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'Second',
+            'service_id' => $service['id'],
+        ])->assertCreated()->json('data');
+
+        $this->postJson('/api/v1/spa/queue/reorder', [
+            'branch_id' => $this->branch->id,
+            'order' => [$second['id'], $first['id']],
+        ])->assertOk();
+
+        $this->getJson('/api/v1/spa/queue?branch_id='.$this->branch->id)
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $second['id'])
+            ->assertJsonPath('data.0.position', 1)
+            ->assertJsonPath('data.0.estimated_wait_minutes', 0)
+            ->assertJsonPath('data.1.id', $first['id'])
+            ->assertJsonPath('data.1.position', 2)
+            ->assertJsonPath('data.1.estimated_wait_minutes', 25);
+
+        $this->postJson('/api/v1/spa/queue/reorder', [
+            'branch_id' => $this->branch->id,
+            'order' => [$first['id']],
+        ])->assertUnprocessable()->assertJsonValidationErrors('order');
+    }
+
+    public function test_assigned_staff_are_notified_for_walk_ins_and_upcoming_appointments(): void
+    {
+        $staffId = DB::table('employees')->insertGetId([
+            'organization_id' => $this->organization->id,
+            'branch_id' => $this->branch->id,
+            'user_id' => $this->admin->id,
+            'employee_code' => 'SPA-NOTIFY-'.uniqid(),
+            'full_name' => 'Notified Technician',
+            'employment_status' => 'active',
+            'is_active' => true,
+        ]);
+        $service = $this->postJson('/api/v1/spa/services', [
+            'branch_id' => $this->branch->id,
+            'name' => 'Notification service',
+            'duration_minutes' => 30,
+        ])->assertCreated()->json('data');
+
+        $this->postJson('/api/v1/spa/queue', [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'Walk In',
+            'service_id' => $service['id'],
+            'staff_id' => $staffId,
+        ])->assertCreated();
+        $this->assertDatabaseHas('in_app_notifications', [
+            'user_id' => $this->admin->id,
+            'type' => 'spa_activity',
+            'title' => 'New walk-in assigned',
+        ]);
+
+        $appointment = $this->postJson('/api/v1/spa/appointments', [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'Booked Client',
+            'service_id' => $service['id'],
+            'staff_id' => $staffId,
+            'starts_at' => now()->addMinutes(15)->toDateTimeString(),
+        ])->assertCreated()->json('data');
+
+        $this->artisan('erp:send-spa-appointment-reminders')->assertExitCode(0);
+        $this->assertDatabaseHas('in_app_notifications', [
+            'user_id' => $this->admin->id,
+            'type' => 'spa_reminder',
+            'title' => 'Upcoming appointment',
+        ]);
+        $this->assertNotNull(DB::table('spa_appointments')->value('reminder_sent_at'));
+
+        $this->patchJson('/api/v1/spa/appointments/'.$appointment['id'], [
+            'starts_at' => now()->addMinutes(20)->toDateTimeString(),
+        ])->assertOk();
+        $this->assertDatabaseHas('spa_appointments', [
+            'id' => $appointment['id'],
+            'reminder_sent_at' => null,
+        ]);
+        $this->artisan('erp:send-spa-appointment-reminders')->assertExitCode(0);
+        $this->assertSame(2, DB::table('in_app_notifications')
+            ->where('user_id', $this->admin->id)
+            ->where('type', 'spa_reminder')
+            ->count());
     }
 
     public function test_tenant_and_branch_isolation(): void

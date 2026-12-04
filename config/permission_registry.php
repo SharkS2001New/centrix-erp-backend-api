@@ -351,7 +351,7 @@ return [
             'label' => 'SPA, Salon & Kinyozi',
             'features' => [
                 'services' => ['label' => 'Services', 'actions' => ['view', 'create', 'edit']],
-                'staff' => ['label' => 'Staff', 'actions' => ['view']],
+                'staff' => ['label' => 'Staff', 'actions' => ['view', 'edit']],
                 'resources' => ['label' => 'Chairs, stations & rooms', 'actions' => ['view', 'create', 'edit']],
                 'appointments' => ['label' => 'Appointments', 'actions' => ['view', 'create', 'edit']],
                 'queue' => ['label' => 'Walk-in queue', 'actions' => ['view', 'create', 'edit']],

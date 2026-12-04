@@ -501,4 +501,8 @@ return [
         'spa.queue.create',
         'spa.queue.edit',
     ],
+    'spa.staff.manage' => [
+        'spa.staff.view',
+        'spa.staff.edit',
+    ],
 ];

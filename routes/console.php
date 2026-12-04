@@ -129,6 +129,11 @@ Schedule::command('erp:send-driving-reminders')
     ->withoutOverlapping()
     ->appendOutputTo(storage_path('logs/driving-reminders.log'));
 
+Schedule::command('erp:send-spa-appointment-reminders')
+    ->everyMinute()
+    ->withoutOverlapping()
+    ->appendOutputTo(storage_path('logs/spa-appointment-reminders.log'));
+
 Schedule::command('erp:close-idle-mobile-rep-attendance')
     ->dailyAt('00:05')
     ->withoutOverlapping()

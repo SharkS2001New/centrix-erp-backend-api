@@ -5,7 +5,6 @@ namespace App\Services\Mobile;
 use App\Models\InAppNotification;
 use App\Models\User;
 use App\Models\UserDeviceToken;
-use App\Services\Mobile\FcmPushSettingsResolver;
 use Firebase\JWT\JWT;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -185,6 +184,7 @@ class FcmPushNotificationService
         return match ($type) {
             'approval' => UserDeviceToken::CHANNEL_MANAGER,
             'approval_outcome' => UserDeviceToken::CHANNEL_MOBILE_SALES,
+            'spa_activity', 'spa_reminder' => UserDeviceToken::CHANNEL_MOBILE_SALES,
             default => null,
         };
     }
@@ -193,6 +193,7 @@ class FcmPushNotificationService
     {
         return match ((string) $notification->type) {
             'approval_outcome' => 'approval_outcome',
+            'spa_activity', 'spa_reminder' => (string) $notification->type,
             default => 'approval',
         };
     }
