@@ -13,6 +13,7 @@ use App\Models\Sale;
 use App\Models\StockReservation;
 use App\Models\Uom;
 use App\Models\User;
+use App\Services\Sales\MobileSalesService;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -190,6 +191,27 @@ class SalesCartCheckoutStockTest extends TestCase
             'uom' => 'dozen',
             'retail_measure_level' => 'middle',
         ]);
+
+        $mobileItem = app(MobileSalesService::class)
+            ->mapOrderItems(Sale::query()->findOrFail($sale['id']))[0];
+        $this->assertSame('2 dozen', $mobileItem['qtyDisp']);
+        $this->assertSame(2.0, $mobileItem['display_quantity']);
+        $this->assertSame('middle', $mobileItem['retail_measure_level']);
+
+        $saleItem = Sale::query()->findOrFail($sale['id'])->items()->firstOrFail();
+        $saleItem->update(['retail_measure_level' => 'full', 'uom' => 'carton']);
+        $mobileItem = app(MobileSalesService::class)
+            ->mapOrderItems(Sale::query()->findOrFail($sale['id']))[0];
+        $this->assertSame('1 carton', $mobileItem['qtyDisp']);
+
+        $saleItem->update([
+            'quantity' => 12,
+            'retail_measure_level' => null,
+            'uom' => 'piece',
+        ]);
+        $mobileItem = app(MobileSalesService::class)
+            ->mapOrderItems(Sale::query()->findOrFail($sale['id']))[0];
+        $this->assertSame('12 piece', $mobileItem['qtyDisp']);
     }
 
     public function test_create_cart_with_lines_reserves_stock_and_applies_discount(): void

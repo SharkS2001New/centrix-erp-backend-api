@@ -918,12 +918,18 @@ class MobileSalesService
             $storedDisplayUnitPrice = $item->display_unit_price !== null
                 ? (float) $item->display_unit_price
                 : null;
+            $measureLevel = $item->retail_measure_level;
+            $displayQuantity = $product
+                ? $display->entryQtyFromBase($quantity, $product, $isRetail, $measureLevel)
+                : $quantity;
             $qtyDisp = $product
                 ? $display->formatLineQtyDisplay(
                     $quantity,
                     $product,
                     $isRetail,
                     $item->uom,
+                    $measureLevel,
+                    $displayQuantity,
                 )
                 : trim($quantity.' '.($item->uom ?? ''));
             $displayUnitPrice = $product
@@ -935,6 +941,8 @@ class MobileSalesService
                     $discountGiven,
                     $sellingPrice,
                     $storedDisplayUnitPrice,
+                    $displayQuantity,
+                    $measureLevel,
                 )
                 : $sellingPrice;
             $displayAmount = $product
@@ -954,7 +962,12 @@ class MobileSalesService
                 && $displayAmount <= 0.0001
                 && $displayUnitPrice > 0
             ) {
-                $entryQty = $display->entryQtyFromBase($quantity, $product, $isRetail);
+                $entryQty = $display->entryQtyFromBase(
+                    $quantity,
+                    $product,
+                    $isRetail,
+                    $measureLevel,
+                );
                 $displayAmount = round($displayUnitPrice * $entryQty, 2);
             }
 
@@ -979,6 +992,8 @@ class MobileSalesService
                 'product_name' => $item->resolvedProductName(),
                 'qty' => $quantity,
                 'qtyDisp' => $qtyDisp,
+                'display_quantity' => $displayQuantity,
+                'retail_measure_level' => $measureLevel,
                 'uom' => $item->uom,
                 'unit_price' => $displayUnitPrice,
                 'unit_price_per_base' => $sellingPrice,
