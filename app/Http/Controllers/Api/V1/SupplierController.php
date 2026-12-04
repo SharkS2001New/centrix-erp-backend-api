@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Models\Supplier;
 use App\Services\Accounting\SupplierPaymentJournalService;
 use App\Services\Erp\ErpContext;
+use App\Services\Purchasing\SupplierCreditNoteService;
 use App\Services\SupplierModuleService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -275,7 +276,7 @@ class SupplierController extends BaseResourceController
     public function recalculateBalances(Request $request)
     {
         return response()->json([
-            'message' => 'Supplier balances are computed from LPO receipts and payments.',
+            'message' => 'Supplier balances are computed from LPO receipts, payments, and approved supplier credits.',
             'recalculated' => true,
         ]);
     }
@@ -283,8 +284,18 @@ class SupplierController extends BaseResourceController
     public function summary(Request $request, string $supplier)
     {
         $model = $this->findScopedSupplier($request, $supplier);
+        $summary = $this->supplierModule->summary($model, $request);
+        $creditNoteService = app(SupplierCreditNoteService::class);
+        $creditNotes = $creditNoteService->listForUser($request->user(), [
+                'supplier_id' => (int) $model->id,
+                'per_page' => 100,
+            ]);
+        $summary['credit_notes'] = $creditNotes->getCollection()
+            ->map(fn ($note) => $creditNoteService->withActionFlags($note, $request->user())->toArray())
+            ->values()
+            ->all();
 
-        return response()->json($this->supplierModule->summary($model, $request));
+        return response()->json($summary);
     }
 
     public function storePayment(Request $request, string $supplier)

@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\LpoMst;
 use App\Models\LpoSupplierInvoice;
 use App\Models\LpoTxn;
+use App\Models\Branch;
 use App\Models\PaymentMethod;
 use App\Models\Supplier;
 use App\Models\User;
@@ -180,6 +181,158 @@ class SupplierPaymentTest extends TestCase
             ->assertJsonPath('ok', true);
 
         $this->assertDatabaseMissing('supplier_payments', ['id' => $payment['id']]);
+    }
+
+    public function test_supplier_payment_can_be_edited_and_its_journal_is_reversed_and_reposted(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+
+        $supplier = Supplier::where('supplier_code', 'SUP-001')->firstOrFail();
+        $lpo = $this->createReceivedLpo($admin, $supplier, 'PO-EDIT-PAYMENT');
+        $method = PaymentMethod::query()->firstOrFail();
+        $payment = $this->postJson("/api/v1/suppliers/{$supplier->id}/payments", [
+            'lpo_no' => $lpo->lpo_no,
+            'payment_method_id' => $method->id,
+            'amount_paid' => 300,
+            'date_paid' => now()->toDateString(),
+        ])->assertCreated()->json();
+
+        $this->patchJson('/api/v1/supplier-payments/'.$payment['id'], [
+            'amount_paid' => 450,
+            'payment_method_id' => $method->id,
+            'date_paid' => now()->toDateString(),
+            'reference_number' => 'CORRECTED-REF',
+        ])->assertOk()
+            ->assertJsonPath('amount_paid', 450)
+            ->assertJsonPath('reference_number', 'CORRECTED-REF');
+
+        $this->assertDatabaseHas('supplier_payments', [
+            'id' => $payment['id'],
+            'amount_paid' => 450,
+            'reference_number' => 'CORRECTED-REF',
+        ]);
+        $this->assertDatabaseHas('journal_entries', [
+            'organization_id' => $admin->organization_id,
+            'entry_number' => 'SPAY-'.$payment['id'],
+            'status' => 'void',
+        ]);
+        $this->assertDatabaseHas('journal_entries', [
+            'organization_id' => $admin->organization_id,
+            'entry_number' => 'SPAY-'.$payment['id'].'-EDIT-1',
+            'reference_type' => 'supplier_payment',
+            'reference_id' => $payment['id'],
+            'status' => 'posted',
+        ]);
+
+        $summary = $this->getJson("/api/v1/suppliers/{$supplier->id}/summary")
+            ->assertOk()
+            ->json();
+        $purchase = collect($summary['purchases'])->firstWhere('lpo_no', $lpo->lpo_no);
+        $this->assertEquals(450, $purchase['amount_paid']);
+        $this->assertEquals(550, $purchase['balance_due']);
+    }
+
+    public function test_unallocated_supplier_payment_can_be_reconciled_to_an_invoice(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+
+        $supplier = Supplier::where('supplier_code', 'SUP-001')->firstOrFail();
+        $lpo = $this->createReceivedLpo($admin, $supplier, 'PO-RECONCILE-PAYMENT');
+        $invoice = LpoSupplierInvoice::query()->create([
+            'lpo_no' => $lpo->lpo_no,
+            'supplier_id' => $supplier->id,
+            'supplier_invoice_number' => 'INV-RECONCILE-1',
+            'invoice_date' => now()->toDateString(),
+            'invoice_amount' => 1000,
+            'file_path' => 'lpo/test/reconcile.pdf',
+            'file_name' => 'reconcile.pdf',
+            'mime_type' => 'application/pdf',
+            'file_size' => 10,
+            'uploaded_by' => $admin->id,
+        ]);
+        $method = PaymentMethod::query()->firstOrFail();
+        $payment = $this->postJson("/api/v1/suppliers/{$supplier->id}/payments", [
+            'payment_method_id' => $method->id,
+            'amount_paid' => 250,
+            'manual_amount' => true,
+            'declared_payable' => 250,
+            'date_paid' => now()->toDateString(),
+        ])->assertCreated()->json();
+
+        $this->postJson('/api/v1/supplier-payments/'.$payment['id'].'/reconcile', [
+            'lpo_no' => $lpo->lpo_no,
+            'lpo_supplier_invoice_id' => $invoice->id,
+        ])->assertOk()
+            ->assertJsonPath('lpo_no', $lpo->lpo_no)
+            ->assertJsonPath('lpo_supplier_invoice_id', $invoice->id);
+
+        $this->assertDatabaseHas('supplier_payments', [
+            'id' => $payment['id'],
+            'lpo_no' => $lpo->lpo_no,
+            'lpo_supplier_invoice_id' => $invoice->id,
+        ]);
+        $summary = $this->getJson("/api/v1/suppliers/{$supplier->id}/summary")
+            ->assertOk()
+            ->json();
+        $this->assertEquals(250, $summary['stats']['total_paid']);
+        $purchase = collect($summary['purchases'])->firstWhere('lpo_no', $lpo->lpo_no);
+        $this->assertEquals(250, $purchase['amount_paid']);
+    }
+
+    public function test_approved_supplier_credit_note_reduces_supplier_and_lpo_balances(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+
+        $supplier = Supplier::where('supplier_code', 'SUP-001')->firstOrFail();
+        $lpo = $this->createReceivedLpo($admin, $supplier, 'PO-SUPPLIER-DISCOUNT');
+        $branch = Branch::query()
+            ->where('organization_id', $admin->organization_id)
+            ->firstOrFail();
+
+        $note = $this->postJson('/api/v1/supplier-credit-notes', [
+            'supplier_id' => $supplier->id,
+            'branch_id' => $branch->id,
+            'lpo_no' => $lpo->lpo_no,
+            'credit_date' => now()->toDateString(),
+            'total_amount' => 250,
+            'reason' => 'Supplier discount',
+        ])->assertCreated()
+            ->assertJsonPath('status', 'pending_approval')
+            ->json();
+
+        $summaryBeforeApproval = $this->getJson("/api/v1/suppliers/{$supplier->id}/summary")
+            ->assertOk()
+            ->json();
+        $this->assertEquals(1000, $summaryBeforeApproval['supplier']['current_balance']);
+        $pendingNote = collect($summaryBeforeApproval['credit_notes'])->firstWhere(
+            'id',
+            $note['id'],
+        );
+        $this->assertSame('pending_approval', $pendingNote['status']);
+        $this->assertTrue($pendingNote['can_approve']);
+
+        $this->postJson('/api/v1/supplier-credit-notes/'.$note['id'].'/approve')
+            ->assertOk()
+            ->assertJsonPath('status', 'approved');
+
+        $summary = $this->getJson("/api/v1/suppliers/{$supplier->id}/summary")
+            ->assertOk()
+            ->json();
+        $this->assertEquals(750, $summary['supplier']['current_balance']);
+        $this->assertEquals(250, $summary['stats']['total_credits']);
+        $this->assertSame(
+            'approved',
+            collect($summary['credit_notes'])->firstWhere('id', $note['id'])['status'],
+        );
+        $purchase = collect($summary['purchases'])->firstWhere('lpo_no', $lpo->lpo_no);
+        $this->assertEquals(750, $purchase['balance_due']);
+
+        $lpoSummary = app(\App\Services\LpoModuleService::class)
+            ->summary($lpo->lpo_no, (int) $admin->organization_id);
+        $this->assertEquals(750, $lpoSummary['balance_due']);
     }
 
     public function test_invoice_overpayment_is_recorded_without_negative_invoice_balance(): void

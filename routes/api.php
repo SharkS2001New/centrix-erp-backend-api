@@ -1699,6 +1699,12 @@ Route::prefix('v1')->group(function () {
         Route::middleware(['erp.module:customers_suppliers'])->group(function () {
             Route::get('supplier-payments', [SupplierPaymentController::class, 'index'])
                 ->middleware('erp.permission:purchasing.view');
+            Route::patch('supplier-payments/{supplier_payment}', [SupplierPaymentController::class, 'update'])
+                ->middleware('erp.permission:purchasing.manage')
+                ->whereNumber('supplier_payment');
+            Route::post('supplier-payments/{supplier_payment}/reconcile', [SupplierPaymentController::class, 'reconcile'])
+                ->middleware('erp.permission:purchasing.manage')
+                ->whereNumber('supplier_payment');
             Route::delete('supplier-payments/{supplier_payment}', [SupplierPaymentController::class, 'destroy'])
                 ->middleware('erp.permission:purchasing.manage')
                 ->whereNumber('supplier_payment');

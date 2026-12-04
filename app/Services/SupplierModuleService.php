@@ -2,18 +2,25 @@
 
 namespace App\Services;
 
+use App\Models\AccountingExportQueue;
+use App\Models\JournalEntry;
 use App\Models\LpoAttachment;
 use App\Models\LpoMst;
 use App\Models\LpoSupplierInvoice;
 use App\Models\Supplier;
+use App\Models\SupplierCreditNote;
 use App\Models\SupplierPayment;
 use App\Models\User;
+use App\Services\Accounting\AccountingSettingsResolver;
+use App\Services\Accounting\ReferenceJournalReversalService;
+use App\Services\Accounting\SupplierPaymentJournalService;
 use App\Services\Auth\UserAccessService;
 use Carbon\Carbon;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 class SupplierModuleService
@@ -67,11 +74,22 @@ class SupplierModuleService
             ->selectRaw('supplier_id, SUM(amount_paid) as total_paid')
             ->pluck('total_paid', 'supplier_id');
 
-        return $ids->mapWithKeys(function (int $supplierId) use ($receivedBySupplier, $paidBySupplier) {
+        $creditsBySupplier = Schema::hasTable('supplier_credit_notes')
+            ? DB::table('supplier_credit_notes')
+                ->where('organization_id', $organizationId)
+                ->whereIn('supplier_id', $ids)
+                ->where('status', 'approved')
+                ->groupBy('supplier_id')
+                ->selectRaw('supplier_id, SUM(total_amount) as total_credits')
+                ->pluck('total_credits', 'supplier_id')
+            : collect();
+
+        return $ids->mapWithKeys(function (int $supplierId) use ($receivedBySupplier, $paidBySupplier, $creditsBySupplier) {
             $received = (float) ($receivedBySupplier[$supplierId] ?? 0);
             $paid = (float) ($paidBySupplier[$supplierId] ?? 0);
+            $credits = (float) ($creditsBySupplier[$supplierId] ?? 0);
 
-            return [$supplierId => round($received - $paid, 2)];
+            return [$supplierId => round($received - $paid - $credits, 2)];
         });
     }
 
@@ -116,6 +134,19 @@ class SupplierModuleService
                 ->map(fn ($total) => (float) $total)
                 ->all();
 
+        $creditByLpo = $lpoNos === [] || ! Schema::hasTable('supplier_credit_notes')
+            ? []
+            : DB::table('supplier_credit_notes')
+                ->where('organization_id', $supplier->organization_id)
+                ->where('supplier_id', $supplier->id)
+                ->whereIn('lpo_no', $lpoNos)
+                ->where('status', 'approved')
+                ->groupBy('lpo_no')
+                ->selectRaw('lpo_no, COALESCE(SUM(total_amount), 0) AS total')
+                ->pluck('total', 'lpo_no')
+                ->map(fn ($total) => (float) $total)
+                ->all();
+
         $invoiceIds = $lpoNos === []
             ? []
             : DB::table('lpo_supplier_invoices')
@@ -146,7 +177,45 @@ class SupplierModuleService
         $documents = [];
         $invoices = [];
         $totalPurchases = 0.0;
-        $totalPaid = 0.0;
+        $paymentTotalsQuery = SupplierPayment::query()
+            ->where('organization_id', $supplier->organization_id)
+            ->where('supplier_id', $supplier->id);
+        $creditTotalsQuery = Schema::hasTable('supplier_credit_notes')
+            ? SupplierCreditNote::query()
+                ->where('organization_id', $supplier->organization_id)
+                ->where('supplier_id', $supplier->id)
+                ->where('status', 'approved')
+            : null;
+        if ($user) {
+            $access = app(UserAccessService::class);
+            $limitedBranch = $access->branchId($user);
+            if ($limitedBranch !== null) {
+                $paymentTotalsQuery->where(function ($inner) use ($limitedBranch, $lpoNos) {
+                    $inner->where('branch_id', $limitedBranch);
+                    if ($lpoNos !== []) {
+                        $inner->orWhereIn('lpo_no', $lpoNos);
+                    }
+                });
+                if ($creditTotalsQuery !== null) {
+                    $creditTotalsQuery->where(function ($inner) use ($limitedBranch, $lpoNos) {
+                        $inner->where('branch_id', $limitedBranch);
+                        if ($lpoNos !== []) {
+                            $inner->orWhereIn('lpo_no', $lpoNos);
+                        }
+                    });
+                }
+            } else {
+                $access->applyBranchListFilter($paymentTotalsQuery, $user, $request);
+                if ($creditTotalsQuery !== null) {
+                    $access->applyBranchListFilter($creditTotalsQuery, $user, $request);
+                }
+            }
+        }
+        $totalPaid = (float) $paymentTotalsQuery->sum('amount_paid');
+        $totalCredits = $creditTotalsQuery === null
+            ? 0.0
+            : (float) $creditTotalsQuery->sum('total_amount');
+
         $openLpoCount = 0;
         $invoiceCount = 0;
         $lastDelivery = null;
@@ -165,8 +234,9 @@ class SupplierModuleService
 
             $receivedPayable = (float) ($receivedByLpo[$lpoNo] ?? 0);
             $amountPaid = (float) ($paidByLpo[$lpoNo] ?? 0);
+            $supplierCredit = (float) ($creditByLpo[$lpoNo] ?? 0);
             $netAmount = (float) ($lpo->net_amount ?? $lpo->total_amount ?? 0);
-            $balanceDue = max(0, $receivedPayable - $amountPaid);
+            $balanceDue = max(0, $receivedPayable - $amountPaid - $supplierCredit);
             $paymentStatus = $balanceDue <= 0.009
                 ? ($receivedPayable > 0 || $amountPaid > 0 ? 'paid' : 'unpaid')
                 : ($amountPaid > 0 ? 'partial' : 'unpaid');
@@ -176,6 +246,7 @@ class SupplierModuleService
             $purchase = [
                 'lpo_no' => $lpoNo,
                 'lpo_seq' => $seq,
+                'branch_id' => $lpo->branch_id !== null ? (int) $lpo->branch_id : null,
                 'po_number' => $this->lpoModule->formatPoNumber($seq, $orderDate),
                 'status_name' => $statusName,
                 'supplier_invoice_no' => $lpo->supplier_invoice_no,
@@ -184,6 +255,7 @@ class SupplierModuleService
                 'net_amount' => $netAmount,
                 'total_amount' => (float) ($lpo->total_amount ?? 0),
                 'amount_paid' => round($amountPaid, 2),
+                'supplier_credit_total' => round($supplierCredit, 2),
                 'balance_due' => round($balanceDue, 2),
                 'payment_status' => $paymentStatus,
                 'received_payable_total' => round($receivedPayable, 2),
@@ -193,7 +265,6 @@ class SupplierModuleService
             $purchases[] = $purchase;
 
             $totalPurchases += $netAmount;
-            $totalPaid += $amountPaid;
 
             if ($paymentStatus !== 'paid' && $balanceDue > 0) {
                 $openLpoCount++;
@@ -330,6 +401,7 @@ class SupplierModuleService
             'stats' => [
                 'total_purchases' => round($totalPurchases, 2),
                 'total_paid' => round($totalPaid, 2),
+                'total_credits' => round($totalCredits, 2),
                 'open_lpo_count' => $openLpoCount,
                 'invoice_count' => $invoiceCount,
                 'last_delivery' => $lastDelivery?->toDateString(),
@@ -527,6 +599,222 @@ class SupplierModuleService
         });
     }
 
+    public function updatePayment(
+        Request $request,
+        SupplierPayment $payment,
+        User $user,
+        $gate,
+    ): SupplierPayment {
+        $data = $request->validate([
+            'lpo_no' => 'sometimes|nullable|integer',
+            'lpo_supplier_invoice_id' => 'sometimes|nullable|integer',
+            'payment_method_id' => 'sometimes|required|integer|exists:payment_methods,id',
+            'amount_paid' => 'sometimes|required|numeric|min:0.01',
+            'manual_amount' => 'sometimes|boolean',
+            'declared_payable' => 'sometimes|nullable|numeric|min:0',
+            'amount_due_snapshot' => 'sometimes|nullable|numeric|min:0',
+            'cheque_number' => 'sometimes|nullable|string|max:45',
+            'reference_number' => 'sometimes|nullable|string|max:100',
+            'date_paid' => 'sometimes|required|date|before_or_equal:today',
+            'notes' => 'sometimes|nullable|string',
+        ]);
+
+        if ($data === []) {
+            throw ValidationException::withMessages([
+                'payment' => ['Update at least one supplier payment field.'],
+            ]);
+        }
+
+        $lpoNo = array_key_exists('lpo_no', $data)
+            ? (! empty($data['lpo_no']) ? (int) $data['lpo_no'] : null)
+            : ($payment->lpo_no ? (int) $payment->lpo_no : null);
+        $invoiceId = array_key_exists('lpo_supplier_invoice_id', $data)
+            ? (! empty($data['lpo_supplier_invoice_id']) ? (int) $data['lpo_supplier_invoice_id'] : null)
+            : ($payment->lpo_supplier_invoice_id ? (int) $payment->lpo_supplier_invoice_id : null);
+
+        if (array_key_exists('lpo_no', $data) && $lpoNo === null
+            && ! array_key_exists('lpo_supplier_invoice_id', $data)) {
+            $invoiceId = null;
+        }
+
+        if ($invoiceId) {
+            $invoice = LpoSupplierInvoice::query()
+                ->whereKey($invoiceId)
+                ->where('supplier_id', $payment->supplier_id)
+                ->first();
+
+            if (! $invoice) {
+                throw ValidationException::withMessages([
+                    'lpo_supplier_invoice_id' => ['The selected supplier invoice does not belong to this supplier.'],
+                ]);
+            }
+
+            $invoiceLpoNo = (int) ($invoice->lpo_no ?? 0);
+            if ($lpoNo && $lpoNo !== $invoiceLpoNo) {
+                throw ValidationException::withMessages([
+                    'lpo_no' => ['LPO does not match the selected supplier invoice.'],
+                ]);
+            }
+            $lpoNo = $invoiceLpoNo;
+        }
+
+        $lpo = null;
+        if ($lpoNo) {
+            $lpo = LpoMst::query()
+                ->where('lpo_no', $lpoNo)
+                ->where('organization_id', $payment->organization_id)
+                ->where('supplier_id', $payment->supplier_id)
+                ->whereNull('deleted_at')
+                ->first();
+
+            if (! $lpo) {
+                throw ValidationException::withMessages([
+                    'lpo_no' => ['The selected LPO does not belong to this supplier.'],
+                ]);
+            }
+            $this->assertLpoBranchAccess($user, $lpo);
+        }
+
+        $accountingEnabled = $gate->enabled('accounting');
+        if ($accountingEnabled) {
+            $settings = app(AccountingSettingsResolver::class)
+                ->fromFinanceSettings($gate->moduleSettings('finance'));
+            if ($settings->usesExternalLedger() && AccountingExportQueue::query()
+                ->where('organization_id', $payment->organization_id)
+                ->where('reference_type', 'supplier_payment')
+                ->where('reference_id', $payment->id)
+                ->exists()) {
+                throw ValidationException::withMessages([
+                    'payment' => ['This payment has already entered the external accounting ledger and cannot be edited here. Delete it and record a corrected payment.'],
+                ]);
+            }
+        }
+
+        $hadPostedJournal = $accountingEnabled && JournalEntry::query()
+            ->where('organization_id', $payment->organization_id)
+            ->where('reference_type', 'supplier_payment')
+            ->where('reference_id', $payment->id)
+            ->where('status', 'posted')
+            ->exists();
+        $oldLpoNo = $payment->lpo_no ? (int) $payment->lpo_no : null;
+
+        return DB::transaction(function () use ($data, $payment, $user, $gate, $oldLpoNo, $lpoNo, $invoiceId, $hadPostedJournal) {
+            if ($hadPostedJournal) {
+                app(ReferenceJournalReversalService::class)->reverseIfEnabled(
+                    'supplier_payment',
+                    (int) $payment->id,
+                    $user,
+                    $gate,
+                );
+            }
+
+            $payment->update([
+                'lpo_no' => $lpoNo,
+                'lpo_supplier_invoice_id' => $invoiceId,
+                'payment_method_id' => $data['payment_method_id'] ?? $payment->payment_method_id,
+                'amount_paid' => $data['amount_paid'] ?? $payment->amount_paid,
+                'manual_amount' => $data['manual_amount'] ?? $payment->manual_amount,
+                'declared_payable' => array_key_exists('declared_payable', $data)
+                    ? $data['declared_payable']
+                    : $payment->declared_payable,
+                'amount_due_snapshot' => array_key_exists('amount_due_snapshot', $data)
+                    ? $data['amount_due_snapshot']
+                    : $payment->amount_due_snapshot,
+                'cheque_number' => array_key_exists('cheque_number', $data)
+                    ? $data['cheque_number']
+                    : $payment->cheque_number,
+                'reference_number' => array_key_exists('reference_number', $data)
+                    ? $data['reference_number']
+                    : $payment->reference_number,
+                'date_paid' => $data['date_paid'] ?? $payment->date_paid,
+                'notes' => array_key_exists('notes', $data) ? $data['notes'] : $payment->notes,
+            ]);
+
+            foreach (array_unique(array_filter([$oldLpoNo, $lpoNo])) as $changedLpoNo) {
+                $this->syncLpoClearedStatus((int) $changedLpoNo);
+            }
+
+            $payment->load(['paymentMethod', 'paidByUser', 'supplier', 'supplierInvoice']);
+            $entryNumber = $hadPostedJournal
+                ? $this->nextPaymentEditEntryNumber($payment)
+                : null;
+            app(SupplierPaymentJournalService::class)->postIfEnabled(
+                $payment,
+                $user,
+                $gate,
+                $entryNumber,
+            );
+
+            return $payment;
+        });
+    }
+
+    public function reconcilePayment(
+        Request $request,
+        SupplierPayment $payment,
+        User $user,
+    ): SupplierPayment {
+        $data = $request->validate([
+            'lpo_no' => 'nullable|integer|required_without:lpo_supplier_invoice_id',
+            'lpo_supplier_invoice_id' => 'nullable|integer|required_without:lpo_no',
+        ]);
+
+        $invoiceId = ! empty($data['lpo_supplier_invoice_id'])
+            ? (int) $data['lpo_supplier_invoice_id']
+            : null;
+        $lpoNo = ! empty($data['lpo_no']) ? (int) $data['lpo_no'] : null;
+
+        if ($invoiceId) {
+            $invoice = LpoSupplierInvoice::query()
+                ->whereKey($invoiceId)
+                ->where('supplier_id', $payment->supplier_id)
+                ->first();
+
+            if (! $invoice) {
+                throw ValidationException::withMessages([
+                    'lpo_supplier_invoice_id' => ['The selected supplier invoice does not belong to this supplier.'],
+                ]);
+            }
+
+            $invoiceLpoNo = (int) ($invoice->lpo_no ?? 0);
+            if ($lpoNo && $lpoNo !== $invoiceLpoNo) {
+                throw ValidationException::withMessages([
+                    'lpo_no' => ['LPO does not match the selected supplier invoice.'],
+                ]);
+            }
+            $lpoNo = $invoiceLpoNo;
+        }
+
+        $lpo = LpoMst::query()
+            ->where('lpo_no', $lpoNo)
+            ->where('organization_id', $payment->organization_id)
+            ->where('supplier_id', $payment->supplier_id)
+            ->whereNull('deleted_at')
+            ->first();
+
+        if (! $lpo) {
+            throw ValidationException::withMessages([
+                'lpo_no' => ['The selected LPO does not belong to this supplier.'],
+            ]);
+        }
+        $this->assertLpoBranchAccess($user, $lpo);
+
+        $oldLpoNo = $payment->lpo_no ? (int) $payment->lpo_no : null;
+
+        return DB::transaction(function () use ($payment, $invoiceId, $lpoNo, $oldLpoNo) {
+            $payment->update([
+                'lpo_no' => $lpoNo,
+                'lpo_supplier_invoice_id' => $invoiceId,
+            ]);
+
+            foreach (array_unique(array_filter([$oldLpoNo, $lpoNo])) as $changedLpoNo) {
+                $this->syncLpoClearedStatus((int) $changedLpoNo);
+            }
+
+            return $payment->load(['paymentMethod', 'paidByUser', 'supplier', 'supplierInvoice']);
+        });
+    }
+
     /**
      * Delete a mistaken supplier payment, reverse the AP journal, and reopen LPO if needed.
      */
@@ -577,6 +865,33 @@ class SupplierModuleService
                 'cleared_at' => now(),
                 'lpo_status_code' => LpoModuleService::STATUS_CLEARED,
             ]);
+    }
+
+    protected function assertLpoBranchAccess(User $user, LpoMst $lpo): void
+    {
+        $access = app(UserAccessService::class);
+        $limitedBranch = $access->branchId($user);
+        $lpoBranch = $lpo->branch_id !== null ? (int) $lpo->branch_id : null;
+        if ($limitedBranch !== null && $lpoBranch !== $limitedBranch) {
+            abort(403, 'You do not have access to this LPO.');
+        }
+        $access->assertBranchAccess($user, $lpoBranch);
+    }
+
+    protected function nextPaymentEditEntryNumber(SupplierPayment $payment): string
+    {
+        $base = 'SPAY-'.$payment->id.'-EDIT';
+        $suffix = 1;
+        $candidate = $base.'-'.$suffix;
+
+        while (JournalEntry::query()
+            ->where('organization_id', $payment->organization_id)
+            ->where('entry_number', $candidate)
+            ->exists()) {
+            $candidate = $base.'-'.(++$suffix);
+        }
+
+        return $candidate;
     }
 
     protected function mapPurchaseRow(array $lpoSummary): array

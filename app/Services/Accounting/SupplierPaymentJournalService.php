@@ -19,6 +19,7 @@ class SupplierPaymentJournalService
         SupplierPayment $payment,
         User $user,
         CapabilityGate $gate,
+        ?string $entryNumber = null,
     ): JournalEntry|AccountingExportQueue|null {
         if (! $this->helper->settingEnabled($gate, 'auto_post_payments', true)) {
             return null;
@@ -76,7 +77,7 @@ class SupplierPaymentJournalService
             gate: $gate,
             user: $user,
             orgId: $orgId,
-            entryNumber: 'SPAY-'.$payment->id,
+            entryNumber: $entryNumber ?? 'SPAY-'.$payment->id,
             entryDate: $payment->date_paid?->format('Y-m-d') ?? now()->toDateString(),
             lines: $lines,
             description: 'Supplier payment to '.$supplierName.$lpoNote,

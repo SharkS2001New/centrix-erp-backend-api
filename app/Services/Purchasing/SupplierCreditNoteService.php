@@ -2,6 +2,7 @@
 
 namespace App\Services\Purchasing;
 
+use App\Models\LpoMst;
 use App\Models\Product;
 use App\Models\Supplier;
 use App\Models\SupplierCreditNote;
@@ -9,6 +10,7 @@ use App\Models\SupplierCreditNoteLine;
 use App\Models\User;
 use App\Services\Auth\UserAccessService;
 use App\Services\Auth\UserPermissionService;
+use App\Services\LpoModuleService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
@@ -84,7 +86,31 @@ class SupplierCreditNoteService
     public function create(User $user, array $data): SupplierCreditNote
     {
         $this->assertSupplierInOrg($user, (int) $data['supplier_id']);
+        $this->access->assertBranchInOrganization($user, (int) $data['branch_id']);
         $this->access->assertBranchAccess($user, (int) $data['branch_id']);
+        if (! empty($data['lpo_no'])) {
+            $lpo = LpoMst::query()
+                ->where('lpo_no', (int) $data['lpo_no'])
+                ->where('organization_id', $user->organization_id)
+                ->where('supplier_id', (int) $data['supplier_id'])
+                ->whereNull('deleted_at')
+                ->first();
+            if (! $lpo) {
+                throw ValidationException::withMessages([
+                    'lpo_no' => 'The selected LPO does not belong to this supplier.',
+                ]);
+            }
+            $this->access->assertBranchAccess($user, $lpo->branch_id);
+            $limitedBranch = $this->access->branchId($user);
+            if ($limitedBranch !== null && (int) ($lpo->branch_id ?? 0) !== $limitedBranch) {
+                abort(403, 'You do not have access to this LPO.');
+            }
+            if ($lpo->branch_id !== null && (int) $data['branch_id'] !== (int) $lpo->branch_id) {
+                throw ValidationException::withMessages([
+                    'branch_id' => 'The supplier credit note branch must match the selected LPO.',
+                ]);
+            }
+        }
 
         $lines = $this->normalizeLines($data['lines'] ?? [], $user);
         $total = $this->resolveTotalAmount($data, $lines);
@@ -136,6 +162,7 @@ class SupplierCreditNoteService
             'rejected_at' => null,
             'rejection_reason' => null,
         ]);
+        $this->syncLpoClearedStatus($note);
 
         return $note->fresh(['lines', 'supplier', 'createdByUser', 'approvedByUser']);
     }
@@ -148,6 +175,7 @@ class SupplierCreditNoteService
             return $note;
         }
 
+        $wasApproved = $note->status === 'approved';
         $note->update([
             'status' => 'rejected',
             'rejected_by' => $user->id,
@@ -156,6 +184,9 @@ class SupplierCreditNoteService
             'approved_by' => null,
             'approved_at' => null,
         ]);
+        if ($wasApproved) {
+            $this->syncLpoClearedStatus($note);
+        }
 
         return $note->fresh(['lines', 'supplier', 'createdByUser', 'rejectedByUser']);
     }
@@ -317,6 +348,52 @@ class SupplierCreditNoteService
         return (bool) $user->is_admin
             || $this->permissions->hasPermission($user, 'purchasing.manage')
             || $this->permissions->hasPermission($user, 'purchasing.supplier_returns.create');
+    }
+
+    protected function syncLpoClearedStatus(SupplierCreditNote $note): void
+    {
+        $lpoNo = $note->lpo_no ? (int) $note->lpo_no : null;
+        if (! $lpoNo) {
+            return;
+        }
+
+        $summary = app(LpoModuleService::class)->summary(
+            $lpoNo,
+            (int) $note->organization_id,
+        );
+        $balanceDue = (float) ($summary['balance_due'] ?? 0);
+        $lpo = LpoMst::query()->where('lpo_no', $lpoNo)->first();
+        if (! $lpo) {
+            return;
+        }
+
+        if ($balanceDue <= 0.01 && (float) ($summary['lpo']['received_payable_total'] ?? 0) > 0) {
+            $lpo->update([
+                'cleared_flag' => 1,
+                'cleared_at' => now(),
+                'lpo_status_code' => LpoModuleService::STATUS_CLEARED,
+            ]);
+
+            return;
+        }
+
+        if ((int) $lpo->cleared_flag === 1 && $balanceDue > 0.01) {
+            $lines = collect($summary['lines'] ?? []);
+            $fullyReceived = $lines->isNotEmpty() && $lines->every(
+                fn (array $line) => in_array(
+                    $line['receive_status'] ?? null,
+                    ['fully_received', 'fully_returned'],
+                    true,
+                ),
+            );
+            $lpo->update([
+                'cleared_flag' => 0,
+                'cleared_at' => null,
+                'lpo_status_code' => $fullyReceived
+                    ? LpoModuleService::STATUS_FULLY_RECEIVED
+                    : LpoModuleService::STATUS_PARTIALLY_RECEIVED,
+            ]);
+        }
     }
 
     protected function assertCanApprove(User $user): void

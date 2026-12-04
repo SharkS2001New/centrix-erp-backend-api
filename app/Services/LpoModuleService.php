@@ -408,8 +408,16 @@ class LpoModuleService
         $paymentsTotal = $this->paymentsTotal($lpoNo);
         $receivedPayable = $this->receivedPayableTotal($lineRows);
         $returnCredit = $this->returnCreditTotal($lineRows);
+        $supplierCreditTotal = Schema::hasTable('supplier_credit_notes')
+            ? (float) DB::table('supplier_credit_notes')
+                ->where('organization_id', $lpo->organization_id)
+                ->where('supplier_id', $lpo->supplier_id)
+                ->where('lpo_no', $lpoNo)
+                ->where('status', 'approved')
+                ->sum('total_amount')
+            : 0.0;
         $netAmount = (float) ($lpo->net_amount ?? $lpo->total_amount ?? 0);
-        $payableBalance = max(0, $receivedPayable - $paymentsTotal);
+        $payableBalance = max(0, $receivedPayable - $paymentsTotal - $supplierCreditTotal);
 
         $itemsFullyReturned = $lineRows->isNotEmpty()
             && $lineRows->every(fn (array $line) => ($line['receive_status'] ?? '') === 'fully_returned');
@@ -475,6 +483,7 @@ class LpoModuleService
             'adjusted_net_amount' => round(max(0, $netAmount - $returnCredit), 2),
             'items_fully_returned_to_supplier' => $itemsFullyReturned,
             'amount_paid' => round($paymentsTotal, 2),
+            'supplier_credit_total' => round($supplierCreditTotal, 2),
             'balance_due' => round($payableBalance, 2),
             'workflow_actions' => app(\App\Services\Purchasing\LpoWorkflowService::class)
                 ->workflowActions($lpo, $organizationId, null, $viewer),
