@@ -208,6 +208,53 @@ class PayrollRunWorkflowTest extends TestCase
         $this->assertDatabaseMissing('payroll_runs', ['id' => $run->id]);
     }
 
+    public function test_payroll_edit_permission_can_update_a_run(): void
+    {
+        $run = $this->createRun('draft');
+        Sanctum::actingAs($this->userWithPermissions(['hr.payroll.edit']));
+
+        $this->putJson("/api/v1/payroll-runs/{$run->id}", [
+            'total_gross' => 60000,
+        ])->assertOk()
+            ->assertJsonPath('total_gross', '60000.00');
+    }
+
+    public function test_payroll_run_permission_can_process_a_run(): void
+    {
+        $hr = $this->userWithPermissions(['hr.payroll.run']);
+        Sanctum::actingAs($hr);
+        $organization = Organization::query()->findOrFail($this->admin->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['hr_payroll'] = array_merge($settings['hr_payroll'] ?? [], [
+            'enforce_month_end_run_schedule' => false,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+
+        $this->postJson('/api/v1/pay-periods/ensure-runnable')
+            ->assertOk();
+
+        $run = $this->createRun('draft');
+        $employee = Employee::query()
+            ->where('organization_id', $this->admin->organization_id)
+            ->where('is_active', true)
+            ->firstOrFail();
+
+        $this->postJson("/api/v1/payroll/runs/{$run->id}/process", [
+            'auto_calculate' => true,
+            'close_cycle' => false,
+            'lines' => [
+                [
+                    'employee_id' => $employee->id,
+                    'basic_salary' => 50000,
+                    'allowances' => 0,
+                    'gross_pay' => 50000,
+                    'other_deductions' => 0,
+                ],
+            ],
+        ])->assertOk()
+            ->assertJsonPath('status', 'processed');
+    }
+
     public function test_cannot_delete_paid_payroll_run(): void
     {
         $run = $this->createRun('paid');

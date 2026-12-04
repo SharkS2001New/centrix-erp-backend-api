@@ -2174,13 +2174,14 @@ Route::prefix('v1')->group(function () {
                 ->middlewareFor(['index', 'show'], ['erp.permission:hr.attendance.view|hr.attendance_history.view|hr.absents.view|hr.lateness.view|hr.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:hr.manage']);
             Route::post('pay-periods/ensure-runnable', [PayPeriodController::class, 'ensureRunnable'])
-                ->middleware('erp.permission:hr.manage');
+                ->middleware('erp.permission:hr.manage|hr.payroll.run|hr.payroll.create');
             Route::apiResource('pay-periods', PayPeriodController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:hr.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:hr.manage']);
             Route::apiResource('payroll-runs', PayrollRunController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:hr.view'])
-                ->middlewareFor(['store', 'update'], ['erp.permission:hr.manage'])
+                ->middlewareFor(['store'], ['erp.permission:hr.manage|hr.payroll.create'])
+                ->middlewareFor(['update'], ['erp.permission:hr.manage|hr.payroll.edit'])
                 ->middlewareFor(['destroy'], ['erp.permission:hr.manage|hr.payroll.delete']);
             Route::apiResource('payroll-lines', PayrollLineController::class)
                 ->middleware('erp.permission:hr.view');
