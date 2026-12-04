@@ -2343,6 +2343,9 @@ class MobileSalesApiTest extends TestCase
             ->getJson('/api/v1/mobile/orders?from_date='.$today.'&to_date='.$today)
             ->assertOk();
         $this->assertEqualsWithDelta(200.0, (float) $warmed->json('meta.summary.order_total'), 0.001);
+        $listedSale = collect($warmed->json('data'))->firstWhere('id', $sale->id);
+        $this->assertNotNull($listedSale);
+        $this->assertSame(1, (int) $listedSale['item_count']);
 
         $created = $this->withToken($token)
             ->postJson("/api/v1/mobile/orders/{$sale->id}/returns", [
@@ -2435,6 +2438,15 @@ class MobileSalesApiTest extends TestCase
             ->assertJsonPath('amount_paid', 400)
             ->assertJsonPath('balance_due', 600)
             ->assertJsonPath('payment_status', 'partial');
+
+        $orders = $this->withToken($token)
+            ->getJson('/api/v1/mobile/orders?payment_status=partial')
+            ->assertOk()
+            ->json('data');
+        $partialOrder = collect($orders)->firstWhere('id', $sale->id);
+        $this->assertNotNull($partialOrder);
+        $this->assertEqualsWithDelta(400.0, (float) $partialOrder['amount_paid'], 0.001);
+        $this->assertEqualsWithDelta(600.0, (float) $partialOrder['balance_due'], 0.001);
     }
 
     public function test_centrix_as_mobile_can_collect_partial_payment_for_pos_order(): void

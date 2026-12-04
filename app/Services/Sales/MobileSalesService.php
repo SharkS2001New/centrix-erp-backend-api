@@ -367,6 +367,7 @@ class MobileSalesService
         // List cards use order_discount only — skip withSum(items.discount_given).
         $query = $this->mobileSalesQuery($user, $allChannels, $allCashiers)
             ->select($this->orderListColumns())
+            ->withCount('items')
             ->with(['customer:customer_num,customer_name,organization_id']);
         $cashierId = $allCashiers ? max(0, (int) ($filters['cashier_id'] ?? 0)) : 0;
         if ($cashierId > 0) {
@@ -1050,6 +1051,7 @@ class MobileSalesService
         // No withSum — home cards only need order_discount; line discounts load on detail.
         return $this->mobileSalesQuery($user, $allChannels)
             ->select($this->orderListColumns())
+            ->withCount('items')
             ->with(['customer:customer_num,customer_name,organization_id'])
             ->tap(fn (Builder $q) => $this->applyCreatedAtDayRange($q, $from, $to))
             ->where('status', '!=', 'cancelled')
@@ -1337,10 +1339,18 @@ class MobileSalesService
         $presentation ??= app(SaleOrderPresentationService::class);
         $labels = config('erp.order_status_labels', []);
         $rejection = $presentation->discountRejectionPresentation($sale);
+        if (! isset($sale->items_count)) {
+            if ($sale->relationLoaded('items')) {
+                $sale->setAttribute('items_count', $sale->items->count());
+            } else {
+                $sale->loadCount('items');
+            }
+        }
 
         return [
             'id' => $sale->id,
             'order_no' => (int) $sale->order_num,
+            'item_count' => (int) $sale->items_count,
             'customer_num' => $sale->customer_num ? (int) $sale->customer_num : null,
             'customer_name' => $sale->customerDisplayName(),
             'customer_phone' => $sale->customerDisplayPhone(),
@@ -1375,6 +1385,7 @@ class MobileSalesService
             'sales.customer_num',
             'sales.customer_name_override',
             'sales.order_total',
+            'sales.amount_paid',
             'sales.order_discount',
             'sales.status',
             'sales.payment_status',
