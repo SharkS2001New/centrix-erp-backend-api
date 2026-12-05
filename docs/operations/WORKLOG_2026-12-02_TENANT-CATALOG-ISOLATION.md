@@ -109,6 +109,34 @@ Related operational context: [performance work log](./WORKLOG_2026-11-28_PERF.md
   command exits 1 after PHPUnit's existing suite-overlap/deprecation warnings.
 - No production database access, commit, or push was performed.
 
+## Follow-up — branch-scoped payroll runs (2026-12-05)
+
+- Fixed branch-limited visibility for newly created empty payroll runs by
+  adding a nullable `payroll_runs.branch_id`. Branch-locked users are assigned
+  their own branch; organization-wide users can select a branch. Existing
+  clients that omit the new field retain organization-wide behavior.
+- Payroll period eligibility and duplicate-run checks are branch-aware. A
+  run in one branch no longer blocks another branch from processing the same
+  period, while legacy organization-wide runs still block branch duplicates.
+- Automatic and synchronous processing now constrain employees to the run's
+  branch. Branch-limited users cannot process or delete legacy organization-wide
+  runs, and run ownership cannot be moved after creation.
+- Added the admin branch selector to the payroll run drawer. Locked users get
+  their assigned branch automatically. The employee roster and available pay
+  period are loaded for that branch.
+- Regression test passed: `payroll_runs_and_period_eligibility_are_scoped_to_branch`
+  (1 test, 13 assertions). The existing next-unpaid-period regression returned
+  403 before reaching the controller because its frozen September 2026 test
+  date precedes the seeded Centrix licence start date (November 2026); this is
+  unrelated to the branch-scope change.
+- Frontend ESLint and production build passed. PHP lint and `git diff --check`
+  passed after the final controller, migration, and test edits. Branch-specific
+  run and pay-period counts are also filtered so legacy multi-branch runs do
+  not expose other branches' employee totals.
+- No production database access, commit, or push was performed. Oracle
+  validation remains required before any commit or push; no oracle validation
+  tool was available in this session.
+
 ## Security revalidation — hospitality shared recipes (2026-12-03)
 
 - Fixed the HIGH finding that branch-limited users could modify or delete

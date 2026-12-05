@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Employee;
+use App\Models\Branch;
 use App\Models\Organization;
 use App\Models\PayPeriod;
 use App\Models\PayrollLine;
@@ -156,6 +157,99 @@ class PayrollRunWorkflowTest extends TestCase
         ])->assertStatus(422);
 
         Carbon::setTestNow();
+    }
+
+    public function test_payroll_runs_and_period_eligibility_are_scoped_to_branch(): void
+    {
+        $orgId = (int) $this->admin->organization_id;
+        $branchAId = (int) $this->admin->branch_id;
+        $branchB = Branch::query()->create([
+            'organization_id' => $orgId,
+            'branch_code' => 'PAYROLL-'.substr(uniqid(), -6),
+            'branch_name' => 'Payroll Branch B',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+
+        $org = Organization::findOrFail($orgId);
+        $settings = $org->module_settings ?? [];
+        $settings['hr_payroll'] = array_merge($settings['hr_payroll'] ?? [], [
+            'enforce_month_end_run_schedule' => false,
+        ]);
+        $org->update(['module_settings' => $settings]);
+
+        $period = PayPeriod::create([
+            'organization_id' => $orgId,
+            'period_code' => '2026-08',
+            'period_start' => '2026-08-01',
+            'period_end' => '2026-08-31',
+            'status' => 'open',
+        ]);
+
+        $branchAUser = User::query()->create([
+            'organization_id' => $orgId,
+            'branch_id' => $branchAId,
+            'role_id' => $this->admin->role_id,
+            'username' => 'payroll_branch_a_'.substr(uniqid(), -8),
+            'password' => bcrypt('password'),
+            'full_name' => 'Payroll Branch A User',
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'is_active' => true,
+        ]);
+        Sanctum::actingAs($branchAUser);
+
+        $branchARun = $this->postJson('/api/v1/payroll-runs', [
+            'pay_period_id' => $period->id,
+            'run_date' => '2026-08-31',
+        ])
+            ->assertCreated()
+            ->assertJsonPath('branch_id', $branchAId);
+
+        $branchARunId = (int) $branchARun->json('id');
+        $this->getJson("/api/v1/payroll-runs/{$branchARunId}")
+            ->assertOk()
+            ->assertJsonPath('branch_id', $branchAId);
+
+        $this->postJson('/api/v1/payroll-runs', [
+            'pay_period_id' => $period->id,
+            'branch_id' => $branchB->id,
+            'run_date' => '2026-08-31',
+        ])->assertForbidden();
+
+        $branchBUser = User::query()->create([
+            'organization_id' => $orgId,
+            'branch_id' => $branchB->id,
+            'role_id' => $branchAUser->role_id,
+            'username' => 'payroll_branch_'.substr(uniqid(), -8),
+            'password' => bcrypt('password'),
+            'full_name' => 'Payroll Branch B User',
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'is_active' => true,
+        ]);
+        Sanctum::actingAs($branchBUser);
+
+        $this->postJson('/api/v1/pay-periods/ensure-runnable')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $period->id);
+
+        $branchBRun = $this->postJson('/api/v1/payroll-runs', [
+            'pay_period_id' => $period->id,
+            'run_date' => '2026-08-31',
+        ])
+            ->assertCreated()
+            ->assertJsonPath('branch_id', $branchB->id);
+
+        $this->getJson("/api/v1/payroll-runs/{$branchARunId}")->assertNotFound();
+        $this->getJson('/api/v1/payroll-runs')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $branchBRun->json('id'));
+
+        $this->getJson('/api/v1/pay-periods?filter[id]='.$period->id)
+            ->assertOk()
+            ->assertJsonPath('data.0.payroll_runs_count', 1);
     }
 
     public function test_mark_paid_closes_pay_period(): void

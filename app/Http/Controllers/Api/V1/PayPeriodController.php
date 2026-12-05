@@ -5,6 +5,7 @@ use App\Models\PayPeriod;
 use App\Models\PayrollRun;
 use App\Services\Payroll\PayPeriodStatusService;
 use App\Services\Payroll\PayrollRunScheduleService;
+use App\Services\Auth\UserAccessService;
 use Illuminate\Http\Request;
 
 class PayPeriodController extends BaseResourceController
@@ -16,7 +17,22 @@ class PayPeriodController extends BaseResourceController
 
     public function index(Request $request)
     {
-        $query = PayPeriod::query()->withCount('payrollRuns as payroll_runs_count');
+        $query = PayPeriod::query()->withCount(['payrollRuns as payroll_runs_count' => function ($runs) use ($request) {
+            $user = $request->user();
+            $branchId = $user ? app(UserAccessService::class)->branchId($user) : null;
+            if ($branchId !== null) {
+                $runs->where(function ($scope) use ($branchId) {
+                    $scope->where('branch_id', $branchId)
+                        ->orWhere(function ($legacy) use ($branchId) {
+                            $legacy->whereNull('branch_id')
+                                ->whereHas(
+                                    'lines.employee',
+                                    fn ($employee) => $employee->where('branch_id', $branchId),
+                                );
+                        });
+                });
+            }
+        }]);
         $orgId = $request->user()?->organization_id;
         if ($orgId) {
             $query->where('organization_id', $orgId);
@@ -91,11 +107,30 @@ class PayPeriodController extends BaseResourceController
             return response()->json(['message' => 'Organization is required.'], 422);
         }
 
-        $eligible = app(PayrollRunScheduleService::class)->eligiblePeriodsForRun((int) $orgId);
+        $data = $request->validate(['branch_id' => 'nullable|integer']);
+        $user = $request->user();
+        $access = app(UserAccessService::class);
+        $branchId = $access->branchId($user);
+        $requestedBranchId = isset($data['branch_id']) ? (int) $data['branch_id'] : null;
+        if ($branchId !== null) {
+            if ($requestedBranchId !== null && $requestedBranchId !== $branchId) {
+                abort(403, 'You do not have access to this branch.');
+            }
+        } elseif ($requestedBranchId !== null) {
+            $access->assertBranchInOrganization($user, $requestedBranchId, $request);
+            $branchId = $requestedBranchId;
+        } elseif (! $access->isOrgWide($user)) {
+            return response()->json([
+                'message' => 'Your account must be assigned to a branch before running payroll.',
+            ], 422);
+        }
+
+        $scheduleService = app(PayrollRunScheduleService::class);
+        $eligible = $scheduleService->eligiblePeriodsForRun((int) $orgId, branchId: $branchId);
 
         return response()->json([
             'data' => $eligible->values(),
-            'schedule' => app(PayrollRunScheduleService::class)->describe(null, (int) $orgId),
+            'schedule' => $scheduleService->describe(null, (int) $orgId, $branchId),
         ]);
     }
 

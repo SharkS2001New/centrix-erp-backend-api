@@ -1924,6 +1924,7 @@ CREATE TABLE employee_documents (
 CREATE TABLE payroll_runs (
     id               INT           PRIMARY KEY AUTO_INCREMENT,
     pay_period_id    INT           NOT NULL,
+    branch_id        INT           NULL,
     run_date         DATE          NOT NULL,
     status           ENUM('draft','pending_approval','approved','processed','paid','void') DEFAULT 'draft',
     processed_by     INT           NULL,
@@ -1938,7 +1939,8 @@ CREATE TABLE payroll_runs (
     FOREIGN KEY (pay_period_id) REFERENCES pay_periods(id),
     FOREIGN KEY (processed_by) REFERENCES users(id),
     FOREIGN KEY (approved_by) REFERENCES users(id),
-    FOREIGN KEY (paid_by) REFERENCES users(id)
+    FOREIGN KEY (paid_by) REFERENCES users(id),
+    INDEX payroll_runs_branch_period_status_idx (branch_id, pay_period_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE payroll_lines (

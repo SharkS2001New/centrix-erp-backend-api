@@ -213,11 +213,17 @@ class PayrollRunScheduleService
      *
      * @return array<int, int>
      */
-    public function periodIdsWithRuns(int $organizationId): array
+    public function periodIdsWithRuns(int $organizationId, ?int $branchId = null): array
     {
         return PayrollRun::query()
             ->where('organization_id', $organizationId)
             ->where('status', '!=', 'void')
+            ->when(
+                $branchId !== null,
+                fn ($query) => $query->where(fn ($scope) => $scope
+                    ->where('branch_id', $branchId)
+                    ->orWhereNull('branch_id')),
+            )
             ->pluck('pay_period_id')
             ->unique()
             ->values()
@@ -228,10 +234,14 @@ class PayrollRunScheduleService
      * Next period that may be run: earliest unpaid period in chronological order.
      * Later months are hidden until all earlier periods have been run (no skipping).
      */
-    public function nextEligiblePeriodForRun(int $organizationId, ?Carbon $today = null): ?PayPeriod
+    public function nextEligiblePeriodForRun(
+        int $organizationId,
+        ?Carbon $today = null,
+        ?int $branchId = null,
+    ): ?PayPeriod
     {
         $today = ($today ?? now())->copy()->startOfDay();
-        $runPeriodIds = array_flip($this->periodIdsWithRuns($organizationId));
+        $runPeriodIds = array_flip($this->periodIdsWithRuns($organizationId, $branchId));
 
         $periods = PayPeriod::query()
             ->where('organization_id', $organizationId)
@@ -266,19 +276,29 @@ class PayrollRunScheduleService
     /**
      * @return Collection<int, PayPeriod>
      */
-    public function eligiblePeriodsForRun(int $organizationId, ?Carbon $today = null): Collection
+    public function eligiblePeriodsForRun(
+        int $organizationId,
+        ?Carbon $today = null,
+        ?int $branchId = null,
+    ): Collection
     {
-        $next = $this->nextEligiblePeriodForRun($organizationId, $today);
+        $next = $this->nextEligiblePeriodForRun($organizationId, $today, $branchId);
 
         return $next ? collect([$next]) : collect();
     }
 
-    public function assertPeriodNotAlreadyRun(PayPeriod $period): void
+    public function assertPeriodNotAlreadyRun(PayPeriod $period, ?int $branchId = null): void
     {
         $exists = PayrollRun::query()
             ->where('organization_id', (int) $period->organization_id)
             ->where('pay_period_id', $period->id)
             ->where('status', '!=', 'void')
+            ->when(
+                $branchId !== null,
+                fn ($query) => $query->where(fn ($scope) => $scope
+                    ->where('branch_id', $branchId)
+                    ->orWhereNull('branch_id')),
+            )
             ->exists();
 
         if ($exists) {
@@ -288,12 +308,16 @@ class PayrollRunScheduleService
         }
     }
 
-    public function assertEligiblePeriodForRun(PayPeriod $period, ?Carbon $today = null): void
+    public function assertEligiblePeriodForRun(
+        PayPeriod $period,
+        ?Carbon $today = null,
+        ?int $branchId = null,
+    ): void
     {
-        $this->assertPeriodNotAlreadyRun($period);
+        $this->assertPeriodNotAlreadyRun($period, $branchId);
 
         $orgId = (int) $period->organization_id;
-        $next = $this->nextEligiblePeriodForRun($orgId, $today);
+        $next = $this->nextEligiblePeriodForRun($orgId, $today, $branchId);
 
         if ($next && (int) $next->id === (int) $period->id) {
             return;
@@ -316,7 +340,11 @@ class PayrollRunScheduleService
     /**
      * @return array<string, mixed>
      */
-    public function describe(?Carbon $today = null, ?int $organizationId = null): array
+    public function describe(
+        ?Carbon $today = null,
+        ?int $organizationId = null,
+        ?int $branchId = null,
+    ): array
     {
         $today = ($today ?? now())->copy()->startOfDay();
         $graceDays = $this->graceDays($organizationId);
@@ -342,7 +370,7 @@ class PayrollRunScheduleService
             ];
 
         $nextEligible = $organizationId
-            ? $this->nextEligiblePeriodForRun((int) $organizationId, $today)
+            ? $this->nextEligiblePeriodForRun((int) $organizationId, $today, $branchId)
             : null;
 
         return [

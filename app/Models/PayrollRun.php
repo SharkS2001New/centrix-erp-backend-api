@@ -17,6 +17,7 @@ class PayrollRun extends Model
     protected $fillable = [
         'organization_id',
         'pay_period_id',
+        'branch_id',
         'run_date',
         'status',
         'processed_by',

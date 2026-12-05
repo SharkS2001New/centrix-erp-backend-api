@@ -47,7 +47,11 @@ class PayrollOperationsController extends Controller
         $query = PayrollRun::query()->with($with)->whereKey((int) $runId);
         $user = $request->user();
         if ($user) {
-            app(UserAccessService::class)->scopeOrganization($query, $user, 'organization_id', $request);
+            $access = app(UserAccessService::class);
+            $access->scopeOrganization($query, $user, 'organization_id', $request);
+            if (($branchId = $access->branchId($user)) !== null) {
+                $query->where('branch_id', $branchId);
+            }
         }
 
         $run = $query->first();
@@ -68,11 +72,28 @@ class PayrollOperationsController extends Controller
     public function runSchedule(Request $request)
     {
         $orgId = $request->user()?->organization_id;
+        $user = $request->user();
+        $access = app(UserAccessService::class);
+        $branchId = $user ? $access->branchId($user) : null;
+        $requestedBranchId = $request->query('branch_id');
+        if ($branchId !== null) {
+            if ($requestedBranchId !== null && (int) $requestedBranchId !== $branchId) {
+                abort(403, 'You do not have access to this branch.');
+            }
+        } elseif ($requestedBranchId !== null && $user) {
+            validator(['branch_id' => $requestedBranchId], ['branch_id' => 'required|integer'])
+                ->validate();
+            $branchId = (int) $requestedBranchId;
+            $access->assertBranchInOrganization($user, $branchId, $request);
+        } elseif ($user && ! $access->isOrgWide($user)) {
+            abort(422, 'Your account must be assigned to a branch before running payroll.');
+        }
+
         $scheduleService = app(PayrollRunScheduleService::class);
-        $schedule = $scheduleService->describe(null, $orgId ? (int) $orgId : null);
+        $schedule = $scheduleService->describe(null, $orgId ? (int) $orgId : null, $branchId);
         if ($orgId) {
             $schedule['periods'] = $scheduleService
-                ->eligiblePeriodsForRun((int) $orgId)
+                ->eligiblePeriodsForRun((int) $orgId, branchId: $branchId)
                 ->values();
         }
 
@@ -155,8 +176,12 @@ class PayrollOperationsController extends Controller
                 ->whereIn('id', $employeeIds);
             $user = $request->user();
             if ($user) {
-                app(UserAccessService::class)->scopeOrganization($employeeQuery, $user, 'organization_id', $request);
-                app(UserAccessService::class)->scopeBranchIfLimited($employeeQuery, $user);
+                $access = app(UserAccessService::class);
+                $access->scopeOrganization($employeeQuery, $user, 'organization_id', $request);
+                $access->scopeBranchIfLimited($employeeQuery, $user);
+            }
+            if ($run->branch_id !== null) {
+                $employeeQuery->where('branch_id', (int) $run->branch_id);
             }
             $employees = $employeeQuery->get()->keyBy(fn ($e) => (int) $e->id);
 

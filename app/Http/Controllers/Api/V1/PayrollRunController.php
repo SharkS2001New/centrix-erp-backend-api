@@ -34,9 +34,7 @@ class PayrollRunController extends BaseResourceController
         return $query->first() ?? abort(404, 'Payroll run not found.');
     }
 
-    /**
-     * Runs have no branch of their own; scope them through their employee lines.
-     */
+    /** Branch-owned runs are visible even before their first payroll line exists. */
     protected function applyEmployeeBranchScope($query, Request $request): void
     {
         $user = $request->user();
@@ -54,14 +52,34 @@ class PayrollRunController extends BaseResourceController
             $this->access()->assertBranchInOrganization($user, $branchId, $request);
         }
 
-        $query->whereHas('lines.employee', fn ($employee) => $employee->where('branch_id', $branchId));
+        $query->where(function ($scope) use ($branchId) {
+            $scope->where('branch_id', $branchId)
+                ->orWhere(function ($legacy) use ($branchId) {
+                    $legacy->whereNull('branch_id')
+                        ->whereHas('lines.employee', fn ($employee) => $employee->where('branch_id', $branchId));
+                });
+        });
     }
 
     public function index(Request $request)
     {
         $query = PayrollRun::query()
             ->with(['payPeriod', 'approvedByUser:id,full_name,username', 'paidByUser:id,full_name,username'])
-            ->withCount('lines as employee_count');
+            ->withCount(['lines as employee_count' => function ($lines) use ($request) {
+                $user = $request->user();
+                if (! $user) {
+                    return;
+                }
+
+                $branchId = $this->access()->branchId($user);
+                if ($branchId === null) {
+                    $raw = $request->input('filter.branch_id', $request->input('branch_id'));
+                    $branchId = $raw === null || $raw === '' ? null : (int) $raw;
+                }
+                if ($branchId !== null) {
+                    $lines->whereHas('employee', fn ($employee) => $employee->where('branch_id', $branchId));
+                }
+            }]);
 
         $user = $request->user();
         if ($user) {
@@ -70,6 +88,9 @@ class PayrollRunController extends BaseResourceController
         }
 
         foreach ((array) $request->input('filter', []) as $col => $val) {
+            if ($col === 'branch_id') {
+                continue;
+            }
             if (in_array($col, $this->filterableColumns(), true)) {
                 $query->where($col, $val);
             }
@@ -88,6 +109,7 @@ class PayrollRunController extends BaseResourceController
     {
         $data = $request->validate([
             'pay_period_id' => 'required|integer|exists:pay_periods,id',
+            'branch_id' => 'nullable|integer|exists:branches,id',
             'run_date' => 'required|date',
             'status' => 'nullable|in:draft,pending_approval,approved,processed,paid,void',
             'total_gross' => 'nullable|numeric|min:0',
@@ -102,8 +124,25 @@ class PayrollRunController extends BaseResourceController
             ]);
         }
 
+        $access = $this->access();
+        $user = $request->user();
+        $branchId = $user ? $access->branchId($user) : null;
+        $requestedBranchId = isset($data['branch_id']) ? (int) $data['branch_id'] : null;
+        if ($branchId !== null) {
+            if ($requestedBranchId !== null && $requestedBranchId !== $branchId) {
+                abort(403, 'You do not have access to this branch.');
+            }
+        } elseif ($requestedBranchId !== null && $user) {
+            $access->assertBranchInOrganization($user, $requestedBranchId, $request);
+            $branchId = $requestedBranchId;
+        } elseif ($user && ! $access->isOrgWide($user)) {
+            throw ValidationException::withMessages([
+                'branch_id' => ['Your account must be assigned to a branch before running payroll.'],
+            ]);
+        }
+
         app(PayrollRunScheduleService::class)->assertCanRunPayrollForPeriod($period);
-        app(PayrollRunScheduleService::class)->assertEligiblePeriodForRun($period);
+        app(PayrollRunScheduleService::class)->assertEligiblePeriodForRun($period, branchId: $branchId);
 
         if (! isset($data['status'])) {
             $hr = HrPayrollSettingsResolver::forOrganizationId((int) $period->organization_id);
@@ -111,6 +150,7 @@ class PayrollRunController extends BaseResourceController
         }
 
         $data['organization_id'] = (int) $period->organization_id;
+        $data['branch_id'] = $branchId;
 
         $run = PayrollRun::create($data);
         if ($run->status === 'pending_approval' && $request->user()) {
@@ -132,6 +172,21 @@ class PayrollRunController extends BaseResourceController
         return response()->json($this->runWithMeta($run, $request->user()));
     }
 
+    public function update(Request $request, string $id)
+    {
+        $run = $this->findScopedRun($request, $id);
+        if ($request->exists('branch_id')) {
+            $requestedBranchId = $request->input('branch_id');
+            $requestedBranchId = $requestedBranchId === null ? null : (int) $requestedBranchId;
+            $existingBranchId = $run->branch_id === null ? null : (int) $run->branch_id;
+            if ($requestedBranchId !== $existingBranchId) {
+                abort(422, 'A payroll run cannot be moved to another branch.');
+            }
+        }
+
+        return parent::update($request, $id);
+    }
+
     /**
      * Delete run and lines; restore closed attendance, overtime, advances, etc.
      * Paid runs are locked so disbursed payroll cannot be removed by mistake.
@@ -139,6 +194,10 @@ class PayrollRunController extends BaseResourceController
     public function destroy(Request $request, string $id)
     {
         $run = $this->findScopedRun($request, $id)->load('payPeriod');
+        $branchId = $request->user() ? $this->access()->branchId($request->user()) : null;
+        if ($branchId !== null && (int) $run->branch_id !== $branchId) {
+            abort(404, 'Payroll run not found.');
+        }
 
         if ($run->status === 'paid') {
             return response()->json([
