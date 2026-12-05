@@ -252,6 +252,87 @@ class PayrollRunWorkflowTest extends TestCase
             ->assertJsonPath('data.0.payroll_runs_count', 1);
     }
 
+    public function test_same_branch_users_can_view_and_manage_runs_created_by_admin(): void
+    {
+        $orgId = (int) $this->admin->organization_id;
+        $branchId = (int) $this->admin->branch_id;
+        $organization = Organization::findOrFail($orgId);
+        $settings = $organization->module_settings ?? [];
+        $settings['hr_payroll'] = array_merge($settings['hr_payroll'] ?? [], [
+            'enforce_month_end_run_schedule' => false,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+
+        $period = PayPeriod::create([
+            'organization_id' => $orgId,
+            'period_code' => 'SHARED-'.uniqid(),
+            'period_start' => now()->startOfMonth()->toDateString(),
+            'period_end' => now()->endOfMonth()->toDateString(),
+            'status' => 'open',
+        ]);
+
+        $run = $this->postJson('/api/v1/payroll-runs', [
+            'pay_period_id' => $period->id,
+            'branch_id' => $branchId,
+            'run_date' => now()->toDateString(),
+            'status' => 'draft',
+        ])->assertCreated();
+        $runId = (int) $run->json('id');
+
+        $createBranchUser = fn (string $suffix) => User::query()->create([
+            'organization_id' => $orgId,
+            'branch_id' => $branchId,
+            'role_id' => $this->admin->role_id,
+            'username' => 'payroll_shared_'.$suffix.'_'.substr(uniqid(), -8),
+            'password' => bcrypt('password'),
+            'full_name' => 'Payroll Shared '.$suffix,
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'is_active' => true,
+        ]);
+
+        $firstUser = $createBranchUser('first');
+        $secondUser = $createBranchUser('second');
+
+        Sanctum::actingAs($firstUser);
+        $this->getJson("/api/v1/payroll-runs/{$runId}")
+            ->assertOk()
+            ->assertJsonPath('branch_id', $branchId);
+        $this->getJson('/api/v1/payroll-runs')
+            ->assertOk()
+            ->assertJsonFragment(['id' => $runId]);
+
+        Sanctum::actingAs($secondUser);
+        $this->putJson("/api/v1/payroll-runs/{$runId}", [
+            'total_gross' => 60000,
+        ])->assertOk()
+            ->assertJsonPath('total_gross', '60000.00');
+
+        $employee = Employee::query()
+            ->where('organization_id', $orgId)
+            ->where('branch_id', $branchId)
+            ->where('is_active', true)
+            ->firstOrFail();
+
+        $this->postJson("/api/v1/payroll/runs/{$runId}/process", [
+            'auto_calculate' => true,
+            'close_cycle' => false,
+            'lines' => [[
+                'employee_id' => $employee->id,
+                'basic_salary' => 50000,
+                'allowances' => 0,
+                'gross_pay' => 50000,
+                'other_deductions' => 0,
+            ]],
+        ])->assertOk()
+            ->assertJsonPath('status', 'processed');
+
+        Sanctum::actingAs($firstUser);
+        $this->getJson("/api/v1/payroll-runs/{$runId}")
+            ->assertOk()
+            ->assertJsonPath('status', 'processed');
+    }
+
     public function test_mark_paid_closes_pay_period(): void
     {
         $run = $this->createRun('processed');

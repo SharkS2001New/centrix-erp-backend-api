@@ -137,6 +137,22 @@ Related operational context: [performance work log](./WORKLOG_2026-11-28_PERF.md
   validation remains required before any commit or push; no oracle validation
   tool was available in this session.
 
+### Follow-up — same-branch payroll access (2026-12-05)
+
+- Confirmed payroll run access is branch-scoped, not creator-scoped: users on
+  the same branch with the relevant payroll permissions can view, edit, and
+  process the same branch-owned run.
+- Added a regression test that creates an empty run as an organization-wide
+  admin, then verifies two branch-locked users on its assigned branch can view,
+  edit, and process it from separate accounts.
+- Focused test passed (1 test, 11 assertions). PHPUnit exited nonzero because
+  of existing suite-overlap/deprecation warnings; the test itself passed.
+- The November screenshot shows an empty run. If that row has no `branch_id`,
+  its intended branch cannot be inferred from payroll lines; it must be
+  explicitly assigned by an admin or recreated for the intended branch.
+  Production data was not queried, so the specific row's `branch_id` remains
+  unverified.
+
 ## Security revalidation — hospitality shared recipes (2026-12-03)
 
 - Fixed the HIGH finding that branch-limited users could modify or delete
