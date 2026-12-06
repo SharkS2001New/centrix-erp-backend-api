@@ -34,6 +34,16 @@ class SalesRepStockAllocationService
         return (bool) $user->is_admin;
     }
 
+    public function canManageAllocations(User $user): bool
+    {
+        return $this->isOrganizationAdmin($user)
+            || app(UserPermissionService::class)->hasPermission(
+                $user,
+                'inventory.manage',
+                $this->erp->gateForUser($user),
+            );
+    }
+
     public function canSellOnBehalfOfRep(User $user): bool
     {
         $sales = $this->erp->gateForUser($user)->moduleSettings('sales');
@@ -65,6 +75,7 @@ class SalesRepStockAllocationService
         if (
             $this->isOrganizationAdmin($user)
             || (bool) $user->is_super_admin
+            || $this->canManageAllocations($user)
             || $this->canSellOnBehalfOfRep($user)
         ) {
             return false;
@@ -177,12 +188,14 @@ class SalesRepStockAllocationService
         User $actor,
         SalesRepStockAllocation $allocation,
         float $quantity,
+        ?string $reason = null,
+        ?string $note = null,
     ): SalesRepStockAllocation {
         if ($quantity <= 0) {
             throw new InvalidArgumentException('Release quantity must be greater than zero.');
         }
 
-        return DB::transaction(function () use ($actor, $allocation, $quantity) {
+        return DB::transaction(function () use ($actor, $allocation, $quantity, $reason, $note) {
             $this->lockStock((int) $allocation->branch_id, (string) $allocation->product_code);
             $locked = SalesRepStockAllocation::query()->lockForUpdate()->findOrFail($allocation->id);
             $available = max(
@@ -201,7 +214,15 @@ class SalesRepStockAllocationService
 
             $locked->remaining_quantity = (float) $locked->remaining_quantity - $quantity;
             $locked->save();
-            $this->recordMovement($locked, 'release', -$quantity, null, (int) $actor->id);
+            $this->recordMovement(
+                $locked,
+                'release',
+                -$quantity,
+                null,
+                (int) $actor->id,
+                $reason,
+                $note,
+            );
 
             return $locked->refresh();
         }, 5);
@@ -1139,6 +1160,8 @@ class SalesRepStockAllocationService
         float $quantity,
         ?int $saleId,
         ?int $createdBy,
+        ?string $returnReason = null,
+        ?string $returnNote = null,
     ): void {
         DB::table('sales_rep_stock_allocation_movements')->insert([
             'allocation_id' => $allocation->id,
@@ -1151,6 +1174,8 @@ class SalesRepStockAllocationService
             'quantity_change' => $quantity,
             'sale_id' => $saleId,
             'created_by' => $createdBy,
+            'return_reason' => $returnReason,
+            'return_note' => $returnNote,
             'created_at' => now(),
         ]);
     }

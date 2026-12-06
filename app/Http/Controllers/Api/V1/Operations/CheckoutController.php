@@ -1314,6 +1314,13 @@ class CheckoutController extends Controller
                 foreach (array_chunk($saleItemRows, 100) as $chunk) {
                     SaleItem::insert($chunk);
                 }
+                $this->recordIntermediarySettlementSnapshot(
+                    $sale,
+                    $user,
+                    $cashierId,
+                    $lines,
+                    $productsByCode,
+                );
                 app(\App\Services\Inventory\SerializedInventoryService::class)
                     ->reserveSaleUnits($sale, $user);
             }
@@ -2973,6 +2980,67 @@ class CheckoutController extends Controller
         }
 
         return $catalog->findAccessibleProductsByCodes($codes, $orgId, $branchId);
+    }
+
+    protected function recordIntermediarySettlementSnapshot(
+        Sale $sale,
+        User $actor,
+        int $cashierId,
+        $lines,
+        $productsByCode,
+    ): void {
+        $allocations = app(\App\Services\Inventory\SalesRepStockAllocationService::class);
+        if (! $allocations->enabledFor($actor) || $cashierId <= 0) {
+            return;
+        }
+
+        $intermediary = User::query()
+            ->where('organization_id', (int) $actor->organization_id)
+            ->find($cashierId);
+        if (! $intermediary || $allocations->isOrganizationAdmin($intermediary) || $intermediary->is_super_admin) {
+            return;
+        }
+
+        foreach ($productsByCode as $product) {
+            $product->loadMissing('unit');
+        }
+        $wholesaleTotal = 0.0;
+        $costTotal = 0.0;
+
+        foreach ($lines as $line) {
+            $product = $productsByCode->get(strtolower(trim((string) $line->product_code)));
+            if (! $product) {
+                continue;
+            }
+
+            $conversionFactor = \App\Services\Inventory\StockCostCalculation::conversionFactorForProduct($product);
+            $quantity = (float) $line->quantity;
+            $wholesalePrice = $product->intermediary_wholesale_price ?? $product->unit_price ?? 0;
+            $wholesaleTotal += \App\Services\Inventory\StockCostCalculation::lineCostFromBaseQuantity(
+                $quantity,
+                (float) $wholesalePrice,
+                $conversionFactor,
+            );
+            $costTotal += \App\Services\Inventory\StockCostCalculation::lineCostFromBaseQuantity(
+                $quantity,
+                (float) ($product->last_cost_price ?? 0),
+                $conversionFactor,
+            );
+        }
+
+        DB::table('intermediary_sale_settlement_snapshots')->updateOrInsert(
+            ['sale_id' => (int) $sale->id],
+            [
+                'organization_id' => (int) $sale->organization_id,
+                'branch_id' => $sale->branch_id !== null ? (int) $sale->branch_id : null,
+                'intermediary_user_id' => $cashierId,
+                'retail_sales_total' => (float) $sale->order_total,
+                'wholesale_total' => round($wholesaleTotal, 2),
+                'cost_total' => round($costTotal, 2),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+        );
     }
 
     /** Buyer KRA PIN for eTIMS — explicit checkout input, then linked customer record. */

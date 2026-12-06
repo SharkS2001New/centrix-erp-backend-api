@@ -51,27 +51,27 @@ class StockOnHandReportService
         }
 
         $repStockEnabled = $user !== null && $this->repStock->enabledFor($user);
-        $organizationAdmin = $repStockEnabled && $this->repStock->isOrganizationAdmin($user);
-        $includeRepAllocated = $organizationAdmin && $request->boolean('include_rep_allocated');
+        $canManageRepStock = $repStockEnabled && $this->repStock->canManageAllocations($user);
+        $includeRepAllocated = $canManageRepStock && $request->boolean('include_rep_allocated');
 
-        // Admin rows retain branch on-hand; rep rows are limited to allocated stock.
-        $shopOnHandSql = $repStockEnabled && ! $organizationAdmin
+        // Managers see branch on-hand and allocations; reps see only assigned stock.
+        $shopOnHandSql = $repStockEnabled && ! $canManageRepStock
             ? 'COALESCE(rep_alloc.allocated_shop, 0)'
             : 'COALESCE(cs.shop_quantity, 0)';
-        $storeOnHandSql = $repStockEnabled && ! $organizationAdmin
+        $storeOnHandSql = $repStockEnabled && ! $canManageRepStock
             ? 'COALESCE(rep_alloc.allocated_store, 0)'
             : 'COALESCE(cs.store_quantity, 0)';
         $onHandTotalSql = "({$shopOnHandSql} + {$storeOnHandSql})";
 
-        $shopAvailableSql = $organizationAdmin
+        $shopAvailableSql = $canManageRepStock
             ? "GREATEST(0, {$shopOnHandSql} - COALESCE(rep_alloc.allocated_shop, 0) - COALESCE(rsrv.reserved_shop, 0))"
             : "GREATEST(0, {$shopOnHandSql} - COALESCE(rsrv.reserved_shop, 0))";
-        $storeAvailableSql = $organizationAdmin
+        $storeAvailableSql = $canManageRepStock
             ? "GREATEST(0, {$storeOnHandSql} - COALESCE(rep_alloc.allocated_store, 0) - COALESCE(rsrv.reserved_store, 0))"
             : "GREATEST(0, {$storeOnHandSql} - COALESCE(rsrv.reserved_store, 0))";
         $availableTotalSql = "({$shopAvailableSql} + {$storeAvailableSql})";
-        $repAllocatedShopSql = $organizationAdmin ? 'COALESCE(rep_alloc.allocated_shop, 0)' : '0';
-        $repAllocatedStoreSql = $organizationAdmin ? 'COALESCE(rep_alloc.allocated_store, 0)' : '0';
+        $repAllocatedShopSql = $canManageRepStock ? 'COALESCE(rep_alloc.allocated_shop, 0)' : '0';
+        $repAllocatedStoreSql = $canManageRepStock ? 'COALESCE(rep_alloc.allocated_store, 0)' : '0';
 
         $unitCostSql = $this->valuation->effectiveUnitCostExpression('p', 'br', 'lrc');
         $shopCostValueSql = $this->valuation->stockCostValueSql($shopAvailableSql, 'p', 'br', 'u', 'lrc');
@@ -85,9 +85,9 @@ class StockOnHandReportService
                     ->orWhere('sr.expires_at', '>', now());
             })
             ->whereIn('sr.branch_id', $branchIds);
-        if ($repStockEnabled && ! $organizationAdmin) {
+        if ($repStockEnabled && ! $canManageRepStock) {
             $reservedSub->where('sr.reserved_by', $user->id);
-        } elseif ($organizationAdmin) {
+        } elseif ($canManageRepStock) {
             $reservedSub
                 ->join('users as reservation_users', 'reservation_users.id', '=', 'sr.reserved_by')
                 ->where(function ($query) {
@@ -115,7 +115,7 @@ class StockOnHandReportService
         $allocationSub = $repStockEnabled
             ? DB::table('sales_rep_stock_allocations')
                 ->whereIn('branch_id', $branchIds)
-                ->when(! $organizationAdmin, fn ($query) => $query->where('user_id', $user->id))
+                ->when(! $canManageRepStock, fn ($query) => $query->where('user_id', $user->id))
                 ->groupBy('branch_id', 'product_code')
                 ->select([
                     'branch_id',
@@ -176,8 +176,8 @@ class StockOnHandReportService
                 DB::raw("{$onHandTotalSql} as total_base_units"),
                 DB::raw('COALESCE(rsrv.reserved_shop, 0) as reserved_shop_quantity'),
                 DB::raw('COALESCE(rsrv.reserved_store, 0) as reserved_store_quantity'),
-                DB::raw(($organizationAdmin ? 'COALESCE(rep_alloc.allocated_shop, 0)' : '0').' as rep_allocated_shop'),
-                DB::raw(($organizationAdmin ? 'COALESCE(rep_alloc.allocated_store, 0)' : '0').' as rep_allocated_store'),
+                DB::raw(($canManageRepStock ? 'COALESCE(rep_alloc.allocated_shop, 0)' : '0').' as rep_allocated_shop'),
+                DB::raw(($canManageRepStock ? 'COALESCE(rep_alloc.allocated_store, 0)' : '0').' as rep_allocated_store'),
                 DB::raw("{$shopCostValueSql} as shop_cost_value"),
                 DB::raw("{$storeCostValueSql} as store_cost_value"),
                 DB::raw("{$totalCostValueSql} as total_cost_value"),
@@ -299,15 +299,15 @@ class StockOnHandReportService
         $payload = $paginator->toArray();
         $payload['data'] = $this->branchStock->attachAvailabilityToRows($payload['data'] ?? []);
         if ($repStockEnabled) {
-            $payload['data'] = array_map(function (array $row) use ($organizationAdmin): array {
+            $payload['data'] = array_map(function (array $row) use ($canManageRepStock): array {
                 $shop = (float) ($row['shop_quantity'] ?? 0);
                 $store = (float) ($row['store_quantity'] ?? 0);
                 $reservedShop = (float) ($row['reserved_shop_quantity'] ?? 0);
                 $reservedStore = (float) ($row['reserved_store_quantity'] ?? 0);
                 $allocatedShop = (float) ($row['rep_allocated_shop'] ?? 0);
                 $allocatedStore = (float) ($row['rep_allocated_store'] ?? 0);
-                $row['available_shop_quantity'] = max(0, $shop - $reservedShop - ($organizationAdmin ? $allocatedShop : 0));
-                $row['available_store_quantity'] = max(0, $store - $reservedStore - ($organizationAdmin ? $allocatedStore : 0));
+                $row['available_shop_quantity'] = max(0, $shop - $reservedShop - ($canManageRepStock ? $allocatedShop : 0));
+                $row['available_store_quantity'] = max(0, $store - $reservedStore - ($canManageRepStock ? $allocatedStore : 0));
                 $row['available_total_units'] = $row['available_shop_quantity'] + $row['available_store_quantity'];
 
                 return $row;

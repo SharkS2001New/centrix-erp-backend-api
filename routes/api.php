@@ -136,6 +136,7 @@ use App\Http\Controllers\Api\V1\SaleController;
 use App\Http\Controllers\Api\V1\SaleItemController;
 use App\Http\Controllers\Api\V1\SalePaymentController;
 use App\Http\Controllers\Api\V1\SalesRepStockAllocationController;
+use App\Http\Controllers\Api\V1\IntermediarySettlementController;
 use App\Http\Controllers\Api\V1\SerializedInventoryController;
 use App\Http\Controllers\Api\V1\Spa\SpaController;
 use App\Http\Controllers\Api\V1\StockReceiptController;
@@ -1836,6 +1837,11 @@ Route::prefix('v1')->group(function () {
             'erp.permission:inventory.view|inventory.manage|reports.stock_transfers.view|sales.create|pos.checkout.create|centrix_as_mobile.app.access',
         ])->prefix('sales/rep-stock-allocations')->group(function () {
             Route::get('/', [SalesRepStockAllocationController::class, 'index']);
+            Route::get('intermediaries', [SalesRepStockAllocationController::class, 'intermediaries']);
+            Route::get('settlement-summary', [IntermediarySettlementController::class, 'summary']);
+            Route::get('remittances', [IntermediarySettlementController::class, 'remittances']);
+            Route::post('remittances', [IntermediarySettlementController::class, 'recordRemittance'])
+                ->middleware('erp.permission:inventory.manage');
             Route::get('balances', [SalesRepStockAllocationController::class, 'balances']);
             Route::get('movements', [SalesRepStockAllocationController::class, 'movements']);
             Route::get('serialized-movements', [SalesRepStockAllocationController::class, 'serializedMovements']);

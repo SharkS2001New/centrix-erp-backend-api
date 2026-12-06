@@ -3,10 +3,14 @@
 namespace Tests\Feature;
 
 use App\Models\CurrentStock;
+use App\Models\Permission;
 use App\Models\Product;
+use App\Models\Role;
 use App\Models\Sale;
 use App\Models\User;
+use App\Services\Erp\PermissionMatrixService;
 use App\Services\Sales\SaleInventoryRestorer;
+use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Illuminate\Support\Facades\Hash;
 use Tests\Concerns\RefreshesErpDatabase;
@@ -39,10 +43,36 @@ class SalesRepStockAllocationTest extends TestCase
             ->where('branch_id', $this->branchId)
             ->update(['shop_quantity' => 20, 'store_quantity' => 20]);
 
+        $repRole = Role::query()->create([
+            'role_name' => 'Sales Rep Stock Only',
+            'scope' => 'branch',
+            'is_active' => true,
+        ]);
+        PermissionMatrixService::ensure();
+        $permissionAliases = config('permission_aliases', []);
+        $repExcludedPermissions = array_merge(
+            ['inventory.manage', 'sales.manage'],
+            is_array($permissionAliases) ? ($permissionAliases['inventory.manage'] ?? []) : [],
+            is_array($permissionAliases) ? ($permissionAliases['sales.manage'] ?? []) : [],
+        );
+        $repPermissions = DB::table('role_permissions')
+            ->join('permissions', 'permissions.id', '=', 'role_permissions.permission_id')
+            ->where('role_permissions.role_id', $this->admin->role_id)
+            ->whereNotIn('permissions.permission_code', $repExcludedPermissions)
+            ->pluck('role_permissions.permission_id')
+            ->map(static fn ($id) => [
+                'role_id' => $repRole->id,
+                'permission_id' => (int) $id,
+            ])
+            ->all();
+        if ($repPermissions !== []) {
+            DB::table('role_permissions')->insert($repPermissions);
+        }
+
         $this->rep = User::query()->create([
             'organization_id' => $this->admin->organization_id,
             'branch_id' => $this->branchId,
-            'role_id' => $this->admin->role_id,
+            'role_id' => $repRole->id,
             'username' => 'rep_stock_'.uniqid(),
             'password' => Hash::make('password'),
             'full_name' => 'Stock Rep',
@@ -174,6 +204,134 @@ class SalesRepStockAllocationTest extends TestCase
             ->assertOk()
             ->assertJsonPath('total', 1)
             ->assertJsonPath('data.0.user_id', $this->rep->id);
+    }
+
+    public function test_releasing_stock_returns_it_to_unassigned_org_balance_with_a_reason(): void
+    {
+        $allocation = $this->allocate(5);
+
+        $this->postJson("/api/v1/sales/rep-stock-allocations/{$allocation['id']}/release", [
+            'quantity' => 2,
+            'reason' => 'wrong_item',
+            'note' => 'The intermediary received the wrong item.',
+        ])->assertOk()
+            ->assertJsonPath('remaining_quantity', 3);
+
+        $this->assertSame(3.0, $this->allocationBalance());
+        $this->assertSame(20.0, $this->physicalShop());
+        $this->assertDatabaseHas('sales_rep_stock_allocation_movements', [
+            'allocation_id' => $allocation['id'],
+            'movement_type' => 'release',
+            'quantity_change' => -2,
+            'return_reason' => 'wrong_item',
+            'return_note' => 'The intermediary received the wrong item.',
+        ]);
+
+        $stockRow = $this->getJson('/api/v1/reports/stock-on-hand?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+        ]))->assertOk()->json('data.0');
+        $this->assertEquals(20, (float) ($stockRow['shop_quantity'] ?? 0));
+        $this->assertEquals(3, (float) ($stockRow['rep_allocated_shop'] ?? 0));
+        $this->assertEquals(17, (float) ($stockRow['available_shop_quantity'] ?? 0));
+
+        $this->getJson('/api/v1/sales/rep-stock-allocations/movements?branch_id='.$this->branchId)
+            ->assertOk()
+            ->assertJsonPath('data.0.return_reason', 'wrong_item')
+            ->assertJsonPath('data.0.return_note', 'The intermediary received the wrong item.');
+
+        $this->postJson("/api/v1/sales/rep-stock-allocations/{$allocation['id']}/release", [
+            'quantity' => 4,
+            'reason' => 'excess_stock',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['quantity']);
+
+        $this->assertSame(3.0, $this->allocationBalance());
+        $this->assertSame(20.0, $this->physicalShop());
+    }
+
+    public function test_inventory_manager_can_view_intermediaries_and_allocate_stock(): void
+    {
+        PermissionMatrixService::ensure();
+        $role = Role::query()->create([
+            'role_name' => 'Intermediary Stock Manager',
+            'scope' => 'branch',
+            'is_active' => true,
+        ]);
+        DB::table('role_permissions')->insert([
+            [
+                'role_id' => $role->id,
+                'permission_id' => Permission::query()
+                    ->where('permission_code', 'inventory.manage')
+                    ->value('id'),
+            ],
+            [
+                'role_id' => $role->id,
+                'permission_id' => Permission::query()
+                    ->where('permission_code', 'inventory.view')
+                    ->value('id'),
+            ],
+        ]);
+        $manager = User::query()->create([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'role_id' => $role->id,
+            'username' => 'stock_manager_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Stock Manager',
+            'is_admin' => false,
+            'access_scope' => 'branch',
+            'is_mobile_user' => true,
+            'is_active' => true,
+        ]);
+
+        Sanctum::actingAs($manager);
+        $this->getJson('/api/v1/sales/rep-stock-allocations/intermediaries?branch_id='.$this->branchId)
+            ->assertOk()
+            ->assertJsonFragment([
+                'id' => $this->rep->id,
+                'full_name' => 'Stock Rep',
+            ]);
+
+        $allocation = $this->postJson('/api/v1/sales/rep-stock-allocations', [
+            'branch_id' => $this->branchId,
+            'user_id' => $this->rep->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'quantity' => 5,
+        ])->assertCreated()
+            ->assertJsonPath('remaining_quantity', 5)
+            ->json();
+
+        $this->getJson('/api/v1/sales/rep-stock-allocations?branch_id='.$this->branchId)
+            ->assertOk()
+            ->assertJsonPath('data.0.user_id', $this->rep->id)
+            ->assertJsonPath('data.0.remaining_quantity', 5);
+
+        $this->getJson('/api/v1/products?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_codes' => $this->product->product_code,
+            'stock_status' => 'has_stock',
+            'include_out_of_stock' => 1,
+        ]))->assertOk()
+            ->assertJsonPath('data.0.product_code', $this->product->product_code);
+
+        $stockRow = $this->getJson('/api/v1/reports/stock-on-hand?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'include_rep_allocated' => 1,
+        ]))->assertOk()->json('data.0');
+        $this->assertEquals(20, (float) ($stockRow['shop_quantity'] ?? 0));
+        $this->assertEquals(5, (float) ($stockRow['rep_allocated_shop'] ?? 0));
+        $this->assertEquals(15, (float) ($stockRow['available_shop_quantity'] ?? 0));
+
+        $this->postJson("/api/v1/sales/rep-stock-allocations/{$allocation['id']}/release", [
+            'quantity' => 2,
+            'reason' => 'excess_stock',
+        ])->assertOk()
+            ->assertJsonPath('remaining_quantity', 3);
+
+        $this->assertSame(3.0, $this->allocationBalance());
     }
 
     public function test_sales_rep_catalog_can_be_limited_to_products_with_active_allocations(): void

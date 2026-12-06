@@ -1090,7 +1090,12 @@ class SerializedInventoryService
      * @param  list<int>  $unitIds
      * @return Collection<int, SerializedInventoryUnit>
      */
-    public function releaseFromRep(User $actor, array $unitIds): Collection
+    public function releaseFromRep(
+        User $actor,
+        array $unitIds,
+        string $reason,
+        ?string $note = null,
+    ): Collection
     {
         $ids = array_values(array_unique(array_map('intval', $unitIds)));
         if ($ids === [] || count($ids) !== count($unitIds)) {
@@ -1099,7 +1104,7 @@ class SerializedInventoryService
             ]);
         }
 
-        return DB::transaction(function () use ($actor, $ids) {
+        return DB::transaction(function () use ($actor, $ids, $reason, $note) {
             $units = $this->lockUnits($ids, (int) $actor->organization_id);
             foreach ($units->pluck('product_code')->unique() as $productCode) {
                 $product = Product::query()
@@ -1136,6 +1141,8 @@ class SerializedInventoryService
                     $actor,
                     $allocation,
                     (float) $group->count(),
+                    $reason,
+                    $note,
                 );
             }
 
@@ -1152,6 +1159,8 @@ class SerializedInventoryService
                     'to_location' => (string) $unit->stock_location,
                     'from_user_id' => $fromUserId,
                     'created_by' => (int) $actor->id,
+                    'return_reason' => $reason,
+                    'return_note' => $note,
                 ]);
             }
 

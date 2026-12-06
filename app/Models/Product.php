@@ -22,6 +22,7 @@ class Product extends Model
 
     protected $fillable = [
         'product_code', 'product_name', 'subcategory_id', 'unit_id', 'unit_price',
+        'intermediary_wholesale_price',
         'last_selling_price', 'last_cost_price', 'discount_type', 'discount_percentage',
         'discount_value', 'product_weight', 'product_volume_m3', 'stock_in_shop', 'stock_in_store',
         'shelf_location', 'image_path', 'supplier_id', 'sell_on_retail', 'sell_by_amount',
@@ -122,6 +123,7 @@ class Product extends Model
 
     protected $casts = [
         'unit_price' => 'float',
+        'intermediary_wholesale_price' => 'float',
         'stock_in_shop' => 'float',
         'stock_in_store' => 'float',
         'low_stock_alert_enabled' => 'boolean',

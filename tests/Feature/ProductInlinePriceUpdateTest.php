@@ -13,6 +13,14 @@ class ProductInlinePriceUpdateTest extends TestCase
 {
     use RefreshesErpDatabase;
 
+    private function setSalesRepStockEnabled(User $user, bool $enabled): void
+    {
+        $organization = $user->organization()->firstOrFail();
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['sales_rep_stock_enabled'] = $enabled;
+        $organization->update(['module_settings' => $settings]);
+    }
+
     protected function ensureActiveSubscription(User $user): void
     {
         if (! $user->organization_id) {
@@ -61,6 +69,65 @@ class ProductInlinePriceUpdateTest extends TestCase
             'product_code' => $code,
             'unit_price' => 1900,
             'vat_id' => 1,
+        ]);
+    }
+
+    public function test_intermediary_price_is_hidden_and_write_gated_by_organization_setting(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        $this->ensureActiveSubscription($user);
+        $this->setSalesRepStockEnabled($user, false);
+        Sanctum::actingAs($user);
+
+        $code = 'INTERMEDIARY-PRICE-'.uniqid();
+        Product::query()->create([
+            'product_code' => $code,
+            'product_name' => 'Intermediary Price Item',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 100,
+            'intermediary_wholesale_price' => 75,
+            'vat_id' => 1,
+            'organization_id' => $user->organization_id,
+            'created_by' => $user->id,
+        ]);
+
+        $this->getJson('/api/v1/products/'.rawurlencode($code))
+            ->assertOk()
+            ->assertJsonMissingPath('intermediary_wholesale_price');
+
+        $this->putJson('/api/v1/products/'.rawurlencode($code), [
+            'intermediary_wholesale_price' => 60,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['intermediary_wholesale_price']);
+
+        $this->putJson('/api/v1/products/'.rawurlencode($code), [
+            'intermediary_wholesale_price' => null,
+        ])->assertOk()
+            ->assertJsonMissingPath('intermediary_wholesale_price');
+
+        $this->assertDatabaseHas('products', [
+            'product_code' => $code,
+            'intermediary_wholesale_price' => 75,
+        ]);
+
+        $this->setSalesRepStockEnabled($user, true);
+        $this->putJson('/api/v1/products/'.rawurlencode($code), [
+            'intermediary_wholesale_price' => 60,
+        ])->assertOk()
+            ->assertJsonPath('intermediary_wholesale_price', 60);
+
+        $this->setSalesRepStockEnabled($user, false);
+        $this->getJson('/api/v1/products/'.rawurlencode($code))
+            ->assertOk()
+            ->assertJsonMissingPath('intermediary_wholesale_price');
+        $this->putJson('/api/v1/products/'.rawurlencode($code), [
+            'intermediary_wholesale_price' => 50,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['intermediary_wholesale_price']);
+        $this->assertDatabaseHas('products', [
+            'product_code' => $code,
+            'intermediary_wholesale_price' => 60,
         ]);
     }
 }

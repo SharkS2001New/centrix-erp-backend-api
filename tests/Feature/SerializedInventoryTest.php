@@ -931,6 +931,14 @@ class SerializedInventoryTest extends TestCase
 
         $this->postJson('/api/v1/sales/rep-stock-allocations/serialized-release', [
             'unit_ids' => [$unit->id],
+            'reason' => 'other',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['note']);
+
+        $this->postJson('/api/v1/sales/rep-stock-allocations/serialized-release', [
+            'unit_ids' => [$unit->id],
+            'reason' => 'wrong_item',
+            'note' => 'Incorrect model supplied.',
         ])->assertOk()
             ->assertJsonPath('units.0.status', 'available')
             ->assertJsonPath('units.0.assigned_user_id', null);
@@ -939,7 +947,9 @@ class SerializedInventoryTest extends TestCase
             'q' => '88888888',
         ]))->assertOk()
             ->assertJsonPath('total', 2)
-            ->assertJsonPath('data.0.activity', 'Released to branch stock');
+            ->assertJsonPath('data.0.activity', 'Released to branch stock')
+            ->assertJsonPath('data.0.return_reason', 'wrong_item')
+            ->assertJsonPath('data.0.return_note', 'Incorrect model supplied.');
         $this->getJson('/api/v1/sales/rep-stock-allocations/balances?'.http_build_query([
             'branch_id' => $this->branchId,
             'q' => '88888888',

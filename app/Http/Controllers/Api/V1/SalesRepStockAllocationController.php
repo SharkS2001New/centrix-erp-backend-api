@@ -31,7 +31,8 @@ class SalesRepStockAllocationController extends Controller
             ->where('organization_id', $this->access->organizationId($actor, $request))
             ->with(['user:id,full_name,username', 'product:product_code,product_name,track_imei']);
 
-        if (! $this->allocations->isOrganizationAdmin($actor)) {
+        $canManage = $this->allocations->canManageAllocations($actor);
+        if (! $canManage) {
             $query->where('user_id', $actor->id);
             if ($actor->branch_id) {
                 $query->where('branch_id', $actor->branch_id);
@@ -39,15 +40,14 @@ class SalesRepStockAllocationController extends Controller
         } elseif ($request->filled('user_id')) {
             $query->where('user_id', (int) $request->input('user_id'));
         }
+        if ($canManage && ! $this->allocations->isOrganizationAdmin($actor) && $actor->branch_id) {
+            $query->where('branch_id', (int) $actor->branch_id);
+        }
 
         if ($request->filled('branch_id')) {
             $branchId = (int) $request->input('branch_id');
             $this->access->assertBranchInOrganization($actor, $branchId, $request);
-            if (! $this->allocations->isOrganizationAdmin($actor)
-                && $actor->branch_id
-                && (int) $actor->branch_id !== $branchId) {
-                abort(403, 'You can only view your own branch allocation.');
-            }
+            $this->assertBranchScope($actor, $branchId);
             $query->where('branch_id', $branchId);
         }
         if ($request->filled('product_code')) {
@@ -74,6 +74,62 @@ class SalesRepStockAllocationController extends Controller
             ->through(fn (SalesRepStockAllocation $allocation) => $this->present($allocation)));
     }
 
+    public function intermediaries(Request $request)
+    {
+        $actor = $request->user();
+        $this->allocations->assertEnabled($actor);
+        $this->assertCanManage($actor);
+        $organizationId = $this->access->organizationId($actor, $request);
+        $filters = $request->validate([
+            'branch_id' => ['nullable', 'integer', 'min:1'],
+            'q' => ['nullable', 'string', 'max:200'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
+        ]);
+
+        $query = User::query()
+            ->where('organization_id', $organizationId)
+            ->where('is_admin', false)
+            ->where('is_super_admin', false)
+            ->where('is_active', true);
+
+        if (! $this->allocations->isOrganizationAdmin($actor) && $actor->branch_id) {
+            $query->where(function ($scoped) use ($actor) {
+                $scoped->where('branch_id', (int) $actor->branch_id)
+                    ->orWhereNull('branch_id');
+            });
+        }
+
+        if (! empty($filters['branch_id'])) {
+            $branchId = (int) $filters['branch_id'];
+            $this->access->assertBranchInOrganization($actor, $branchId, $request);
+            $this->assertBranchScope($actor, $branchId);
+            $query->where(function ($scoped) use ($branchId) {
+                $scoped->where('branch_id', $branchId)
+                    ->orWhereNull('branch_id');
+            });
+        }
+
+        if ($search = trim((string) ($filters['q'] ?? ''))) {
+            $query->where(function ($scoped) use ($search) {
+                $scoped->where('full_name', 'like', "%{$search}%")
+                    ->orWhere('username', 'like', "%{$search}%");
+            });
+        }
+
+        return response()->json($query
+            ->select(['id', 'full_name', 'username', 'branch_id', 'is_active'])
+            ->orderBy('full_name')
+            ->orderBy('username')
+            ->paginate((int) ($filters['per_page'] ?? 200))
+            ->through(fn (User $user) => [
+                'id' => (int) $user->id,
+                'full_name' => $user->full_name,
+                'username' => $user->username,
+                'branch_id' => $user->branch_id === null ? null : (int) $user->branch_id,
+                'is_active' => (bool) $user->is_active,
+            ]));
+    }
+
     public function balances(Request $request)
     {
         $actor = $request->user();
@@ -87,7 +143,7 @@ class SalesRepStockAllocationController extends Controller
             'q' => ['nullable', 'string', 'max:200'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
         ]);
-        $isAdmin = $this->allocations->isOrganizationAdmin($actor);
+        $canManage = $this->allocations->canManageAllocations($actor);
 
         $query = DB::table('sales_rep_stock_allocations as a')
             ->leftJoin('users as rep', function ($join) {
@@ -105,7 +161,7 @@ class SalesRepStockAllocationController extends Controller
             ->where('a.organization_id', $organizationId)
             ->where('a.remaining_quantity', '>', 0);
 
-        if (! $isAdmin) {
+        if (! $canManage) {
             $query->where('a.user_id', $actor->id);
             if ($actor->branch_id) {
                 $query->where('a.branch_id', (int) $actor->branch_id);
@@ -116,13 +172,14 @@ class SalesRepStockAllocationController extends Controller
         } elseif (! empty($filters['user_id'])) {
             $query->where('a.user_id', (int) $filters['user_id']);
         }
+        if ($canManage && ! $this->allocations->isOrganizationAdmin($actor) && $actor->branch_id) {
+            $query->where('a.branch_id', (int) $actor->branch_id);
+        }
 
         if (! empty($filters['branch_id'])) {
             $branchId = (int) $filters['branch_id'];
             $this->access->assertBranchInOrganization($actor, $branchId, $request);
-            if (! $isAdmin && $actor->branch_id && (int) $actor->branch_id !== $branchId) {
-                abort(403, 'You can only view your own branch stock balance.');
-            }
+            $this->assertBranchScope($actor, $branchId);
             $query->where('a.branch_id', $branchId);
         }
         if (! empty($filters['product_code'])) {
@@ -249,7 +306,8 @@ class SalesRepStockAllocationController extends Controller
             })
             ->where('m.organization_id', $organizationId);
 
-        if (! $this->allocations->isOrganizationAdmin($actor)) {
+        $canManage = $this->allocations->canManageAllocations($actor);
+        if (! $canManage) {
             $query->where('m.user_id', $actor->id);
             if ($actor->branch_id) {
                 $query->where('m.branch_id', $actor->branch_id);
@@ -257,15 +315,14 @@ class SalesRepStockAllocationController extends Controller
         } elseif (! empty($filters['user_id'])) {
             $query->where('m.user_id', (int) $filters['user_id']);
         }
+        if ($canManage && ! $this->allocations->isOrganizationAdmin($actor) && $actor->branch_id) {
+            $query->where('m.branch_id', (int) $actor->branch_id);
+        }
 
         if (! empty($filters['branch_id'])) {
             $branchId = (int) $filters['branch_id'];
             $this->access->assertBranchInOrganization($actor, $branchId, $request);
-            if (! $this->allocations->isOrganizationAdmin($actor)
-                && $actor->branch_id
-                && (int) $actor->branch_id !== $branchId) {
-                abort(403, 'You can only view your own branch transfer history.');
-            }
+            $this->assertBranchScope($actor, $branchId);
             $query->where('m.branch_id', $branchId);
         }
         if (! empty($filters['product_code'])) {
@@ -310,6 +367,8 @@ class SalesRepStockAllocationController extends Controller
                 'm.quantity_change',
                 'm.sale_id',
                 'm.created_by',
+                'm.return_reason',
+                'm.return_note',
                 'actor_user.full_name as created_by_name',
                 'actor_user.username as created_by_username',
                 'm.created_at',
@@ -332,6 +391,8 @@ class SalesRepStockAllocationController extends Controller
             'quantity_change' => (float) $movement->quantity_change,
             'sale_id' => $movement->sale_id === null ? null : (int) $movement->sale_id,
             'created_by' => $movement->created_by === null ? null : (int) $movement->created_by,
+            'return_reason' => $movement->return_reason,
+            'return_note' => $movement->return_note,
             'created_by_name' => $movement->created_by_name,
             'created_by_username' => $movement->created_by_username,
             'created_at' => $movement->created_at,
@@ -474,6 +535,8 @@ class SalesRepStockAllocationController extends Controller
                 'm.to_user_id',
                 'm.from_location',
                 'm.to_location',
+                'm.return_reason',
+                'm.return_note',
                 'm.created_at',
                 'b.branch_name',
                 'u.product_code',
@@ -509,6 +572,8 @@ class SalesRepStockAllocationController extends Controller
             'to_rep' => $movement->to_rep_name ?? $movement->to_rep_username ?? 'Branch stock',
             'from_location' => $movement->from_location,
             'to_location' => $movement->to_location,
+            'return_reason' => $movement->return_reason,
+            'return_note' => $movement->return_note,
             'recorded_by' => $movement->created_by_name ?? $movement->created_by_username,
         ]));
     }
@@ -517,7 +582,7 @@ class SalesRepStockAllocationController extends Controller
     {
         $actor = $request->user();
         $this->allocations->assertEnabled($actor);
-        abort_unless($this->allocations->isOrganizationAdmin($actor), 403, 'Only organization admins can allocate stock.');
+        $this->assertCanManage($actor);
 
         $data = $request->validate([
             'branch_id' => ['required', 'integer', 'min:1'],
@@ -530,21 +595,22 @@ class SalesRepStockAllocationController extends Controller
             ->where('organization_id', $this->access->organizationId($actor, $request))
             ->where('product_code', trim($data['product_code']))
             ->first();
+        $branchId = (int) $data['branch_id'];
+        $this->access->assertBranchInOrganization($actor, $branchId, $request);
+        $this->assertBranchScope($actor, $branchId);
+        $rep = User::query()
+            ->where('organization_id', $this->access->organizationId($actor, $request))
+            ->whereKey((int) $data['user_id'])
+            ->where('is_admin', false)
+            ->where('is_super_admin', false)
+            ->where('is_active', true)
+            ->where(function ($query) use ($branchId) {
+                $query->where('branch_id', $branchId)
+                    ->orWhereNull('branch_id');
+            })
+            ->firstOrFail();
         if ($product?->track_imei) {
             $this->serializedInventory->assertTrackedProduct($product);
-            $branchId = (int) $data['branch_id'];
-            $this->access->assertBranchInOrganization($actor, $branchId, $request);
-            $organizationId = (int) $product->organization_id;
-            $rep = User::query()
-                ->where('organization_id', $organizationId)
-                ->whereKey((int) $data['user_id'])
-                ->firstOrFail();
-            if ($rep->is_admin || ($rep->branch_id && (int) $rep->branch_id !== $branchId)) {
-                throw ValidationException::withMessages([
-                    'user_id' => ['Choose a sales rep assigned to this branch.'],
-                ]);
-            }
-
             $requestedQuantity = (float) $data['quantity'];
             if (! is_finite($requestedQuantity)
                 || floor($requestedQuantity) !== $requestedQuantity
@@ -574,7 +640,6 @@ class SalesRepStockAllocationController extends Controller
                 'allocated_count' => $allocatedCount,
             ], 201);
         }
-        $rep = User::query()->findOrFail((int) $data['user_id']);
 
         try {
             $allocation = $this->allocations->allocate(
@@ -601,11 +666,12 @@ class SalesRepStockAllocationController extends Controller
     {
         $actor = $request->user();
         $this->allocations->assertEnabled($actor);
-        abort_unless($this->allocations->isOrganizationAdmin($actor), 403, 'Only organization admins can release allocated stock.');
+        $this->assertCanManage($actor);
 
         $allocation = SalesRepStockAllocation::query()
             ->where('organization_id', $this->access->organizationId($actor, $request))
             ->findOrFail($allocationId);
+        $this->assertBranchScope($actor, (int) $allocation->branch_id);
         $product = Product::query()
             ->where('organization_id', $this->access->organizationId($actor, $request))
             ->where('product_code', $allocation->product_code)
@@ -617,10 +683,18 @@ class SalesRepStockAllocationController extends Controller
         }
         $data = $request->validate([
             'quantity' => ['required', 'numeric', 'gt:0'],
+            'reason' => ['required', 'in:wrong_item,excess_stock,intermediary_request,other'],
+            'note' => ['nullable', 'string', 'max:500', 'required_if:reason,other'],
         ]);
 
         try {
-            $allocation = $this->allocations->release($actor, $allocation, (float) $data['quantity']);
+            $allocation = $this->allocations->release(
+                $actor,
+                $allocation,
+                (float) $data['quantity'],
+                $data['reason'],
+                isset($data['note']) ? trim($data['note']) : null,
+            );
         } catch (InvalidArgumentException $exception) {
             throw ValidationException::withMessages([
                 'quantity' => [$exception->getMessage()],
@@ -637,7 +711,7 @@ class SalesRepStockAllocationController extends Controller
     {
         $actor = $request->user();
         $this->allocations->assertEnabled($actor);
-        abort_unless($this->allocations->isOrganizationAdmin($actor), 403, 'Only organization admins can transfer stock between sales reps.');
+        $this->assertCanManage($actor);
 
         $data = $request->validate([
             'branch_id' => ['required', 'integer', 'min:1'],
@@ -658,6 +732,7 @@ class SalesRepStockAllocationController extends Controller
         $organizationId = (int) $this->access->organizationId($actor, $request);
         $branchId = (int) $data['branch_id'];
         $this->access->assertBranchInOrganization($actor, $branchId, $request);
+        $this->assertBranchScope($actor, $branchId);
         $product = Product::query()
             ->where('organization_id', $organizationId)
             ->where('product_code', trim($data['product_code']))
@@ -665,17 +740,23 @@ class SalesRepStockAllocationController extends Controller
         $fromRep = User::query()
             ->where('organization_id', $organizationId)
             ->whereKey((int) $data['from_user_id'])
+            ->where('is_admin', false)
+            ->where('is_super_admin', false)
+            ->where('is_active', true)
             ->firstOrFail();
         $toRep = User::query()
             ->where('organization_id', $organizationId)
             ->whereKey((int) $data['to_user_id'])
+            ->where('is_admin', false)
+            ->where('is_super_admin', false)
+            ->where('is_active', true)
             ->firstOrFail();
 
         foreach ([
             'from_user_id' => $fromRep,
             'to_user_id' => $toRep,
         ] as $field => $rep) {
-            if ($rep->is_admin || ! $rep->is_active || ($rep->branch_id && (int) $rep->branch_id !== $branchId)) {
+            if ($rep->branch_id && (int) $rep->branch_id !== $branchId) {
                 throw ValidationException::withMessages([
                     $field => ['Choose an active sales rep assigned to this branch.'],
                 ]);
@@ -773,5 +854,25 @@ class SalesRepStockAllocationController extends Controller
             ] : null,
             'remaining_quantity' => (float) $allocation->remaining_quantity,
         ];
+    }
+
+    protected function assertCanManage(User $actor): void
+    {
+        abort_unless(
+            $this->allocations->canManageAllocations($actor),
+            403,
+            'You need inventory management permission to manage intermediary stock.',
+        );
+    }
+
+    protected function assertBranchScope(User $actor, int $branchId): void
+    {
+        if (
+            ! $this->allocations->isOrganizationAdmin($actor)
+            && $actor->branch_id
+            && (int) $actor->branch_id !== $branchId
+        ) {
+            abort(403, 'You can only manage intermediary stock in your assigned branch.');
+        }
     }
 }

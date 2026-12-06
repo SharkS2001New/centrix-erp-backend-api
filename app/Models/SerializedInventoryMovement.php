@@ -25,6 +25,8 @@ class SerializedInventoryMovement extends Model
         'reference_type',
         'reference_id',
         'created_by',
+        'return_reason',
+        'return_note',
         'created_at',
     ];
 

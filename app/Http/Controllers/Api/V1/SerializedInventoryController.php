@@ -42,6 +42,16 @@ class SerializedInventoryController extends Controller
             ]);
         }
         $this->access->assertBranchInOrganization($actor, $branchId, $request);
+        $canManageRepStock = $this->allocations->canManageAllocations($actor);
+        if (
+            $canManageRepStock
+            && ! $this->allocations->isOrganizationAdmin($actor)
+            && $actor->branch_id
+        ) {
+            if ((int) $actor->branch_id !== $branchId) {
+                abort(403, 'You can only manage serialized stock in your assigned branch.');
+            }
+        }
         $query = SerializedInventoryUnit::query()
             ->where('organization_id', $organizationId)
             ->where('branch_id', $branchId)
@@ -76,7 +86,7 @@ class SerializedInventoryController extends Controller
         }
 
         $canSellOnBehalfOfRep = $this->allocations->canSellOnBehalfOfRep($actor);
-        if (! $canSellOnBehalfOfRep) {
+        if (! $canSellOnBehalfOfRep && ! $canManageRepStock) {
             if (isset($filters['user_id']) && (int) $filters['user_id'] !== (int) $actor->id) {
                 abort(403, 'You can only view your own allocated devices.');
             }
@@ -102,7 +112,7 @@ class SerializedInventoryController extends Controller
                 $query->where('status', 'allocated');
             }
         }
-        if ($actor->is_admin && ! empty($filters['user_id'])) {
+        if ($canManageRepStock && ! empty($filters['user_id'])) {
             $query->where('assigned_user_id', (int) $filters['user_id']);
         }
         if (! empty($filters['product_code']) &&
@@ -213,13 +223,35 @@ class SerializedInventoryController extends Controller
         $actor = $request->user();
         abort_unless($actor, 401);
         $this->allocations->assertEnabled($actor);
-        abort_unless($this->allocations->isOrganizationAdmin($actor), 403, 'Only organization admins can release allocated stock.');
+        abort_unless(
+            $this->allocations->canManageAllocations($actor),
+            403,
+            'You need inventory management permission to release allocated stock.',
+        );
 
         $data = $request->validate([
             'unit_ids' => ['required', 'array', 'min:1', 'max:500'],
             'unit_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
+            'reason' => ['required', 'in:wrong_item,excess_stock,intermediary_request,other'],
+            'note' => ['nullable', 'string', 'max:500', 'required_if:reason,other'],
         ]);
-        $units = $this->inventory->releaseFromRep($actor, $data['unit_ids']);
+        $organizationId = (int) $this->access->organizationId($actor, $request);
+        if (! $this->allocations->isOrganizationAdmin($actor) && $actor->branch_id) {
+            $branchScopedUnitCount = SerializedInventoryUnit::query()
+                ->where('organization_id', $organizationId)
+                ->where('branch_id', (int) $actor->branch_id)
+                ->whereIn('id', $data['unit_ids'])
+                ->count();
+            if ($branchScopedUnitCount !== count($data['unit_ids'])) {
+                abort(403, 'You can only release allocated stock in your assigned branch.');
+            }
+        }
+        $units = $this->inventory->releaseFromRep(
+            $actor,
+            $data['unit_ids'],
+            $data['reason'],
+            isset($data['note']) ? trim($data['note']) : null,
+        );
 
         return response()->json([
             'message' => 'Devices returned to unassigned branch stock.',

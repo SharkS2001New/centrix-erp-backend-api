@@ -82,6 +82,10 @@ class ProductController extends BaseResourceController
                 ? $product->branch?->branch_name
                 : null,
         ]);
+        $user = $request?->user();
+        if (! $user || ! $this->repStock->enabledFor($user)) {
+            unset($data['intermediary_wholesale_price']);
+        }
 
         if ($this->productImagesEnabledForRequest($request)) {
             $data['has_image'] = filled($product->image_path);
@@ -97,7 +101,11 @@ class ProductController extends BaseResourceController
         $branchId = $this->branchStock->resolveBranchIdOptional($user, $request);
         if ($branchId !== null) {
             $data = $this->branchStock->overlayPayload($data, $branchId);
-            $data = $this->applyRepStockCatalogItem($data, $request, $branchId);
+            if (! $user
+                || $this->repStock->isOrganizationAdmin($user)
+                || ! $this->repStock->canManageAllocations($user)) {
+                $data = $this->applyRepStockCatalogItem($data, $request, $branchId);
+            }
             if ($this->shouldUseSalesConsumerStock($request)) {
                 $data = $this->branchStock->applySalesConsumerStock(
                     $data,
@@ -107,7 +115,7 @@ class ProductController extends BaseResourceController
             }
         } elseif ($user
             && $this->repStock->enabledFor($user)
-            && ! $this->repStock->isOrganizationAdmin($user)) {
+            && ! $this->repStock->canManageAllocations($user)) {
             $data = $this->applyRepStockCatalogItem($data, $request, null);
         }
 
@@ -312,7 +320,7 @@ class ProductController extends BaseResourceController
         $branchIdForFilter = $this->branchStock->resolveBranchIdOptional($user, $request);
         $repScopedStock = $user
             && $this->repStock->enabledFor($user)
-            && ! $this->repStock->isOrganizationAdmin($user);
+            && ! $this->repStock->canManageAllocations($user);
         if ($user) {
             $this->repStock->applyAssignedProductsOnlyFilter($query, $user, $branchIdForFilter);
         }
@@ -426,6 +434,7 @@ class ProductController extends BaseResourceController
                 'products.unit_id',
                 'products.vat_id',
                 'products.unit_price',
+                'products.intermediary_wholesale_price',
                 'products.last_cost_price',
                 'products.last_selling_price',
                 'products.sell_on_retail',
@@ -483,7 +492,7 @@ class ProductController extends BaseResourceController
         $branchId = $this->branchStock->resolveBranchIdOptional($user, $request);
         $repScopedStock = $user
             && $this->repStock->enabledFor($user)
-            && ! $this->repStock->isOrganizationAdmin($user);
+            && ! $this->repStock->canManageAllocations($user);
         $branchIds = $paginator->getCollection()
             ->pluck('branch_id')
             ->merge($branchId === null ? [] : [$branchId])
@@ -734,7 +743,7 @@ class ProductController extends BaseResourceController
         $user = $request->user();
         $repScopedStock = $user
             && $this->repStock->enabledFor($user)
-            && ! $this->repStock->isOrganizationAdmin($user);
+            && ! $this->repStock->canManageAllocations($user);
         if ($user) {
             $this->catalogScope->scopeForUser($query, $user, $request);
         }
@@ -868,6 +877,7 @@ class ProductController extends BaseResourceController
         $rules['catalog_scope'] = 'nullable|in:organization,branch';
         $rules['branch_id'] = 'nullable|integer|exists:branches,id';
         $rules['unit_price'] = 'nullable|numeric|min:0';
+        $rules['intermediary_wholesale_price'] = $this->intermediaryWholesalePriceRules($request);
         $rules['sell_by_amount'] = 'sometimes|boolean';
         $rules['manage_stock'] = 'sometimes|boolean';
         $rules['track_imei'] = 'sometimes|boolean';
@@ -908,6 +918,9 @@ class ProductController extends BaseResourceController
                 : 'sometimes|nullable|date_format:Y-m-d';
         }
         $data = $request->validate($rules);
+        if (! $this->intermediaryWholesalePriceEnabledForRequest($request)) {
+            unset($data['intermediary_wholesale_price']);
+        }
         $data = $this->filterProductWriteData($request, $data);
         $this->assertSellByAmountConfiguration($data);
         $data = $this->normalizeSellByAmountSellingPrice($data);
@@ -1041,6 +1054,7 @@ class ProductController extends BaseResourceController
         $rules['catalog_scope'] = 'nullable|in:organization,branch';
         $rules['branch_id'] = 'nullable|integer|exists:branches,id';
         $rules['unit_price'] = 'sometimes|nullable|numeric|min:0';
+        $rules['intermediary_wholesale_price'] = $this->intermediaryWholesalePriceRules($request);
         $rules['sell_by_amount'] = 'sometimes|boolean';
         $rules['manage_stock'] = 'sometimes|boolean';
         $rules['track_imei'] = 'sometimes|boolean';
@@ -1049,6 +1063,9 @@ class ProductController extends BaseResourceController
         $rules['shelf_location'] = 'nullable|string|max:50';
         $data = $request->validate($rules);
         unset($data['organization_id']);
+        if (! $this->intermediaryWholesalePriceEnabledForRequest($request)) {
+            unset($data['intermediary_wholesale_price']);
+        }
         if (array_key_exists('track_imei', $data)) {
             $requestedTracking = (bool) $data['track_imei'];
             if ($requestedTracking && ! $this->serializedInventoryEnabledForRequest($request)) {
@@ -1139,6 +1156,25 @@ class ProductController extends BaseResourceController
         }
 
         return $this->erp->gateForUser($user)->serializedInventoryEnabled();
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function intermediaryWholesalePriceRules(Request $request): array
+    {
+        if ($this->intermediaryWholesalePriceEnabledForRequest($request)) {
+            return ['sometimes', 'nullable', 'numeric', 'min:0'];
+        }
+
+        return ['prohibited'];
+    }
+
+    protected function intermediaryWholesalePriceEnabledForRequest(Request $request): bool
+    {
+        $user = $request->user();
+
+        return $user !== null && $this->repStock->enabledFor($user);
     }
 
     public function destroy(Request $request, string $id)
