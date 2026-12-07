@@ -155,6 +155,7 @@ use App\Http\Controllers\Api\V1\SystemSettingController;
 use App\Http\Controllers\Api\V1\TemporaryCartController;
 use App\Http\Controllers\Api\V1\TillController;
 use App\Http\Controllers\Api\V1\TillFloatSessionController;
+use App\Http\Controllers\Api\V1\ProductSizeController;
 use App\Http\Controllers\Api\V1\UomController;
 use App\Http\Controllers\Api\V1\UserController;
 use App\Http\Controllers\Api\V1\VatController;
@@ -1424,6 +1425,7 @@ Route::prefix('v1')->group(function () {
                 Route::apiResource('employees', EmployeeController::class)->only(['index', 'show'])->names('admin.org.employees');
                 Route::apiResource('vats', VatController::class)->names('admin.org.vats');
                 Route::apiResource('uoms', UomController::class)->names('admin.org.uoms');
+                Route::apiResource('product-sizes', ProductSizeController::class)->names('admin.org.product-sizes');
                 Route::apiResource('categories', CategoryController::class)->names('admin.org.categories');
                 Route::apiResource('sub-categories', SubCategoryController::class)->names('admin.org.sub-categories');
                 Route::post('vats/import-batch', [VatImportController::class, 'store']);
@@ -1570,6 +1572,9 @@ Route::prefix('v1')->group(function () {
             Route::apiResource('uoms', UomController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage']);
+            Route::apiResource('product-sizes', ProductSizeController::class)
+                ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view'])
+                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage|catalogue.products.create|catalogue.products.edit|catalogue.products.delete']);
             Route::apiResource('categories', CategoryController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage']);

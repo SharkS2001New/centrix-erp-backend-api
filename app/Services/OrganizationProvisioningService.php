@@ -89,6 +89,9 @@ class OrganizationProvisioningService
 
             $org = $this->syncModuleSettingsFromEnabledModules($org);
 
+            app(\App\Services\Catalog\ProductStyleCatalogueService::class)
+                ->ensureDefaultSizes($org);
+
             $branchType = match ($data['deployment_profile']) {
                 'small_shop' => 'small_shop',
                 'distribution' => 'distribution',

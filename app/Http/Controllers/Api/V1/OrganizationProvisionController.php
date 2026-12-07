@@ -311,9 +311,11 @@ class OrganizationProvisionController extends Controller
                 $org->{$field} = $data[$field];
             }
         }
+        $styleCatalogue = app(\App\Services\Catalog\ProductStyleCatalogueService::class);
+        $seedStyleSizes = false;
         if (array_key_exists('product_catalogue_mode', $data)) {
-            $org->product_catalogue_mode = app(\App\Services\Catalog\ProductStyleCatalogueService::class)
-                ->normalizeMode($data['product_catalogue_mode']);
+            $org->product_catalogue_mode = $styleCatalogue->normalizeMode($data['product_catalogue_mode']);
+            $seedStyleSizes = $org->product_catalogue_mode === \App\Services\Catalog\ProductStyleCatalogueService::MODE_STYLE_SIZE;
         }
         if (array_key_exists('enabled_modules', $data)) {
             $salesPlatform = is_array($data['sales_platform'] ?? null)
@@ -338,6 +340,10 @@ class OrganizationProvisionController extends Controller
             $org->is_live = (bool) $data['is_live'];
         }
         $org->save();
+
+        if ($seedStyleSizes) {
+            $styleCatalogue->ensureDefaultSizes($org->fresh(), $request->user());
+        }
 
         if (array_key_exists('enabled_modules', $data)) {
             $this->provisioning->syncModuleSettingsFromEnabledModules($org);

@@ -22,11 +22,15 @@ class ProductStyleController extends Controller
     public function options(Request $request)
     {
         $org = $this->organization($request);
+        $sizes = $this->styles->isStyleSizeMode($org)
+            ? $this->styles->activeSizeLabels($org)
+            : [];
 
         return response()->json([
             'data' => [
                 'product_catalogue_mode' => $this->styles->modeForOrganization($org),
                 'default_sizes' => ProductStyleCatalogueService::DEFAULT_SIZE_OPTIONS,
+                'sizes' => $sizes,
                 'style_size_enabled' => $this->styles->isStyleSizeMode($org),
             ],
         ]);

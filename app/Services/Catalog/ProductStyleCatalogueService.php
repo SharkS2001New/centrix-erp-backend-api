@@ -4,6 +4,7 @@ namespace App\Services\Catalog;
 
 use App\Models\Organization;
 use App\Models\Product;
+use App\Models\ProductSize;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -46,6 +47,60 @@ class ProductStyleCatalogueService
                 'product_catalogue_mode' => ['Style & size catalogue is not enabled for this organisation.'],
             ]);
         }
+    }
+
+    /**
+     * Seed DEFAULT_SIZE_OPTIONS once for style_size orgs that have no size rows yet.
+     *
+     * @return list<ProductSize>
+     */
+    public function ensureDefaultSizes(Organization $org, ?User $actor = null): array
+    {
+        if (! $this->isStyleSizeMode($org)) {
+            return [];
+        }
+
+        $existingCount = ProductSize::query()
+            ->where('organization_id', $org->id)
+            ->count();
+        if ($existingCount > 0) {
+            return [];
+        }
+
+        $created = [];
+        $sort = 10;
+        foreach (self::DEFAULT_SIZE_OPTIONS as $label) {
+            $created[] = ProductSize::query()->create([
+                'organization_id' => $org->id,
+                'size_label' => $label,
+                'sort_order' => $sort,
+                'is_active' => true,
+                'created_by' => $actor?->id,
+            ]);
+            $sort += 10;
+        }
+
+        return $created;
+    }
+
+    /**
+     * Active org size labels ordered for style form chips.
+     *
+     * @return list<string>
+     */
+    public function activeSizeLabels(Organization $org): array
+    {
+        $this->ensureDefaultSizes($org);
+
+        return ProductSize::query()
+            ->where('organization_id', $org->id)
+            ->where('is_active', true)
+            ->orderBy('sort_order')
+            ->orderBy('size_label')
+            ->pluck('size_label')
+            ->map(fn ($label) => (string) $label)
+            ->values()
+            ->all();
     }
 
     /**
