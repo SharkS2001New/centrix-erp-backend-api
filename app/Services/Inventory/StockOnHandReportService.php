@@ -73,10 +73,17 @@ class StockOnHandReportService
         $repAllocatedShopSql = $canManageRepStock ? 'COALESCE(rep_alloc.allocated_shop, 0)' : '0';
         $repAllocatedStoreSql = $canManageRepStock ? 'COALESCE(rep_alloc.allocated_store, 0)' : '0';
 
+        // Inventory asset value must match inventory-valuation / summarize:
+        // on-hand minus active reservations only. Intermediary-held stock is still
+        // organization inventory, so do NOT deduct allocations from cost value.
+        $shopValuationQtySql = "GREATEST(0, {$shopOnHandSql} - COALESCE(rsrv.reserved_shop, 0))";
+        $storeValuationQtySql = "GREATEST(0, {$storeOnHandSql} - COALESCE(rsrv.reserved_store, 0))";
+        $totalValuationQtySql = "({$shopValuationQtySql} + {$storeValuationQtySql})";
+
         $unitCostSql = $this->valuation->effectiveUnitCostExpression('p', 'br', 'lrc');
-        $shopCostValueSql = $this->valuation->stockCostValueSql($shopAvailableSql, 'p', 'br', 'u', 'lrc');
-        $storeCostValueSql = $this->valuation->stockCostValueSql($storeAvailableSql, 'p', 'br', 'u', 'lrc');
-        $totalCostValueSql = $this->valuation->stockCostValueSql($availableTotalSql, 'p', 'br', 'u', 'lrc');
+        $shopCostValueSql = $this->valuation->stockCostValueSql($shopValuationQtySql, 'p', 'br', 'u', 'lrc');
+        $storeCostValueSql = $this->valuation->stockCostValueSql($storeValuationQtySql, 'p', 'br', 'u', 'lrc');
+        $totalCostValueSql = $this->valuation->stockCostValueSql($totalValuationQtySql, 'p', 'br', 'u', 'lrc');
 
         $reservedSub = DB::table('stock_reservations as sr')
             ->whereNull('sr.released_at')
@@ -253,6 +260,20 @@ class StockOnHandReportService
                 ])
                 ->first();
 
+            $shopCostValue = round((float) ($summaryRaw->shop_cost_value ?? 0), 2);
+            $storeCostValue = round((float) ($summaryRaw->store_cost_value ?? 0), 2);
+            $totalCostValue = round((float) ($summaryRaw->total_cost_value ?? 0), 2);
+            // When a single location is requested, keep total aligned to that
+            // location only (shop-only / store-only orgs must not pick up the other side).
+            $location = (string) $request->input('location', '');
+            if ($location === 'shop') {
+                $storeCostValue = 0.0;
+                $totalCostValue = $shopCostValue;
+            } elseif ($location === 'store') {
+                $shopCostValue = 0.0;
+                $totalCostValue = $storeCostValue;
+            }
+
             $summary = [
                 'row_count' => (int) ($summaryRaw->row_count ?? 0),
                 'shop_quantity' => (float) ($summaryRaw->shop_quantity ?? 0),
@@ -261,10 +282,10 @@ class StockOnHandReportService
                 'available_store_quantity' => (float) ($summaryRaw->available_store_quantity ?? 0),
                 'rep_allocated_shop' => (float) ($summaryRaw->rep_allocated_shop ?? 0),
                 'rep_allocated_store' => (float) ($summaryRaw->rep_allocated_store ?? 0),
-                'shop_cost_value' => round((float) ($summaryRaw->shop_cost_value ?? 0), 2),
-                'store_cost_value' => round((float) ($summaryRaw->store_cost_value ?? 0), 2),
-                'total_cost_value' => round((float) ($summaryRaw->total_cost_value ?? 0), 2),
-                'cost_value' => round((float) ($summaryRaw->total_cost_value ?? 0), 2),
+                'shop_cost_value' => $shopCostValue,
+                'store_cost_value' => $storeCostValue,
+                'total_cost_value' => $totalCostValue,
+                'cost_value' => $totalCostValue,
             ];
 
             if ($summaryOnly) {

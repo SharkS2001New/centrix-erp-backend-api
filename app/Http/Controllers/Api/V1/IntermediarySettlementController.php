@@ -8,6 +8,7 @@ use App\Services\Auth\UserAccessService;
 use App\Services\Erp\OrderWorkflowService;
 use App\Services\Inventory\SalesRepStockAllocationService;
 use App\Services\Inventory\StockCostCalculation;
+use App\Services\Inventory\StockValuationService;
 use App\Services\Sales\CentrixSalesScope;
 use App\Support\EffectiveSaleDate;
 use Carbon\Carbon;
@@ -603,9 +604,12 @@ class IntermediarySettlementController extends Controller
             'COALESCE(p.intermediary_wholesale_price, p.unit_price, 0)',
             'uom',
         );
+        // Match inventory valuation / P&L: last cost, else latest receipt cost.
+        $unitCost = app(StockValuationService::class)
+            ->effectiveUnitCostExpression('p', 'line_sale', 'lrc');
         $costExpression = StockCostCalculation::costValueSqlExpression(
             'si.quantity',
-            'COALESCE(p.last_cost_price, 0)',
+            "({$unitCost})",
             'uom',
         );
         $liveTotals = DB::table('sale_items as si')
@@ -614,7 +618,10 @@ class IntermediarySettlementController extends Controller
                 $join->on('p.product_code', '=', 'si.product_code')
                     ->on('p.organization_id', '=', 'line_sale.organization_id');
             })
-            ->leftJoin('uoms as uom', 'uom.id', '=', 'p.unit_id')
+            ->leftJoin('uoms as uom', 'uom.id', '=', 'p.unit_id');
+        app(StockValuationService::class)
+            ->joinLatestReceiptCosts($liveTotals, $organizationId, 'p', 'line_sale', 'lrc');
+        $liveTotals
             ->select('si.sale_id')
             ->selectRaw("COALESCE(SUM({$wholesaleExpression}), 0) as wholesale_total")
             ->selectRaw("COALESCE(SUM({$costExpression}), 0) as cost_total")

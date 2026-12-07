@@ -454,6 +454,9 @@ class SalesRepStockAllocationTest extends TestCase
             ->assertOk()
             ->assertJsonCount(0, 'data');
 
+        $this->product->update(['last_cost_price' => 10]);
+        $this->product->unit?->update(['conversion_factor' => 1]);
+
         $report = $this->getJson('/api/v1/reports/stock-on-hand?'.http_build_query([
             ...$filters,
             'include_rep_allocated' => 1,
@@ -465,6 +468,9 @@ class SalesRepStockAllocationTest extends TestCase
         $this->assertEquals(20, (float) $report->json('summary.rep_allocated_shop'));
         $this->assertEquals(0, (float) $report->json('summary.available_shop_quantity'));
         $this->assertEquals(20, (float) $report->json('summary.shop_quantity'));
+        // Held intermediary stock remains org inventory — cost value must not drop to 0.
+        $this->assertEqualsWithDelta(200.0, (float) $report->json('data.0.shop_cost_value'), 0.01);
+        $this->assertEqualsWithDelta(200.0, (float) $report->json('summary.shop_cost_value'), 0.01);
     }
 
     public function test_rep_sale_decrements_allocation_and_physical_stock_and_reversal_restores_both(): void

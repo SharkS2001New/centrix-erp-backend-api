@@ -274,21 +274,62 @@ class PinLoginTest extends TestCase
         }
 
         $user->forceFill(['login_pin' => null])->save();
-        foreach (['mobile', 'manager'] as $channel) {
-            $this->postJson('/api/v1/auth/login', [
-                'company_code' => 'DEMO',
-                'username' => 'admin',
-                'password' => 'password',
-                'client_id' => strtoupper($channel).'_REQUIRED_PIN_TEST',
-                'login_channel' => $channel,
-                'force_logout' => true,
-            ])
-                ->assertOk()
-                ->assertJsonPath('must_change_pin', true)
-                ->assertJsonPath('user.must_change_pin', true);
+        $this->postJson('/api/v1/auth/login', [
+            'company_code' => 'DEMO',
+            'username' => 'admin',
+            'password' => 'password',
+            'client_id' => 'MOBILE_REQUIRED_PIN_TEST',
+            'login_channel' => 'mobile',
+            'force_logout' => true,
+        ])
+            ->assertOk()
+            ->assertJsonPath('must_change_pin', true)
+            ->assertJsonPath('user.must_change_pin', true);
 
-            $user->forceFill(['must_change_pin' => false])->save();
-        }
+        $user->forceFill(['must_change_pin' => false])->save();
+
+        $this->postJson('/api/v1/auth/login', [
+            'company_code' => 'DEMO',
+            'username' => 'admin',
+            'password' => 'password',
+            'client_id' => 'MANAGER_REQUIRED_PIN_TEST',
+            'login_channel' => 'manager',
+            'force_logout' => true,
+        ])
+            ->assertOk()
+            ->assertJsonPath('must_change_pin', false)
+            ->assertJsonPath('user.must_change_pin', false);
+    }
+
+    public function test_web_session_is_not_blocked_when_mobile_pin_is_still_required(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        $user->forceFill([
+            'login_channels' => ['backoffice', 'centrix_as_mobile', 'mobile'],
+            'login_pin' => null,
+            'must_change_pin' => true,
+            'must_change_password' => false,
+            'password_changed_at' => now(),
+        ])->save();
+
+        $web = $this->postJson('/api/v1/auth/login', [
+            'company_code' => 'DEMO',
+            'username' => 'admin',
+            'password' => 'password',
+            'client_id' => 'WEB_IGNORES_MOBILE_PIN',
+            'login_channel' => 'backoffice',
+            'force_logout' => true,
+        ])->assertOk();
+
+        $this->assertTrue((bool) $user->fresh()->must_change_pin);
+
+        $blocked = $this->withToken($web->json('token'))
+            ->getJson('/api/v1/sales/mobile-picking-sheets');
+        $this->assertNotSame('must_change_pin', $blocked->json('code'));
+        $this->assertStringNotContainsString(
+            'mobile PIN',
+            (string) $blocked->json('message'),
+        );
     }
 
     public function test_password_login_requires_pin_setup_when_mobile_user_has_no_pin(): void

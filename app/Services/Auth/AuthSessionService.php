@@ -153,11 +153,7 @@ class AuthSessionService
         $effective = $account->effectiveUser();
         $resolvedLoginChannel = $this->loginChannels->resolveRequestedChannel($loginChannel, $clientId);
         if (
-            in_array($resolvedLoginChannel, [
-                UserLoginChannelService::CENTRIX_AS_MOBILE,
-                UserLoginChannelService::MOBILE,
-                UserLoginChannelService::MANAGER,
-            ], true)
+            in_array($resolvedLoginChannel, UserLoginChannelService::shopMobileChannels(), true)
             && (SecuritySettingsResolver::forOrganization($account->organization)['enable_pin_unlock'] ?? true)
             && ! app(PinLoginService::class)->userHasPin($effective)
             && ! $effective->must_change_pin

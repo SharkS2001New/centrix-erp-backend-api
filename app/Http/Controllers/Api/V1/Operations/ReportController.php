@@ -527,7 +527,7 @@ class ReportController extends Controller
                 ->selectRaw('COALESCE(SUM(order_total), 0) as gross')
                 ->value('gross');
 
-            $cogs = (float) DB::table('sale_items as si')
+            $cogsQuery = DB::table('sale_items as si')
                 ->join('sales as cs', 'cs.id', '=', 'si.sale_id')
                 ->join('products as p', function ($join) {
                     $join->on('p.product_code', '=', 'si.product_code')
@@ -539,8 +539,15 @@ class ReportController extends Controller
                 ->when($orgId, fn ($q2) => $q2->where('cs.organization_id', $orgId))
                 ->when($branchId, fn ($q2) => $q2->where('cs.branch_id', $branchId))
                 ->tap(fn ($q2) => EffectiveSaleDate::applyFromToDateFilter($q2, $start->toDateString(), $end->toDateString(), 'cs'))
-                ->tap(fn ($q2) => CentrixSalesScope::excludeLegacyMaterialized($q2, 'cs'))
-                ->selectRaw('COALESCE(SUM('.$this->soldLineCogsSumSql().'), 0) as total_cost')
+                ->tap(fn ($q2) => CentrixSalesScope::excludeLegacyMaterialized($q2, 'cs'));
+            if ($orgId) {
+                app(StockValuationService::class)
+                    ->joinLatestReceiptCosts($cogsQuery, (int) $orgId, 'p', 'cs', 'lrc');
+            }
+            $cogs = (float) $cogsQuery
+                ->selectRaw(
+                    'COALESCE(SUM('.$this->soldLineCogsSumSql($orgId ? 'lrc' : null).'), 0) as total_cost',
+                )
                 ->value('total_cost');
 
             return $revenue - $cogs;
@@ -1491,8 +1498,15 @@ class ReportController extends Controller
         CentrixSalesScope::excludeLegacyMaterialized($cogsQuery, 'cs');
         $this->applySalesTenantScope($cogsQuery, $orgId, $branchId, 'cs');
         EffectiveSaleDate::applyFromToDateFilter($cogsQuery, $from, $to, 'cs');
+        // Same effective unit cost as inventory valuation (last cost, else latest receipt).
+        if ($orgId) {
+            app(StockValuationService::class)
+                ->joinLatestReceiptCosts($cogsQuery, (int) $orgId, 'p', 'cs', 'lrc');
+        }
         $cogs = (float) $cogsQuery
-            ->selectRaw('COALESCE(SUM('.$this->soldLineCogsSumSql().'), 0) as total_cost')
+            ->selectRaw(
+                'COALESCE(SUM('.$this->soldLineCogsSumSql($orgId ? 'lrc' : null).'), 0) as total_cost',
+            )
             ->value('total_cost');
 
         $expenseQuery = DB::table('expenses')->whereNull('deleted_at');
@@ -1562,6 +1576,10 @@ class ReportController extends Controller
         CentrixSalesScope::excludeLegacyMaterialized($query, 'cs');
         $this->applySalesTenantScope($query, $orgId, $branchId, 'cs');
         EffectiveSaleDate::applyFromToDateFilter($query, $from, $to, 'cs');
+        if ($orgId) {
+            app(StockValuationService::class)
+                ->joinLatestReceiptCosts($query, (int) $orgId, 'p', 'cs', 'lrc');
+        }
 
         if (! empty($filters['product_code'])) {
             $query->where('si.product_code', $filters['product_code']);
@@ -1580,7 +1598,7 @@ class ReportController extends Controller
 
         $allocGross = CentrixSalesScope::allocatedLineGrossSql('si', 'cs', 'ls');
         $allocVat = CentrixSalesScope::allocatedLineVatSql('si', 'cs', 'ls');
-        $cogsExpr = $this->soldLineCogsSumSql();
+        $cogsExpr = $this->soldLineCogsSumSql($orgId ? 'lrc' : null);
         $summaryRaw = (clone $query)->selectRaw("
                 COUNT(DISTINCT si.product_code) as product_count,
                 SUM({$allocGross}) AS gross_revenue,
@@ -4744,11 +4762,19 @@ class ReportController extends Controller
         return $entries;
     }
 
-    protected function soldLineCogsSumSql(): string
+    /**
+     * COGS must use the same package-unit cost basis as stock valuation:
+     * product last cost, else latest purchase receipt, else zero — then
+     * (base_qty / conversion_factor) × unit_cost.
+     */
+    protected function soldLineCogsSumSql(?string $receiptAlias = null): string
     {
+        $unitCost = app(StockValuationService::class)
+            ->effectiveUnitCostExpression('p', '', $receiptAlias);
+
         return StockCostCalculation::costValueSqlExpression(
             'si.quantity',
-            'COALESCE(p.last_cost_price, 0)',
+            "({$unitCost})",
             'uom',
         );
     }

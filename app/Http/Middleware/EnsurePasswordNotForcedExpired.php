@@ -3,6 +3,8 @@
 namespace App\Http\Middleware;
 
 use App\Services\Auth\PasswordExpiryService;
+use App\Services\Auth\UserLoginChannelService;
+use App\Support\SanctumTokenResolver;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -81,7 +83,10 @@ class EnsurePasswordNotForcedExpired
             return $next($request);
         }
 
-        if ((bool) $user->must_change_pin) {
+        // PIN setup is only for Centrix AS Mobile and Field Mobile.
+        // Web, POS, and Manager sessions must keep working even if the same
+        // user still needs to set a PIN on their next mobile password login.
+        if ((bool) $user->must_change_pin && $this->requestUsesShopMobileChannel($request)) {
             if (! $this->isAllowed($path, [...$this->commonAllowed, ...$this->pinAllowed])) {
                 return response()->json([
                     'message' => 'You must set your mobile PIN before continuing.',
@@ -107,5 +112,12 @@ class EnsurePasswordNotForcedExpired
         }
 
         return false;
+    }
+
+    protected function requestUsesShopMobileChannel(Request $request): bool
+    {
+        $channel = strtolower((string) (SanctumTokenResolver::fromRequest($request)?->login_channel ?? ''));
+
+        return in_array($channel, UserLoginChannelService::shopMobileChannels(), true);
     }
 }
