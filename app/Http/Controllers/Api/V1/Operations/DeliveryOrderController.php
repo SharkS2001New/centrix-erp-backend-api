@@ -39,8 +39,8 @@ class DeliveryOrderController extends Controller
             ->where('organization_id', $organizationId)
             ->where('archived', 0)
             ->whereNull('deleted_at')
-            ->whereRaw("JSON_EXTRACT(fulfillment_meta, '$.delivery_order') = true")
-            ->whereRaw("JSON_UNQUOTE(JSON_EXTRACT(fulfillment_meta, '$.delivery_status')) = 'pending'")
+            ->whereRaw("JSON_CONTAINS(fulfillment_meta, 'true', '$.delivery_order')")
+            ->where('fulfillment_meta->delivery_status', 'pending')
             ->orderByDesc('id')
             ->limit(100);
 

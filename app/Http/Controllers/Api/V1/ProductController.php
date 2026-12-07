@@ -356,13 +356,13 @@ class ProductController extends BaseResourceController
                     $gate->moduleSettings('sales'),
                 );
             } else {
-                $this->branchStock->applyConsumerAvailableStockFilter(
-                    $query,
-                    $branchIdForFilter,
-                    'mobile',
-                    $gate->moduleSettings('inventory'),
-                    $gate->moduleSettings('sales'),
-                );
+            $this->branchStock->applyConsumerAvailableStockFilter(
+                $query,
+                $branchIdForFilter,
+                'mobile',
+                $gate->moduleSettings('inventory'),
+                $gate->moduleSettings('sales'),
+            );
             }
         }
 
@@ -412,8 +412,8 @@ class ProductController extends BaseResourceController
             }
             if (! $exactCodeMatch) {
                 $query->orderByRaw(
-                    '(COALESCE(products.stock_in_shop, 0) + COALESCE(products.stock_in_store, 0)) DESC',
-                )
+                        '(COALESCE(products.stock_in_shop, 0) + COALESCE(products.stock_in_store, 0)) DESC',
+                    )
                     ->orderBy('products.product_name')
                     ->orderBy('products.product_code');
             }
@@ -1009,13 +1009,13 @@ class ProductController extends BaseResourceController
                 }
 
                 if (! $model->sell_by_amount) {
-                    $this->logPriceChange(
-                        $model,
-                        (float) $model->unit_price,
-                        (float) ($model->last_cost_price ?? 0),
-                        (float) ($model->discount_percentage ?? 0),
-                        $user,
-                    );
+                $this->logPriceChange(
+                    $model,
+                    (float) $model->unit_price,
+                    (float) ($model->last_cost_price ?? 0),
+                    (float) ($model->discount_percentage ?? 0),
+                    $user,
+                );
                 }
 
                 return $model;
@@ -1123,13 +1123,13 @@ class ProductController extends BaseResourceController
         $model = $this->refreshProductById($model);
 
         if (! $model->sell_by_amount) {
-            $this->logPriceChangeIfChanged(
-                $model,
-                $prevUnit,
-                $prevCost,
-                $prevDisc,
-                $request->user()
-            );
+        $this->logPriceChangeIfChanged(
+            $model,
+            $prevUnit,
+            $prevCost,
+            $prevDisc,
+            $request->user()
+        );
         }
 
         $currentUnitPrice = $model->unit_price !== null ? (float) $model->unit_price : null;
@@ -1189,10 +1189,10 @@ class ProductController extends BaseResourceController
                 $this->forceDeleteProductRow($model);
             } else {
                 $this->withPhysicalProductKey($model, function () use ($model, $request): void {
-                    if ($request->user()) {
-                        $model->forceFill(['deleted_by' => $request->user()->id])->save();
-                    }
-                    $model->delete();
+                if ($request->user()) {
+                    $model->forceFill(['deleted_by' => $request->user()->id])->save();
+                }
+                $model->delete();
                 });
             }
         } catch (QueryException $e) {
@@ -1216,8 +1216,8 @@ class ProductController extends BaseResourceController
 
         if ($model->trashed()) {
             $this->withPhysicalProductKey($model, function () use ($model): void {
-                $model->restore();
-                $model->forceFill(['deleted_by' => null])->save();
+            $model->restore();
+            $model->forceFill(['deleted_by' => null])->save();
             });
         }
         $model = $this->refreshProductById($model);
@@ -1514,9 +1514,9 @@ class ProductController extends BaseResourceController
         }
 
         $directory = OrganizationPublicStorage::path(
-            $model->organization_id ?? $request->user()?->organization_id,
-            'products',
-            (string) $model->product_code,
+                $model->organization_id ?? $request->user()?->organization_id,
+                'products',
+                (string) $model->product_code,
         );
 
         try {
@@ -1606,7 +1606,7 @@ class ProductController extends BaseResourceController
         if ($user) {
             $gate = $this->erp->gateForUser($user);
             if (! $gate->productShelfLocationEnabled()) {
-                unset($data['shelf_location']);
+            unset($data['shelf_location']);
             }
             $distribution = $gate->distributionSettings();
             if (($distribution['show_load_tonnage'] ?? true) === false) {
