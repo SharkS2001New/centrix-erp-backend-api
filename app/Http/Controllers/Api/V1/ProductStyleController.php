@@ -51,10 +51,7 @@ class ProductStyleController extends Controller
     {
         $org = $this->organization($request);
         $this->styles->assertStyleSizeEnabled($org);
-        $styles = $this->styles->listStyles($org);
-        $match = collect($styles)->first(
-            fn (array $row) => strcasecmp((string) $row['style_code'], $styleCode) === 0
-        );
+        $match = $this->styles->findStyle($org, $styleCode);
         abort_unless($match, 404, 'Style not found.');
 
         return response()->json(['data' => $match]);
@@ -65,10 +62,19 @@ class ProductStyleController extends Controller
         $org = $this->organization($request);
         $query = Product::query()
             ->where('organization_id', $org->id)
-            ->where('style_code', $styleCode)
+            ->where('style_code', strtoupper(trim($styleCode)))
             ->orderBy('size_label');
 
-        $rows = $query->get()->map(fn (Product $product) => [
+        $rows = $query->get([
+            'product_code',
+            'product_name',
+            'style_code',
+            'size_label',
+            'unit_price',
+            'stock_in_shop',
+            'stock_in_store',
+            'manage_stock',
+        ])->map(fn (Product $product) => [
             'product_code' => $product->product_code,
             'product_name' => $product->product_name,
             'display_name' => $this->styles->displayName($product),

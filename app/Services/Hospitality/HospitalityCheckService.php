@@ -537,10 +537,7 @@ class HospitalityCheckService
 
         $qty = max(0.0001, $qty);
         $unitPrice = round((float) $product->unit_price, 2);
-        $vatPct = 0.0;
-        if ($product->vat_id) {
-            $vatPct = (float) (Vat::query()->where('id', $product->vat_id)->value('vat_percentage') ?? 0);
-        }
+        $vatPct = $this->vatPercentageForProduct($check->organization_id, $product);
 
         $existing = HospitalityCheckLine::query()
             ->where('check_id', $check->id)
@@ -551,7 +548,7 @@ class HospitalityCheckService
         if ($existing) {
             $newQty = (float) $existing->qty + $qty;
             $lineTotal = round($unitPrice * $newQty, 2);
-            $vatAmount = round($lineTotal * $vatPct / (100 + $vatPct), 2);
+            $vatAmount = $this->vatAmountFromInclusive($lineTotal, $vatPct);
             $existing->update([
                 'qty' => $newQty,
                 'unit_price' => $unitPrice,
@@ -563,7 +560,7 @@ class HospitalityCheckService
         } else {
             $sort = (int) HospitalityCheckLine::query()->where('check_id', $check->id)->max('sort_order') + 1;
             $lineTotal = round($unitPrice * $qty, 2);
-            $vatAmount = round($lineTotal * $vatPct / (100 + $vatPct), 2);
+            $vatAmount = $this->vatAmountFromInclusive($lineTotal, $vatPct);
             HospitalityCheckLine::create([
                 'organization_id' => $check->organization_id,
                 'check_id' => $check->id,
@@ -602,14 +599,14 @@ class HospitalityCheckService
         }
 
         $vatPct = 0.0;
-        if ($line->vat_id) {
+        if ($this->organizationVatEnabled((int) $check->organization_id) && $line->vat_id) {
             $vatPct = (float) (Vat::query()->where('id', $line->vat_id)->value('vat_percentage') ?? 0);
         }
         $lineTotal = round((float) $line->unit_price * $qty, 2);
         $line->update([
             'qty' => $qty,
             'line_total' => $lineTotal,
-            'vat_amount' => round($lineTotal * $vatPct / (100 + $vatPct), 2),
+            'vat_amount' => $this->vatAmountFromInclusive($lineTotal, $vatPct),
         ]);
 
         return $this->recalculate($check->fresh());
@@ -1444,5 +1441,38 @@ class HospitalityCheckService
     protected function nextCheckNumber(int $organizationId): string
     {
         return app(HospitalityCheckNumberAllocator::class)->allocateOne($organizationId);
+    }
+
+    protected function organizationVatEnabled(int $organizationId): bool
+    {
+        $org = Organization::query()->find($organizationId);
+        if (! $org) {
+            return true;
+        }
+
+        $sales = array_merge(
+            config('erp.module_settings_defaults.sales', []),
+            is_array($org->module_settings['sales'] ?? null) ? $org->module_settings['sales'] : [],
+        );
+
+        return \App\Services\Sales\SalesVatSettings::enabled($sales);
+    }
+
+    protected function vatPercentageForProduct(int $organizationId, Product $product): float
+    {
+        if (! $this->organizationVatEnabled($organizationId) || ! $product->vat_id) {
+            return 0.0;
+        }
+
+        return (float) (Vat::query()->where('id', $product->vat_id)->value('vat_percentage') ?? 0);
+    }
+
+    protected function vatAmountFromInclusive(float $lineTotal, float $vatPct): float
+    {
+        if ($lineTotal <= 0 || $vatPct <= 0) {
+            return 0.0;
+        }
+
+        return round($lineTotal * $vatPct / (100 + $vatPct), 2);
     }
 }

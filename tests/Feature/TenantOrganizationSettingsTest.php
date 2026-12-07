@@ -102,6 +102,17 @@ class TenantOrganizationSettingsTest extends TestCase
             ->assertOk()
             ->assertJsonPath('sales.receipt_title_alignment', 'right')
             ->assertJsonPath('sales.show_invoice_vat_details', false);
+
+        $this->patchJson('/api/v1/erp/settings/sales', [
+            'enable_vat' => false,
+        ])
+            ->assertOk()
+            ->assertJsonPath('sales.enable_vat', false);
+
+        $this->getJson('/api/v1/erp/capabilities')
+            ->assertOk()
+            ->assertJsonPath('module_settings.sales.enable_vat', false)
+            ->assertJsonPath('module_settings.sales.show_invoice_vat_details', false);
     }
 
     public function test_customer_phone_checkout_setting_persists_and_requires_customer_name(): void

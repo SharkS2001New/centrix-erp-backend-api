@@ -8,9 +8,9 @@ namespace App\Services\Kra;
  */
 class SalesVatCalculator
 {
-    public static function vatRateFromProduct(?object $product): float
+    public static function vatRateFromProduct(?object $product, bool $vatEnabled = true): float
     {
-        if (! $product) {
+        if (! $vatEnabled || ! $product) {
             return 0.0;
         }
 
@@ -23,15 +23,33 @@ class SalesVatCalculator
     }
 
     /** Extract VAT portion from a VAT-inclusive gross line amount. */
-    public static function vatFromInclusiveGross(float $gross, float $vatRate): float
+    public static function vatFromInclusiveGross(float $gross, float $vatRate, bool $vatEnabled = true): float
     {
-        if ($gross <= 0 || $vatRate <= 0) {
+        if (! $vatEnabled || $gross <= 0 || $vatRate <= 0) {
             return 0.0;
         }
 
         $net = $gross / (1 + ($vatRate / 100));
 
         return round(max(0, $gross - $net), 2);
+    }
+
+    /**
+     * Resolve line VAT for a product using org VAT enablement.
+     *
+     * @param  array<string, mixed>  $mergedSales
+     */
+    public static function lineVatForProduct(float $gross, ?object $product, array $mergedSales = []): float
+    {
+        $enabled = $mergedSales === []
+            ? true
+            : \App\Services\Sales\SalesVatSettings::enabled($mergedSales);
+
+        return self::vatFromInclusiveGross(
+            $gross,
+            self::vatRateFromProduct($product, $enabled),
+            $enabled,
+        );
     }
 
     public static function netFromInclusiveGross(float $gross, float $vatRate): float

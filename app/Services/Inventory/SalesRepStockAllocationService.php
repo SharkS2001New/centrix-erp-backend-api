@@ -3,12 +3,14 @@
 namespace App\Services\Inventory;
 
 use App\Models\CurrentStock;
+use App\Models\Product;
 use App\Models\SalesRepStockAllocation;
 use App\Models\SystemSetting;
 use App\Models\User;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Catalog\ProductCatalogFilterService;
 use App\Services\Erp\ErpContext;
+use App\Services\Notifications\InAppNotificationService;
 use Illuminate\Http\Request;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
@@ -161,7 +163,7 @@ class SalesRepStockAllocationService
             throw new InvalidArgumentException("The {$location} stock location is not enabled for this organization.");
         }
 
-        return DB::transaction(function () use ($actor, $rep, $branchId, $productCode, $location, $quantity) {
+        $allocation = DB::transaction(function () use ($actor, $rep, $branchId, $productCode, $location, $quantity) {
             $this->lockStock($branchId, $productCode);
             $this->assertAllocationTarget($actor, $rep, $branchId, $productCode);
 
@@ -191,6 +193,16 @@ class SalesRepStockAllocationService
 
             return $allocation->refresh();
         }, 5);
+
+        $this->notifyIntermediaryAllocated(
+            $actor,
+            $rep,
+            $productCode,
+            $location,
+            $quantity,
+        );
+
+        return $allocation;
     }
 
     public function release(
@@ -204,7 +216,7 @@ class SalesRepStockAllocationService
             throw new InvalidArgumentException('Release quantity must be greater than zero.');
         }
 
-        return DB::transaction(function () use ($actor, $allocation, $quantity, $reason, $note) {
+        $locked = DB::transaction(function () use ($actor, $allocation, $quantity, $reason, $note) {
             $this->lockStock((int) $allocation->branch_id, (string) $allocation->product_code);
             $locked = SalesRepStockAllocation::query()->lockForUpdate()->findOrFail($allocation->id);
             $available = max(
@@ -235,6 +247,19 @@ class SalesRepStockAllocationService
 
             return $locked->refresh();
         }, 5);
+
+        // System releases without a user-facing reason (e.g. stock-take) stay silent.
+        if (is_string($reason) && trim($reason) !== '') {
+            $this->notifyIntermediaryReleased(
+                $actor,
+                $locked,
+                $quantity,
+                trim($reason),
+                is_string($note) ? trim($note) : null,
+            );
+        }
+
+        return $locked;
     }
 
     public function transferBetweenReps(
@@ -1078,6 +1103,11 @@ class SalesRepStockAllocationService
         return max(0, $balance - $reserved);
     }
 
+    public function unassignedRemaining(int $branchId, string $productCode, string $location): float
+    {
+        return $this->unassignedQuantity($branchId, $productCode, $location);
+    }
+
     protected function unassignedQuantity(int $branchId, string $productCode, string $location): float
     {
         $onHand = $this->onHand($branchId, $productCode, $location);
@@ -1187,5 +1217,151 @@ class SalesRepStockAllocationService
             'return_note' => $returnNote,
             'created_at' => now(),
         ]);
+    }
+
+    protected function notifyIntermediaryAllocated(
+        User $actor,
+        User $rep,
+        string $productCode,
+        string $location,
+        float $quantity,
+    ): void {
+        $actorId = (int) $actor->id;
+        $repId = (int) $rep->id;
+        $organizationId = (int) $actor->organization_id;
+
+        DB::afterCommit(function () use ($actorId, $repId, $organizationId, $productCode, $location, $quantity): void {
+            try {
+                if ($actorId === $repId) {
+                    return;
+                }
+                $actor = User::query()->find($actorId);
+                $intermediary = User::query()
+                    ->where('organization_id', $organizationId)
+                    ->whereKey($repId)
+                    ->first();
+                if (! $actor || ! $intermediary) {
+                    return;
+                }
+
+                app(InAppNotificationService::class)->createForUser($intermediary, [
+                    'organization_id' => (int) $intermediary->organization_id,
+                    'type' => 'rep_stock',
+                    'severity' => 'default',
+                    'title' => 'Stock allocated to you',
+                    'message' => sprintf(
+                        '%s allocated %s of %s (%s) to you.',
+                        $this->actorDisplayName($actor),
+                        $this->formatQuantity($quantity),
+                        $this->productDisplayName($organizationId, $productCode),
+                        $location === 'store' ? 'Store' : 'Shop',
+                    ),
+                    'action_url' => '/pos',
+                    'created_by' => $actorId,
+                ]);
+            } catch (\Throwable $exception) {
+                report($exception);
+            }
+        });
+    }
+
+    protected function notifyIntermediaryReleased(
+        User $actor,
+        SalesRepStockAllocation $allocation,
+        float $quantity,
+        string $reason,
+        ?string $note,
+    ): void {
+        $actorId = (int) $actor->id;
+        $intermediaryId = (int) $allocation->user_id;
+        $organizationId = (int) $allocation->organization_id;
+        $productCode = (string) $allocation->product_code;
+        $location = (string) $allocation->stock_location;
+
+        DB::afterCommit(function () use (
+            $actorId,
+            $intermediaryId,
+            $organizationId,
+            $productCode,
+            $location,
+            $quantity,
+            $reason,
+            $note,
+        ): void {
+            try {
+                if ($actorId === $intermediaryId) {
+                    return;
+                }
+                $actor = User::query()->find($actorId);
+                $intermediary = User::query()
+                    ->where('organization_id', $organizationId)
+                    ->whereKey($intermediaryId)
+                    ->first();
+                if (! $actor || ! $intermediary) {
+                    return;
+                }
+
+                $message = sprintf(
+                    '%s released %s of %s (%s) from your held stock. Reason: %s.',
+                    $this->actorDisplayName($actor),
+                    $this->formatQuantity($quantity),
+                    $this->productDisplayName($organizationId, $productCode),
+                    $location === 'store' ? 'Store' : 'Shop',
+                    $this->returnReasonLabel($reason),
+                );
+                if (is_string($note) && $note !== '') {
+                    $message .= ' Note: '.$note;
+                }
+
+                app(InAppNotificationService::class)->createForUser($intermediary, [
+                    'organization_id' => (int) $intermediary->organization_id,
+                    'type' => 'rep_stock',
+                    'severity' => 'default',
+                    'title' => 'Stock released from you',
+                    'message' => $message,
+                    'action_url' => '/pos',
+                    'created_by' => $actorId,
+                ]);
+            } catch (\Throwable $exception) {
+                report($exception);
+            }
+        });
+    }
+
+    protected function actorDisplayName(User $actor): string
+    {
+        $name = trim((string) ($actor->full_name ?: $actor->username));
+
+        return $name !== '' ? $name : 'Inventory';
+    }
+
+    protected function productDisplayName(int $organizationId, string $productCode): string
+    {
+        $name = Product::query()
+            ->where('organization_id', $organizationId)
+            ->where('product_code', $productCode)
+            ->value('product_name');
+
+        $name = is_string($name) ? trim($name) : '';
+
+        return $name !== '' ? $name : $productCode;
+    }
+
+    protected function formatQuantity(float $quantity): string
+    {
+        $formatted = rtrim(rtrim(number_format($quantity, 3, '.', ''), '0'), '.');
+
+        return $formatted === '' ? '0' : $formatted;
+    }
+
+    protected function returnReasonLabel(?string $reason): string
+    {
+        return match ($reason) {
+            'wrong_item' => 'Wrong item',
+            'excess_stock' => 'Excess stock',
+            'intermediary_request' => 'Intermediary requested return',
+            'other' => 'Other',
+            default => $reason ? str_replace('_', ' ', $reason) : 'Not specified',
+        };
     }
 }

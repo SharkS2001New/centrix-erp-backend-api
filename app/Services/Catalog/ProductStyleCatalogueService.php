@@ -60,10 +60,8 @@ class ProductStyleCatalogueService
             return [];
         }
 
-        $existingCount = ProductSize::query()
-            ->where('organization_id', $org->id)
-            ->count();
-        if ($existingCount > 0) {
+        // exists() stops at the first row; count() always scans the org slice.
+        if (ProductSize::query()->where('organization_id', $org->id)->exists()) {
             return [];
         }
 
@@ -86,14 +84,33 @@ class ProductStyleCatalogueService
     /**
      * Active org size labels ordered for style form chips.
      *
+     * Steady-state path is one indexed SELECT. Seed only when the org has zero size rows.
+     *
      * @return list<string>
      */
     public function activeSizeLabels(Organization $org): array
     {
+        if (! $this->isStyleSizeMode($org)) {
+            return [];
+        }
+
+        $labels = $this->pluckActiveSizeLabels((int) $org->id);
+        if ($labels !== []) {
+            return $labels;
+        }
+
         $this->ensureDefaultSizes($org);
 
+        return $this->pluckActiveSizeLabels((int) $org->id);
+    }
+
+    /**
+     * @return list<string>
+     */
+    protected function pluckActiveSizeLabels(int $organizationId): array
+    {
         return ProductSize::query()
-            ->where('organization_id', $org->id)
+            ->where('organization_id', $organizationId)
             ->where('is_active', true)
             ->orderBy('sort_order')
             ->orderBy('size_label')
@@ -242,6 +259,23 @@ class ProductStyleCatalogueService
         return $rows->count();
     }
 
+    /** @var list<string> */
+    protected const STYLE_LIST_COLUMNS = [
+        'product_code',
+        'product_name',
+        'style_code',
+        'size_label',
+        'unit_price',
+        'last_cost_price',
+        'subcategory_id',
+        'unit_id',
+        'vat_id',
+        'supplier_id',
+        'branch_id',
+        'stock_in_shop',
+        'stock_in_store',
+    ];
+
     /**
      * @return list<array<string, mixed>>
      */
@@ -260,9 +294,50 @@ class ProductStyleCatalogueService
             });
         }
 
+        return $this->groupStyleProducts($query->get(self::STYLE_LIST_COLUMNS));
+    }
+
+    /**
+     * Single-style lookup using (organization_id, style_code) — avoids loading every style SKU.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function findStyle(Organization $org, string $styleCode, ?int $branchId = null): ?array
+    {
+        $normalized = strtoupper(trim($styleCode));
+        if ($normalized === '') {
+            return null;
+        }
+
+        $query = Product::query()
+            ->where('organization_id', $org->id)
+            ->where('style_code', $normalized)
+            ->orderBy('size_label');
+
+        if ($branchId) {
+            $query->where(function ($inner) use ($branchId) {
+                $inner->whereNull('branch_id')->orWhere('branch_id', $branchId);
+            });
+        }
+
+        // utf8mb4_*_ci makes style_code equality case-insensitive, so the org+code index still applies.
+        $grouped = $this->groupStyleProducts($query->get(self::STYLE_LIST_COLUMNS));
+
+        return $grouped[0] ?? null;
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, Product>|iterable<Product>  $products
+     * @return list<array<string, mixed>>
+     */
+    protected function groupStyleProducts(iterable $products): array
+    {
         $grouped = [];
-        foreach ($query->get() as $product) {
+        foreach ($products as $product) {
             $code = (string) $product->style_code;
+            if ($code === '') {
+                continue;
+            }
             if (! isset($grouped[$code])) {
                 $grouped[$code] = [
                     'style_code' => $code,

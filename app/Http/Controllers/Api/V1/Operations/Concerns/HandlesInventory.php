@@ -130,8 +130,11 @@ trait HandlesInventory
                 ? Sale::query()->find($referenceId)
                 : null;
             $seller = $sale ? $this->stockOwnerForLedger($sale, $data, $organizationId) : null;
+            $fulfillFromUnassigned = $sale
+                && is_array($sale->fulfillment_meta)
+                && ! empty($sale->fulfillment_meta['fulfill_from_unassigned']);
 
-            if ($change < 0 && $seller && $sale) {
+            if ($change < 0 && $seller && $sale && ! $fulfillFromUnassigned) {
                 $repStock->assertCanConsume(
                     $seller,
                     $branchId,
@@ -444,6 +447,12 @@ trait HandlesInventory
             $allocatedUserId,
         ): ?StockReservation {
             $cartLineId = $this->resolveExistingCartLineId($cartLineId);
+            // Delivery orders are saved without holding anyone's stock. The
+            // deduction happens later, from unassigned shop stock, when processed.
+            if (request()->boolean('delivery_order')) {
+                return null;
+            }
+
             $product = Product::query()
                 ->where('organization_id', OrganizationIdResolver::requireForBranch($branchId))
                 ->where('product_code', $productCode)

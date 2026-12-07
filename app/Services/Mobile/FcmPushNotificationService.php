@@ -185,6 +185,7 @@ class FcmPushNotificationService
             'approval' => UserDeviceToken::CHANNEL_MANAGER,
             'approval_outcome' => UserDeviceToken::CHANNEL_MOBILE_SALES,
             'spa_activity', 'spa_reminder' => UserDeviceToken::CHANNEL_MOBILE_SALES,
+            'rep_stock' => UserDeviceToken::CHANNEL_MOBILE_SALES,
             default => null,
         };
     }
@@ -194,6 +195,7 @@ class FcmPushNotificationService
         return match ((string) $notification->type) {
             'approval_outcome' => 'approval_outcome',
             'spa_activity', 'spa_reminder' => (string) $notification->type,
+            'rep_stock' => 'rep_stock',
             default => 'approval',
         };
     }

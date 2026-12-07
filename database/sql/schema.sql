@@ -359,7 +359,8 @@ CREATE TABLE products (
     INDEX idx_subcategory_id (subcategory_id),
     INDEX idx_deleted_at   (deleted_at),
     INDEX idx_products_org_branch (organization_id, branch_id),
-    INDEX products_org_style_code_idx (organization_id, style_code)
+    INDEX products_org_style_code_idx (organization_id, style_code),
+    INDEX products_org_size_label_idx (organization_id, size_label)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 DROP TABLE IF EXISTS retail_package_settings;

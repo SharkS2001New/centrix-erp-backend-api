@@ -1253,7 +1253,11 @@ class MobileSalesService
     ): Builder {
         $query = Sale::query()
             ->where('archived', 0)
-            ->whereNull('deleted_at');
+            ->whereNull('deleted_at')
+            ->where(function ($visible) {
+                $visible->whereNull('fulfillment_meta')
+                    ->orWhereRaw("COALESCE(JSON_UNQUOTE(JSON_EXTRACT(fulfillment_meta, '$.delivery_status')), '') <> 'pending'");
+            });
 
         if (! $allCashiers) {
             $query->where('cashier_id', $user->id);

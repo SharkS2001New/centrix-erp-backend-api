@@ -602,6 +602,7 @@ return [
             'allow_edit_unit_price' => true,
             'allow_pos_edit_unit_price' => false,
             'enable_barcode_scanner' => false,
+            'enable_vat' => true,
             'default_tax_rate' => 16,
             'enable_mpesa_amount' => true,
             'enable_mpesa_code' => false,

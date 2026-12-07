@@ -47,6 +47,7 @@ class CheckoutRequest extends FormRequest
             'total_vat' => 'nullable|numeric|min:0',
             'deduct_stock' => 'nullable|boolean',
             'save_only' => 'nullable|boolean',
+            'delivery_order' => 'nullable|boolean',
             'submit_kra' => 'nullable|boolean',
             'offline_order' => 'nullable|boolean',
             'client_sale_uuid' => 'nullable|string|max:64',

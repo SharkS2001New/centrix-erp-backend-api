@@ -29,7 +29,7 @@ class InAppNotificationService
 
         app(InAppNotificationMailDelivery::class)->deliver($notification, $recipient);
 
-        if (in_array($data['type'] ?? '', ['approval', 'approval_outcome', 'catalog_pricing', 'spa_activity', 'spa_reminder'], true)) {
+        if (in_array($data['type'] ?? '', ['approval', 'approval_outcome', 'catalog_pricing', 'spa_activity', 'spa_reminder', 'rep_stock'], true)) {
             app(FcmPushNotificationService::class)->notifyInAppNotification($notification, $recipient);
         }
 

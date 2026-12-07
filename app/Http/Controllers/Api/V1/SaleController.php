@@ -433,6 +433,12 @@ class SaleController extends BaseResourceController
             );
         }
 
+        // Pending delivery orders stay on Deliveries until someone processes them.
+        $query->where(function ($visible) {
+            $visible->whereNull('sales.fulfillment_meta')
+                ->orWhereRaw("COALESCE(JSON_UNQUOTE(JSON_EXTRACT(sales.fulfillment_meta, '$.delivery_status')), '') <> 'pending'");
+        });
+
         // Outstanding balance only when requested — do not force it for shop_debtors
         // alone so Paid Debtors can list fully settled shop credit orders.
         if ($request->boolean('outstanding_balance')

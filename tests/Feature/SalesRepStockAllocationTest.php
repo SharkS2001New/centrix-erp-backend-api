@@ -240,6 +240,28 @@ class SalesRepStockAllocationTest extends TestCase
             ->assertJsonPath('data.0.return_reason', 'wrong_item')
             ->assertJsonPath('data.0.return_note', 'The intermediary received the wrong item.');
 
+        $this->assertDatabaseHas('in_app_notifications', [
+            'user_id' => $this->rep->id,
+            'type' => 'rep_stock',
+            'title' => 'Stock allocated to you',
+        ]);
+        $this->assertDatabaseHas('in_app_notifications', [
+            'user_id' => $this->rep->id,
+            'type' => 'rep_stock',
+            'title' => 'Stock released from you',
+        ]);
+        $releaseNotification = DB::table('in_app_notifications')
+            ->where('user_id', $this->rep->id)
+            ->where('type', 'rep_stock')
+            ->where('title', 'Stock released from you')
+            ->first();
+        $this->assertNotNull($releaseNotification);
+        $this->assertStringContainsString('Wrong item', (string) $releaseNotification->message);
+        $this->assertStringContainsString(
+            'The intermediary received the wrong item.',
+            (string) $releaseNotification->message,
+        );
+
         $this->postJson("/api/v1/sales/rep-stock-allocations/{$allocation['id']}/release", [
             'quantity' => 4,
             'reason' => 'excess_stock',

@@ -76,11 +76,13 @@ class IntermediarySettlementController extends Controller
         $periodSales = $this->aggregateSales($organizationId, $userIds, $branchId, $from, $to);
         $lifetimeSales = $this->aggregateSales($organizationId, $userIds, $branchId);
         $remittances = $this->aggregateRemittances($organizationId, $userIds, $branchId, $from, $to);
+        $heldStock = $this->aggregateHeldStock($organizationId, $userIds, $branchId);
 
-        $rows = $users->map(function (User $user) use ($periodSales, $lifetimeSales, $remittances) {
+        $rows = $users->map(function (User $user) use ($periodSales, $lifetimeSales, $remittances, $heldStock) {
             $period = $periodSales->get((int) $user->id);
             $lifetime = $lifetimeSales->get((int) $user->id);
             $paid = $remittances->get((int) $user->id);
+            $held = $heldStock->get((int) $user->id);
             $retail = (float) ($period->retail_sales_total ?? 0);
             $wholesale = (float) ($period->wholesale_total ?? 0);
             $cost = (float) ($period->cost_total ?? 0);
@@ -104,6 +106,9 @@ class IntermediarySettlementController extends Controller
                 'lifetime_remittances' => round($lifetimePaid, 2),
                 'amount_due' => round($lifetimeWholesale - $lifetimePaid, 2),
                 'estimated_sale_count' => (int) ($period->estimated_sale_count ?? 0),
+                'held_quantity' => round((float) ($held->held_quantity ?? 0), 4),
+                'held_stock_value' => round((float) ($held->held_stock_value ?? 0), 2),
+                'held_lines' => (int) ($held->held_lines ?? 0),
             ];
         })->values();
 
@@ -122,6 +127,9 @@ class IntermediarySettlementController extends Controller
                 'wholesaler_gross_profit' => round((float) $rows->sum('wholesaler_gross_profit'), 2),
                 'period_remittances' => round((float) $rows->sum('period_remittances'), 2),
                 'amount_due' => round((float) $rows->sum('amount_due'), 2),
+                'held_quantity' => round((float) $rows->sum('held_quantity'), 4),
+                'held_stock_value' => round((float) $rows->sum('held_stock_value'), 2),
+                'held_lines' => (int) $rows->sum('held_lines'),
             ],
         ]);
     }
@@ -330,8 +338,17 @@ class IntermediarySettlementController extends Controller
                 'stock_return' => 'Stock returned: '.$product,
                 default => 'Sale stock restored: '.$product,
             };
-            if ($movement->return_reason) {
-                $description .= ' ('.str_replace('_', ' ', $movement->return_reason).')';
+            $reasonLabel = match ($movement->return_reason) {
+                'wrong_item' => 'Wrong item',
+                'excess_stock' => 'Excess stock',
+                'intermediary_request' => 'Intermediary requested return',
+                'other' => 'Other',
+                default => $movement->return_reason
+                    ? str_replace('_', ' ', (string) $movement->return_reason)
+                    : null,
+            };
+            if ($reasonLabel) {
+                $description .= ' ('.$reasonLabel.')';
             }
             if ($movement->return_note) {
                 $description .= ' — '.$movement->return_note;
@@ -351,6 +368,9 @@ class IntermediarySettlementController extends Controller
                 'description' => $description,
                 'product_code' => $movement->product_code,
                 'quantity' => abs((float) $movement->quantity_change),
+                'return_reason' => $movement->return_reason,
+                'return_reason_label' => $reasonLabel,
+                'return_note' => $movement->return_note,
                 'retail_sales_total' => 0.0,
                 'transfer_value' => 0.0,
                 'intermediary_profit' => 0.0,
@@ -644,6 +664,44 @@ class IntermediarySettlementController extends Controller
         CentrixSalesScope::excludeLegacyMaterialized($query, 's');
 
         return $query;
+    }
+
+    /**
+     * Unsold stock still allocated to each intermediary, valued at the
+     * intermediary price (the price the shop gave them the goods at).
+     *
+     * @param  list<int>  $userIds
+     * @return \Illuminate\Support\Collection<int, object>
+     */
+    private function aggregateHeldStock(int $organizationId, array $userIds, ?int $branchId)
+    {
+        if ($userIds === []) {
+            return collect();
+        }
+
+        $valueExpression = StockCostCalculation::costValueSqlExpression(
+            'a.remaining_quantity',
+            'COALESCE(p.intermediary_wholesale_price, p.unit_price, 0)',
+            'uom',
+        );
+
+        return DB::table('sales_rep_stock_allocations as a')
+            ->leftJoin('products as p', function ($join) {
+                $join->on('p.organization_id', '=', 'a.organization_id')
+                    ->whereRaw('BINARY p.product_code = BINARY a.product_code');
+            })
+            ->leftJoin('uoms as uom', 'uom.id', '=', 'p.unit_id')
+            ->where('a.organization_id', $organizationId)
+            ->whereIn('a.user_id', $userIds)
+            ->where('a.remaining_quantity', '>', 0)
+            ->when($branchId !== null, fn ($query) => $query->where('a.branch_id', $branchId))
+            ->select('a.user_id')
+            ->selectRaw('COALESCE(SUM(a.remaining_quantity), 0) as held_quantity')
+            ->selectRaw("COALESCE(SUM({$valueExpression}), 0) as held_stock_value")
+            ->selectRaw('COUNT(a.id) as held_lines')
+            ->groupBy('a.user_id')
+            ->get()
+            ->keyBy(static fn ($row) => (int) $row->user_id);
     }
 
     /**

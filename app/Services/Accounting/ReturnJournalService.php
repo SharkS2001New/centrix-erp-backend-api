@@ -34,7 +34,10 @@ class ReturnJournalService
             return null;
         }
 
-        $vatRate = (float) ($gate->moduleSettings('sales')['default_tax_rate'] ?? 16);
+        $salesSettings = $gate->moduleSettings('sales');
+        $vatRate = \App\Services\Sales\SalesVatSettings::enabled($salesSettings)
+            ? (float) ($salesSettings['default_tax_rate'] ?? 16)
+            : 0.0;
         $vat = $vatRate > 0 ? round($gross * ($vatRate / (100 + $vatRate)), 2) : 0.0;
         $net = round($gross - $vat, 2);
 

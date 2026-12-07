@@ -997,6 +997,7 @@ class CapabilityGate
                 : [];
             $sales = $this->moduleSettings('sales');
             $sales['serialized_inventory_enabled'] = $this->serializedInventoryEnabled();
+            $sales = \App\Services\Sales\SalesVatSettings::applyCapabilityOverrides($sales);
             $sales['enable_pos_cash_rounding'] = \App\Services\Sales\PosCashRoundingSettings::enabled(
                 $sales,
                 $customSales,

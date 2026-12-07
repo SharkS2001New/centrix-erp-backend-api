@@ -147,15 +147,15 @@ class ProductSizeController extends BaseResourceController
     {
         $model = $this->findScopedModel($request, $id);
 
-        $productCount = Product::query()
+        $inUse = Product::query()
             ->where('organization_id', $model->organization_id)
             ->where('size_label', $model->size_label)
-            ->count();
+            ->exists();
 
-        if ($productCount > 0) {
+        if ($inUse) {
             throw ValidationException::withMessages([
                 'size_label' => [
-                    "Cannot delete \"{$model->size_label}\" — it is used by {$productCount} product(s). "
+                    "Cannot delete \"{$model->size_label}\" — it is used by one or more products. "
                     .'Reassign or remove those products first.',
                 ],
             ]);

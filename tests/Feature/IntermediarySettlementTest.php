@@ -166,6 +166,12 @@ class IntermediarySettlementTest extends TestCase
             'created_at' => now(),
         ]);
 
+        $expectedHeld = round((3 / $factor) * 30, 2);
+        $this->getJson("/api/v1/sales/rep-stock-allocations/settlement-summary?{$query}")
+            ->assertOk()
+            ->assertJsonPath('data.0.held_stock_value', $expectedHeld)
+            ->assertJsonPath('data.0.held_lines', 1);
+
         $statement = $this->getJson(
             '/api/v1/sales/rep-stock-allocations/statement?'.http_build_query([
                 'branch_id' => $this->branchId,

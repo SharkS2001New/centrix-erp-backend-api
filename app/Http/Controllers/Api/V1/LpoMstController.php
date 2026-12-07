@@ -174,7 +174,7 @@ class LpoMstController extends BaseResourceController
                 ->where('organization_id', $org->id)
                 ->firstOrFail();
 
-            $totals = $this->computeTotals($payload['lines']);
+            $totals = $this->computeTotals($payload['lines'], $org);
             $dueDate = $payload['due_date']
                 ?? now()->addDays($settings['default_payment_terms_days'])->toDateString();
 
@@ -234,7 +234,8 @@ class LpoMstController extends BaseResourceController
         }
 
         DB::transaction(function () use ($lpo, $payload) {
-            $totals = $this->computeTotals($payload['lines']);
+            $org = Organization::findOrFail($lpo->organization_id);
+            $totals = $this->computeTotals($payload['lines'], $org);
 
             $lpo->update([
                 'branch_id' => $payload['branch_id'] ?? $lpo->branch_id,
@@ -338,11 +339,15 @@ class LpoMstController extends BaseResourceController
     /** @param  array<int, array<string, mixed>>  $lines
      * @return array{subtotal: float, vat: float, total: float}
      */
-    protected function computeTotals(array $lines): array
+    protected function computeTotals(array $lines, Organization $organization): array
     {
         $subtotal = 0.0;
         $vat = 0.0;
         $total = 0.0;
+        $salesSettings = array_merge(
+            config('erp.module_settings_defaults.sales', []),
+            is_array($organization->module_settings['sales'] ?? null) ? $organization->module_settings['sales'] : [],
+        );
 
         foreach ($lines as $line) {
             $product = Product::with('vat')->where('product_code', $line['product_code'])->first();
@@ -350,8 +355,7 @@ class LpoMstController extends BaseResourceController
             $cost = (float) $line['cost_price'];
             // Cost price is VAT-inclusive — extract VAT; do not add it again.
             $gross = round($qty * $cost, 2);
-            $rate = SalesVatCalculator::vatRateFromProduct($product);
-            $lineVat = SalesVatCalculator::vatFromInclusiveGross($gross, $rate);
+            $lineVat = SalesVatCalculator::lineVatForProduct($gross, $product, $salesSettings);
             $total += $gross;
             $vat += $lineVat;
             $subtotal += round($gross - $lineVat, 2);

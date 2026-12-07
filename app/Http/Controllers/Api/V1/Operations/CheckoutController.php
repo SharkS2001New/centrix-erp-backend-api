@@ -1022,6 +1022,26 @@ class CheckoutController extends Controller
                 }
             }
 
+            $isDeliveryOrder = filter_var($input['delivery_order'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            if ($isDeliveryOrder) {
+                if (! (bool) ($salesSettings['sales_rep_stock_enabled'] ?? false)) {
+                    throw new InvalidArgumentException(
+                        'Delivery orders are available when Distribute Stocks to Sales is enabled.',
+                    );
+                }
+                if ($lines->contains(fn ($line) => (int) ($line->serial_unit_id ?? 0) > 0)) {
+                    throw new InvalidArgumentException(
+                        'IMEI products must be sold and completed. They cannot be saved as a delivery order.',
+                    );
+                }
+                $input['save_only'] = true;
+                $input['deduct_stock'] = false;
+                $input['submit_kra'] = false;
+                $isCredit = false;
+                $payNow = 0;
+                $amountPaid = 0;
+            }
+
             // Non-credit POS sales are always fully paid (never partial / unpaid).
             if (
                 ! $isCredit
@@ -1183,6 +1203,10 @@ class CheckoutController extends Controller
             if (! empty($input['sales_workspace'])) {
                 $fulfillmentMeta['sales_workspace'] = (string) $input['sales_workspace'];
             }
+            if ($isDeliveryOrder) {
+                $fulfillmentMeta['delivery_order'] = true;
+                $fulfillmentMeta['delivery_status'] = 'pending';
+            }
             $fulfillmentMeta = app(PosOfflineCheckoutIdempotency::class)->stampFulfillmentMeta(
                 $fulfillmentMeta,
                 $input,
@@ -1314,13 +1338,15 @@ class CheckoutController extends Controller
                 foreach (array_chunk($saleItemRows, 100) as $chunk) {
                     SaleItem::insert($chunk);
                 }
-                $this->recordIntermediarySettlementSnapshot(
-                    $sale,
-                    $user,
-                    $cashierId,
-                    $lines,
-                    $productsByCode,
-                );
+                if (! $isDeliveryOrder) {
+                    $this->recordIntermediarySettlementSnapshot(
+                        $sale,
+                        $user,
+                        $cashierId,
+                        $lines,
+                        $productsByCode,
+                    );
+                }
                 app(\App\Services\Inventory\SerializedInventoryService::class)
                     ->reserveSaleUnits($sale, $user);
             }
@@ -1347,7 +1373,7 @@ class CheckoutController extends Controller
                 $this->copyPriorSalePaymentsToSale($appendPriorSale, $sale, $floatSessionId);
             }
 
-            if ($pendingStockDeduct || $gate->shouldHoldStockOnCheckout($workflow, $orderStatus, (string) $cart->channel)) {
+            if (! $isDeliveryOrder && ($pendingStockDeduct || $gate->shouldHoldStockOnCheckout($workflow, $orderStatus, (string) $cart->channel))) {
                 $stockStarted = microtime(true);
                 // Mobile: reclaim soft-expired cart holds before the release pass so
                 // field carts transfer instead of taking the slow re_reserve path.
@@ -1632,7 +1658,7 @@ class CheckoutController extends Controller
             }
 
             // Held/draft parks are unfinished — do not fiscalize, invoice, journal, or notify.
-            $isParkedOrder = in_array($orderStatus, ['held', 'draft'], true);
+            $isParkedOrder = $isDeliveryOrder || in_array($orderStatus, ['held', 'draft'], true);
 
             $finance = $gate->moduleSettings('finance');
             $explicitSubmit = array_key_exists('submit_kra', $input)

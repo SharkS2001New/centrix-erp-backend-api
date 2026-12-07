@@ -21,6 +21,7 @@ use App\Models\Voucher;
 use App\Services\Accounting\CustomerInvoiceService;
 use App\Services\Accounting\ReferenceJournalReversalService;
 use App\Services\Kra\SalesVatCalculator;
+use App\Services\Sales\SalesVatSettings;
 use App\Services\Erp\CapabilityGate;
 use App\Services\Erp\ErpContext;
 use App\Services\Sales\MobileRouteMarkupCheckoutService;
@@ -409,9 +410,10 @@ class CartOperationsController extends Controller
                     'unit_price' => round($amount / $quantity, 4),
                     'quantity' => $quantity,
                     'uom' => $product->unit?->uom_type,
-                    'product_vat' => SalesVatCalculator::vatFromInclusiveGross(
-                        $amount,
-                        SalesVatCalculator::vatRateFromProduct($product),
+                    'product_vat' => $this->resolveLineProductVat(
+                        $salesSettings,
+                        $product,
+                        (float) $amount,
                     ),
                     'amount' => $amount,
                     'discount_given' => 0,
@@ -1975,14 +1977,13 @@ class CartOperationsController extends Controller
             }
 
             $grossForVat = max(0, $amount);
-            $productVat = ! $this->isMobileChannelCart($cart)
-                && array_key_exists('product_vat', $line)
-                && $line['product_vat'] !== null
-                ? max(0, (float) $line['product_vat'])
-                : SalesVatCalculator::vatFromInclusiveGross(
-                    $grossForVat,
-                    SalesVatCalculator::vatRateFromProduct($product),
-                );
+            $productVat = $this->resolveLineProductVat(
+                $salesSettings,
+                $product,
+                $grossForVat,
+                $line,
+                ! $this->isMobileChannelCart($cart),
+            );
 
             $lineNo++;
             $updateCode = 'CLU-'.Str::upper(Str::random(12));
@@ -2371,14 +2372,13 @@ class CartOperationsController extends Controller
 
         $product->loadMissing('vat');
         $grossForVat = max(0, $amount);
-        $productVat = ! $this->isMobileChannelCart($cart)
-            && array_key_exists('product_vat', $line)
-            && $line['product_vat'] !== null
-            ? max(0, (float) $line['product_vat'])
-            : SalesVatCalculator::vatFromInclusiveGross(
-                $grossForVat,
-                SalesVatCalculator::vatRateFromProduct($product),
-            );
+        $productVat = $this->resolveLineProductVat(
+            $salesSettings,
+            $product,
+            $grossForVat,
+            $line,
+            ! $this->isMobileChannelCart($cart),
+        );
 
         $lineNo = (int) CartLine::where('cart_id', $cart->id)->max('line_no') + 1;
 
@@ -2634,14 +2634,13 @@ class CartOperationsController extends Controller
 
         $grossForVat = max(0, $amount);
         $product->loadMissing('vat');
-        $productVat = ! $this->isMobileChannelCart($cart)
-            && array_key_exists('product_vat', $input)
-            && $input['product_vat'] !== null
-            ? max(0, (float) $input['product_vat'])
-            : SalesVatCalculator::vatFromInclusiveGross(
-                $grossForVat,
-                SalesVatCalculator::vatRateFromProduct($product),
-            );
+        $productVat = $this->resolveLineProductVat(
+            $salesSettings,
+            $product,
+            $grossForVat,
+            $input,
+            ! $this->isMobileChannelCart($cart),
+        );
 
         $row->update([
             'product_code' => $product->product_code,
@@ -3025,6 +3024,33 @@ class CartOperationsController extends Controller
      * @param  array<string, mixed>  $line
      * @param  array<string, mixed>  $salesSettings
      */
+    /**
+     * @param  array<string, mixed>  $salesSettings
+     * @param  array<string, mixed>|null  $lineInput
+     */
+    protected function resolveLineProductVat(
+        array $salesSettings,
+        Product $product,
+        float $gross,
+        ?array $lineInput = null,
+        bool $allowClientVat = false,
+    ): float {
+        if (! SalesVatSettings::enabled($salesSettings)) {
+            return 0.0;
+        }
+
+        if (
+            $allowClientVat
+            && is_array($lineInput)
+            && array_key_exists('product_vat', $lineInput)
+            && $lineInput['product_vat'] !== null
+        ) {
+            return max(0, (float) $lineInput['product_vat']);
+        }
+
+        return SalesVatCalculator::lineVatForProduct($gross, $product, $salesSettings);
+    }
+
     protected function applyCashRoundingIfNeeded(
         TemporaryCart $cart,
         CapabilityGate $gate,
