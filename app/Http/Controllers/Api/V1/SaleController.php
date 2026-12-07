@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Models\Sale;
+use App\Services\Auth\UserLoginChannelService;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Erp\ErpContext;
 use App\Services\Erp\OrderWorkflowService;
@@ -391,6 +392,13 @@ class SaleController extends BaseResourceController
         if ($cashierId !== null && ! $forPosOrderEdit) {
             $query->where('sales.cashier_id', $cashierId);
         }
+        $actor = $request->user();
+        if ($actor && ! $actor->is_admin && ! $actor->is_super_admin) {
+            $channel = strtolower((string) $actor->currentAccessToken()?->login_channel);
+            if (in_array($channel, UserLoginChannelService::shopMobileChannels(), true)) {
+                $query->where('sales.cashier_id', $actor->id);
+            }
+        }
 
         if ($dispatchOrders) {
             // "Processed only" means "ready for trip assignment" — honor assign_on_status
@@ -432,12 +440,6 @@ class SaleController extends BaseResourceController
                 $hasPaymentStatusFilter ? (string) $paymentStatusFilter : null,
             );
         }
-
-        // Pending delivery orders stay on Deliveries until someone processes them.
-        $query->where(function ($visible) {
-            $visible->whereNull('sales.fulfillment_meta')
-                ->orWhereRaw("COALESCE(JSON_UNQUOTE(JSON_EXTRACT(sales.fulfillment_meta, '$.delivery_status')), '') <> 'pending'");
-        });
 
         // Outstanding balance only when requested — do not force it for shop_debtors
         // alone so Paid Debtors can list fully settled shop credit orders.

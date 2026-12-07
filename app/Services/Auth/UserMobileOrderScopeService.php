@@ -244,6 +244,45 @@ class UserMobileOrderScopeService
         $this->access->scopeBranchIfLimited($query, $user, 'sales.branch_id');
     }
 
+    /**
+     * Shop mobile users who are not admins only see customers they created
+     * or customers on sales they made. Route-locked reps keep their route list.
+     */
+    public function limitsCustomersToOwn(User $user): bool
+    {
+        if ((bool) $user->is_admin || (bool) $user->is_super_admin) {
+            return false;
+        }
+        if ($this->assignedRouteIds($user) !== []) {
+            return false;
+        }
+
+        $channel = strtolower((string) $user->currentAccessToken()?->login_channel);
+
+        return in_array($channel, UserLoginChannelService::shopMobileChannels(), true);
+    }
+
+    /** @param  Builder<Customer>  $query */
+    public function applyOwnedCustomers(Builder $query, User $user): void
+    {
+        if (! $this->limitsCustomersToOwn($user)) {
+            return;
+        }
+
+        $query->where(function (Builder $owned) use ($user) {
+            $owned->where('customers.created_by', $user->id)
+                ->orWhereExists(function ($sales) use ($user) {
+                    $sales->selectRaw('1')
+                        ->from('sales')
+                        ->whereColumn('sales.customer_num', 'customers.customer_num')
+                        ->whereColumn('sales.organization_id', 'customers.organization_id')
+                        ->where('sales.cashier_id', $user->id)
+                        ->where('sales.archived', 0)
+                        ->whereNull('sales.deleted_at');
+                });
+        });
+    }
+
     /** @param  Builder<Customer>  $query */
     public function applyCustomerScope(Builder $query, User $user, ?int $routeId = null): void
     {
@@ -260,6 +299,14 @@ class UserMobileOrderScopeService
             } else {
                 $query->whereIn('customers.route_id', $assigned);
             }
+
+            return;
+        }
+
+        if ($this->limitsCustomersToOwn($user)) {
+            $this->access->scopeOrganization($query, $user, 'customers.organization_id');
+            $this->access->scopeBranchIfLimitedOrShared($query, $user, 'customers.branch_id');
+            $this->applyOwnedCustomers($query, $user);
 
             return;
         }

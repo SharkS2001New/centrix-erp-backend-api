@@ -39,8 +39,8 @@ class DeliveryOrderController extends Controller
             ->where('organization_id', $organizationId)
             ->where('archived', 0)
             ->whereNull('deleted_at')
-            ->whereRaw("JSON_CONTAINS(fulfillment_meta, 'true', '$.delivery_order')")
-            ->where('fulfillment_meta->delivery_status', 'pending')
+            ->whereRaw("JSON_EXTRACT(fulfillment_meta, '$.delivery_order') = true")
+            ->whereRaw("JSON_UNQUOTE(JSON_EXTRACT(fulfillment_meta, '$.delivery_status')) = 'pending'")
             ->orderByDesc('id')
             ->limit(100);
 
@@ -237,9 +237,7 @@ class DeliveryOrderController extends Controller
 
     protected function canSeeAll(User $user): bool
     {
-        return (bool) $user->is_admin
-            || (bool) $user->is_super_admin
-            || $this->allocations->canManageAllocations($user);
+        return (bool) $user->is_admin || (bool) $user->is_super_admin;
     }
 
     protected function canProcess(User $user, Sale $sale): bool

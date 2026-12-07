@@ -8,6 +8,7 @@ use App\Services\Customers\CustomerRoutePolicy;
 use App\Services\Customers\CustomerUniquenessValidator;
 use App\Services\Accounting\CustomerReceivablePaymentService;
 use App\Services\Auth\UserAccessService;
+use App\Services\Auth\UserMobileOrderScopeService;
 use App\Services\Erp\ErpContext;
 use App\Services\Cache\OrganizationCache;
 use App\Support\SqlLikeSearch;
@@ -36,6 +37,17 @@ class CustomerController extends BaseResourceController
     protected function routeKeyColumn(): string
     {
         return 'customer_num';
+    }
+
+    protected function findScopedModel(Request $request, string $id, ?string $nestedId = null): \Illuminate\Database\Eloquent\Model
+    {
+        $resourceId = $this->resolveResourceId($id, $nestedId);
+        $query = $this->baseQuery($request)->where($this->routeKeyColumn(), $resourceId);
+        if ($user = $request->user()) {
+            app(UserMobileOrderScopeService::class)->applyOwnedCustomers($query, $user);
+        }
+
+        return $query->firstOrFail();
     }
 
     protected function sortableColumns(): array
@@ -76,6 +88,10 @@ class CustomerController extends BaseResourceController
             SqlLikeSearch::applyCustomerSearch($query, $q);
         }
 
+        if ($user = $request->user()) {
+            app(UserMobileOrderScopeService::class)->applyOwnedCustomers($query, $user);
+        }
+
         $perPage = min((int) $request->input('per_page', 25), 100);
         $this->applyListOrdering($request, $query, 'customer_num', 'desc');
 
@@ -95,6 +111,9 @@ class CustomerController extends BaseResourceController
 
         $build = function () use ($request, $user, $customerTypeFilter) {
             $query = $this->baseQuery($request)->whereNull('deleted_at');
+            if ($user) {
+                app(UserMobileOrderScopeService::class)->applyOwnedCustomers($query, $user);
+            }
             if ($customerTypeFilter !== '') {
                 $query->where('customer_type', $customerTypeFilter);
             }

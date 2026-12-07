@@ -61,3 +61,20 @@ in the description string. No in-app notification was sent to the intermediary.
 ## Open / next
 
 - Ready to commit when user asks (backend + mobile changes are uncommitted).
+
+---
+
+## Follow-up 2026-12-07 — delivery listing compatibility
+
+Verified + fixed from Bugbot-style report on commit `67019956`:
+
+1. **Bug 1 (confirmed):** `SaleController` + `MobileSalesService` silently excluded
+   `fulfillment_meta.delivery_status = pending` from sales listings — breaking
+   prior list semantics. Removed those filters so pending delivery sales remain
+   visible in existing sales APIs; Deliveries queue stays on
+   `DeliveryOrderController`.
+2. **Bug 2 (partial):** On local MySQL, `JSON_CONTAINS(..., 'true', '$.delivery_order')`
+   already returned 1 for boolean true. Still switched
+   `DeliveryOrderController@index` to
+   `JSON_EXTRACT(... $.delivery_order) = true` and explicit
+   `JSON_UNQUOTE(JSON_EXTRACT(... $.delivery_status)) = 'pending'` for clarity.
