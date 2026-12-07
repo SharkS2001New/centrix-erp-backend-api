@@ -1,0 +1,222 @@
+<?php
+
+namespace App\Http\Controllers\Api\V1;
+
+use App\Http\Controllers\Controller;
+use App\Models\Organization;
+use App\Models\Product;
+use App\Models\User;
+use App\Services\Catalog\ProductCatalogScopeService;
+use App\Services\Catalog\ProductStyleCatalogueService;
+use App\Services\Erp\ErpContext;
+use Illuminate\Http\Request;
+
+class ProductStyleController extends Controller
+{
+    public function __construct(
+        protected ProductStyleCatalogueService $styles,
+        protected ProductCatalogScopeService $catalogScope,
+        protected ErpContext $erp,
+    ) {}
+
+    public function options(Request $request)
+    {
+        $org = $this->organization($request);
+
+        return response()->json([
+            'data' => [
+                'product_catalogue_mode' => $this->styles->modeForOrganization($org),
+                'default_sizes' => ProductStyleCatalogueService::DEFAULT_SIZE_OPTIONS,
+                'style_size_enabled' => $this->styles->isStyleSizeMode($org),
+            ],
+        ]);
+    }
+
+    public function index(Request $request)
+    {
+        $org = $this->organization($request);
+        $this->styles->assertStyleSizeEnabled($org);
+        $branchId = $request->filled('branch_id') ? (int) $request->input('branch_id') : null;
+
+        return response()->json([
+            'data' => $this->styles->listStyles($org, $branchId),
+        ]);
+    }
+
+    public function show(Request $request, string $styleCode)
+    {
+        $org = $this->organization($request);
+        $this->styles->assertStyleSizeEnabled($org);
+        $styles = $this->styles->listStyles($org);
+        $match = collect($styles)->first(
+            fn (array $row) => strcasecmp((string) $row['style_code'], $styleCode) === 0
+        );
+        abort_unless($match, 404, 'Style not found.');
+
+        return response()->json(['data' => $match]);
+    }
+
+    public function sizes(Request $request, string $styleCode)
+    {
+        $org = $this->organization($request);
+        $query = Product::query()
+            ->where('organization_id', $org->id)
+            ->where('style_code', $styleCode)
+            ->orderBy('size_label');
+
+        $rows = $query->get()->map(fn (Product $product) => [
+            'product_code' => $product->product_code,
+            'product_name' => $product->product_name,
+            'display_name' => $this->styles->displayName($product),
+            'style_code' => $product->style_code,
+            'size_label' => $product->size_label,
+            'unit_price' => (float) $product->unit_price,
+            'stock_in_shop' => (float) ($product->stock_in_shop ?? 0),
+            'stock_in_store' => (float) ($product->stock_in_store ?? 0),
+            'manage_stock' => (bool) $product->manage_stock,
+        ]);
+
+        return response()->json(['data' => $rows]);
+    }
+
+    public function store(Request $request)
+    {
+        $org = $this->organization($request);
+        $this->styles->assertStyleSizeEnabled($org);
+        /** @var User $user */
+        $user = $request->user();
+
+        $data = $request->validate([
+            'product_name' => 'required|string|max:200',
+            'style_code' => 'nullable|string|max:80',
+            'product_code_prefix' => 'nullable|string|max:40',
+            'sizes' => 'required|array|min:1',
+            'sizes.*' => 'required|string|max:40',
+            'unit_price' => 'nullable|numeric|min:0',
+            'last_cost_price' => 'nullable|numeric|min:0',
+            'subcategory_id' => 'required|integer|exists:sub_categories,id',
+            'unit_id' => 'required|integer|exists:uoms,id',
+            'vat_id' => 'required|integer|exists:vats,id',
+            'supplier_id' => 'nullable|integer|exists:suppliers,id',
+            'branch_id' => 'nullable|integer|exists:branches,id',
+            'catalog_scope' => 'nullable|in:organization,branch',
+            'manage_stock' => 'sometimes|boolean',
+            'sell_on_retail' => 'sometimes|boolean',
+            'reorder_point' => 'nullable|numeric|min:0',
+        ]);
+
+        $write = $this->catalogScope->normalizeWriteData($user, $data, request: $request);
+        $products = $this->styles->upsertStyle(
+            $org,
+            $user,
+            (string) $data['product_name'],
+            $data['sizes'],
+            array_merge($write, [
+                'unit_price' => $data['unit_price'] ?? 0,
+                'last_cost_price' => $data['last_cost_price'] ?? null,
+                'manage_stock' => array_key_exists('manage_stock', $data) ? (bool) $data['manage_stock'] : true,
+                'sell_on_retail' => array_key_exists('sell_on_retail', $data) ? (bool) $data['sell_on_retail'] : true,
+                'reorder_point' => $data['reorder_point'] ?? 0,
+                'product_code_prefix' => $data['product_code_prefix'] ?? null,
+            ]),
+            $data['style_code'] ?? null,
+        );
+
+        $styleCode = (string) ($products[0]->style_code ?? '');
+        $styles = $this->styles->listStyles($org);
+        $match = collect($styles)->first(
+            fn (array $row) => strcasecmp((string) $row['style_code'], $styleCode) === 0
+        );
+
+        return response()->json(['data' => $match, 'products' => $products], 201);
+    }
+
+    public function update(Request $request, string $styleCode)
+    {
+        $org = $this->organization($request);
+        $this->styles->assertStyleSizeEnabled($org);
+        /** @var User $user */
+        $user = $request->user();
+
+        $exists = Product::query()
+            ->where('organization_id', $org->id)
+            ->where('style_code', $styleCode)
+            ->exists();
+        abort_unless($exists, 404, 'Style not found.');
+
+        $data = $request->validate([
+            'product_name' => 'sometimes|string|max:200',
+            'sizes' => 'sometimes|array|min:1',
+            'sizes.*' => 'required_with:sizes|string|max:40',
+            'unit_price' => 'nullable|numeric|min:0',
+            'last_cost_price' => 'nullable|numeric|min:0',
+            'subcategory_id' => 'sometimes|integer|exists:sub_categories,id',
+            'unit_id' => 'sometimes|integer|exists:uoms,id',
+            'vat_id' => 'sometimes|integer|exists:vats,id',
+            'supplier_id' => 'nullable|integer|exists:suppliers,id',
+            'branch_id' => 'nullable|integer|exists:branches,id',
+            'manage_stock' => 'sometimes|boolean',
+            'sell_on_retail' => 'sometimes|boolean',
+            'reorder_point' => 'nullable|numeric|min:0',
+        ]);
+
+        if (isset($data['sizes'])) {
+            $template = Product::query()
+                ->where('organization_id', $org->id)
+                ->where('style_code', $styleCode)
+                ->firstOrFail();
+            $shared = [
+                'subcategory_id' => $data['subcategory_id'] ?? $template->subcategory_id,
+                'unit_id' => $data['unit_id'] ?? $template->unit_id,
+                'vat_id' => $data['vat_id'] ?? $template->vat_id,
+                'supplier_id' => array_key_exists('supplier_id', $data) ? $data['supplier_id'] : $template->supplier_id,
+                'branch_id' => array_key_exists('branch_id', $data) ? $data['branch_id'] : $template->branch_id,
+                'unit_price' => $data['unit_price'] ?? $template->unit_price,
+                'last_cost_price' => array_key_exists('last_cost_price', $data) ? $data['last_cost_price'] : $template->last_cost_price,
+                'manage_stock' => array_key_exists('manage_stock', $data) ? (bool) $data['manage_stock'] : (bool) $template->manage_stock,
+                'sell_on_retail' => array_key_exists('sell_on_retail', $data) ? (bool) $data['sell_on_retail'] : (bool) $template->sell_on_retail,
+                'reorder_point' => $data['reorder_point'] ?? $template->reorder_point,
+            ];
+            $this->styles->upsertStyle(
+                $org,
+                $user,
+                (string) ($data['product_name'] ?? $template->product_name),
+                $data['sizes'],
+                $shared,
+                $styleCode,
+            );
+        } else {
+            $this->styles->syncSharedFields($org, $styleCode, $data, $user);
+        }
+
+        $styles = $this->styles->listStyles($org);
+        $match = collect($styles)->first(
+            fn (array $row) => strcasecmp((string) $row['style_code'], $styleCode) === 0
+        );
+
+        return response()->json(['data' => $match]);
+    }
+
+    public function destroy(Request $request, string $styleCode)
+    {
+        $org = $this->organization($request);
+        $this->styles->assertStyleSizeEnabled($org);
+        /** @var User $user */
+        $user = $request->user();
+        $count = $this->styles->softDeleteStyle($org, $styleCode, $user);
+        abort_unless($count > 0, 404, 'Style not found.');
+
+        return response()->json(['deleted' => $count]);
+    }
+
+    protected function organization(Request $request): Organization
+    {
+        /** @var User $user */
+        $user = $request->user();
+        $user->loadMissing('organization');
+        $org = $user->organization;
+        abort_unless($org, 403, 'No organisation is signed in.');
+
+        return $org;
+    }
+}

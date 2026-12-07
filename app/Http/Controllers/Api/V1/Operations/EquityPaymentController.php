@@ -49,7 +49,18 @@ class EquityPaymentController extends Controller
         $secret = $accountSecret !== ''
             ? $accountSecret
             : trim((string) ($settings['callback_shared_secret'] ?? ''));
-        if ($secret !== '' && $secret !== '********') {
+        if ($secret === '' || $secret === '********') {
+            // Production must set a callback shared secret per account/org.
+            // Local/testing may still accept unsigned callbacks for bank sandbox work.
+            if (! app()->environment(['local', 'testing'])) {
+                Log::warning('Equity callback rejected: shared secret not configured', [
+                    'organization_id' => (int) $organization->id,
+                    'account_id' => $account?->id,
+                ]);
+
+                return response()->json(['ResultCode' => 1, 'ResultDesc' => 'Callback secret not configured'], 503);
+            }
+        } else {
             $provided = trim((string) (
                 $request->header('X-Equity-Secret')
                 ?? $request->header('X-Callback-Secret')
@@ -57,7 +68,7 @@ class EquityPaymentController extends Controller
                 ?? $payload['SharedSecret']
                 ?? ''
             ));
-            if (! hash_equals($secret, $provided)) {
+            if ($provided === '' || ! hash_equals($secret, $provided)) {
                 return response()->json(['ResultCode' => 1, 'ResultDesc' => 'Invalid callback secret'], 401);
             }
         }

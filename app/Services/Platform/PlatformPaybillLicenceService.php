@@ -782,13 +782,35 @@ class PlatformPaybillLicenceService
             ]);
         }
 
-        if ($billing === 'yearly' && (float) ($plan->yearly_price ?? 0) > 0) {
+        if ($billing === 'yearly') {
+            $yearly = (float) ($plan->yearly_price ?? 0);
+            if ($yearly > 0) {
+                return PlatformLicenceCheckout::query()->create([
+                    'organization_id' => $org->id,
+                    'plan_id' => $plan->id,
+                    'months' => 12,
+                    'amount' => round($yearly, 2),
+                    'discount_percent' => 0,
+                    'phone_number' => $phone,
+                    'status' => 'pending',
+                ]);
+            }
+
+            // No published yearly_price: charge monthly × 12 (with duration discount when configured).
+            $discount = $this->durationDiscount();
+            $quote = self::quoteMonths(
+                (float) $plan->monthly_price,
+                12,
+                $discount['min_months'],
+                $discount['percent'],
+            );
+
             return PlatformLicenceCheckout::query()->create([
                 'organization_id' => $org->id,
                 'plan_id' => $plan->id,
                 'months' => 12,
-                'amount' => round((float) $plan->yearly_price, 2),
-                'discount_percent' => 0,
+                'amount' => $quote['amount'],
+                'discount_percent' => $quote['discount_percent'],
                 'phone_number' => $phone,
                 'status' => 'pending',
             ]);
@@ -941,14 +963,10 @@ class PlatformPaybillLicenceService
             ]);
         }
 
-        $installment = strtolower((string) $subscription->plan?->yearly_billing) === 'installments';
-
         return PlatformLicenceCheckout::query()->create([
             'organization_id' => $org->id,
             'plan_id' => $subscription->plan_id,
-            'months' => $installment
-                ? max(1, (int) ($subscription->plan?->installment_interval_months ?? 1))
-                : ($licenses->billingCycle($subscription) === 'yearly' ? 12 : 1),
+            'months' => $licenses->renewalIntervalMonths($subscription),
             'amount' => $amount,
             'discount_percent' => 0,
             'phone_number' => $phone,
@@ -1437,10 +1455,8 @@ class PlatformPaybillLicenceService
         $installment = $annualPlan && strtolower((string) $plan->yearly_billing) === 'installments';
         $yearly = $annualPlan
             || (int) $checkout->months >= 12;
-        $terms = app(OrganizationLicenseService::class)->commercialTermsFromPlan($plan);
-        $renewal = $terms['renewal_price'] > 0
-            ? $terms['renewal_price']
-            : ($installment ? (float) $checkout->amount : $terms['amount']);
+        $licenses = app(OrganizationLicenseService::class);
+        $terms = $licenses->commercialTermsFromPlan($plan);
         $days = $installment
             ? max(1, (int) $checkout->months) * 30
             : ($yearly ? 365 : max(1, (int) $checkout->months) * 30);
@@ -1448,6 +1464,32 @@ class PlatformPaybillLicenceService
         $subscription->is_trial = false;
         $subscription->status = 'active';
         $subscription->first_payment_price = $terms['first_payment_price'];
+
+        if ($installment) {
+            // While the first year is still being paid in installments, renewals stay on the
+            // installment amount. Once the yearly plan price is fully paid, switch renewals
+            // to the org/plan renewal amount set by the platform admin.
+            $priorPaid = $licenses->installmentAmountPaidTowardYear($subscription);
+            $yearTarget = $licenses->installmentYearTarget($plan);
+            $yearWillBeComplete = ($priorPaid + $amount + 0.01) >= $yearTarget;
+            $postYearRenewal = (float) ($plan->renewal_price ?? 0);
+            $existingRenewal = (float) ($subscription->renewal_price ?? 0);
+            $installmentAmount = (float) ($plan->installment_amount ?? $checkout->amount);
+
+            if ($yearWillBeComplete && $postYearRenewal > 0) {
+                $renewal = $postYearRenewal;
+            } elseif ($yearWillBeComplete && $existingRenewal > 0 && abs($existingRenewal - $installmentAmount) > 0.01) {
+                // Keep an admin override that is already distinct from the installment amount.
+                $renewal = $existingRenewal;
+            } else {
+                $renewal = $installmentAmount > 0 ? $installmentAmount : (float) $checkout->amount;
+            }
+        } else {
+            $renewal = $terms['renewal_price'] > 0
+                ? $terms['renewal_price']
+                : $terms['amount'];
+        }
+
         $subscription->amount = $renewal;
         $subscription->renewal_price = $renewal;
         if (\Illuminate\Support\Facades\Schema::hasColumn('platform_subscriptions', 'billing_cycle')) {

@@ -52,6 +52,29 @@ class CompanyMobileAttendanceController extends Controller
         return response()->json(['data' => $branches]);
     }
 
+    /** POST /company-mobile-attendance/claim */
+    public function claim(Request $request)
+    {
+        $data = $request->validate([
+            'company_code' => 'required|string|max:45',
+            'device_identifier' => 'required|string|min:12|max:120',
+            'pairing_code' => 'required|string|min:4|max:12',
+        ]);
+
+        try {
+            $organization = $this->attendance->resolveOrganization($data['company_code']);
+            $result = $this->attendance->claimDevice(
+                $organization,
+                $data['device_identifier'],
+                $data['pairing_code'],
+            );
+        } catch (InvalidArgumentException $exception) {
+            return response()->json(['message' => $exception->getMessage()], 422);
+        }
+
+        return response()->json($result);
+    }
+
     /** GET /company-mobile-attendance/config */
     public function config(Request $request)
     {
@@ -66,9 +89,17 @@ class CompanyMobileAttendanceController extends Controller
             return response()->json(['message' => $exception->getMessage()], 404);
         }
 
-        return response()->json(
-            $this->attendance->publicConfig($organization, $data['device_identifier']),
-        );
+        try {
+            return response()->json(
+                $this->attendance->publicConfig(
+                    $organization,
+                    $data['device_identifier'],
+                    $this->resolveDeviceSecret($request),
+                ),
+            );
+        } catch (InvalidArgumentException $exception) {
+            return response()->json(['message' => $exception->getMessage()], 422);
+        }
     }
 
     /** GET /company-mobile-attendance/employees */
@@ -88,6 +119,7 @@ class CompanyMobileAttendanceController extends Controller
                 $data['q'] ?? null,
                 (int) ($data['limit'] ?? 25),
                 $data['device_identifier'],
+                $this->resolveDeviceSecret($request),
             );
         } catch (InvalidArgumentException $exception) {
             return response()->json(['message' => $exception->getMessage()], 422);
@@ -110,6 +142,7 @@ class CompanyMobileAttendanceController extends Controller
                 $organization,
                 (int) $employeeId,
                 $data['device_identifier'],
+                $this->resolveDeviceSecret($request),
             );
         } catch (InvalidArgumentException $exception) {
             return response()->json(['message' => $exception->getMessage()], 422);
@@ -133,7 +166,10 @@ class CompanyMobileAttendanceController extends Controller
             'latitude' => 'required|numeric|between:-90,90',
             'longitude' => 'required|numeric|between:-180,180',
             'address' => 'nullable|string|max:500',
+            'device_secret' => 'nullable|string|max:128',
         ]);
+
+        $data['device_secret'] = $this->resolveDeviceSecret($request, $data['device_secret'] ?? null);
 
         try {
             $organization = $this->attendance->resolveOrganization($data['company_code']);
@@ -149,12 +185,17 @@ class CompanyMobileAttendanceController extends Controller
             default => 'Shift started successfully.',
         };
 
-        return response()->json([
+        $payload = [
             'message' => $message,
             'face_enrolled' => (bool) ($result['face_enrolled'] ?? false),
             'fingerprint_enrolled' => (bool) ($result['fingerprint_enrolled'] ?? false),
             'session' => $this->attendance->serializeSession($result['session']),
-        ], 201);
+        ];
+        if (! empty($result['device_secret'])) {
+            $payload['device_secret'] = $result['device_secret'];
+        }
+
+        return response()->json($payload, 201);
     }
 
     /** POST /company-mobile-attendance/clock-out */
@@ -172,7 +213,10 @@ class CompanyMobileAttendanceController extends Controller
             'latitude' => 'required|numeric|between:-90,90',
             'longitude' => 'required|numeric|between:-180,180',
             'address' => 'nullable|string|max:500',
+            'device_secret' => 'nullable|string|max:128',
         ]);
+
+        $data['device_secret'] = $this->resolveDeviceSecret($request, $data['device_secret'] ?? null);
 
         try {
             $organization = $this->attendance->resolveOrganization($data['company_code']);
@@ -181,12 +225,36 @@ class CompanyMobileAttendanceController extends Controller
             return response()->json(['message' => $exception->getMessage()], 422);
         }
 
-        return response()->json([
+        $payload = [
             'message' => 'Shift ended successfully.',
             'face_enrolled' => (bool) ($result['face_enrolled'] ?? false),
             'fingerprint_enrolled' => (bool) ($result['fingerprint_enrolled'] ?? false),
             'session' => $result['session'],
             'attendance' => $result['attendance'],
-        ]);
+        ];
+        if (! empty($result['device_secret'])) {
+            $payload['device_secret'] = $result['device_secret'];
+        }
+
+        return response()->json($payload);
+    }
+
+    protected function resolveDeviceSecret(Request $request, ?string $bodySecret = null): ?string
+    {
+        $header = $request->header('X-Device-Secret');
+        if (is_string($header) && trim($header) !== '') {
+            return trim($header);
+        }
+
+        if (is_string($bodySecret) && trim($bodySecret) !== '') {
+            return trim($bodySecret);
+        }
+
+        $input = $request->input('device_secret');
+        if (is_string($input) && trim($input) !== '') {
+            return trim($input);
+        }
+
+        return null;
     }
 }

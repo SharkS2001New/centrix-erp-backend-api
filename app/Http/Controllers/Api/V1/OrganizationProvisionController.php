@@ -49,7 +49,7 @@ class OrganizationProvisionController extends Controller
         $organizations = Organization::query()
             ->where('company_code', '!=', $platformCode)
             ->orderBy('org_name')
-            ->get(['id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'deployment_profile', 'registration_source', 'is_active', 'is_live', 'billing_cycle_preference', 'created_at', 'enabled_modules']);
+            ->get(['id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'product_catalogue_mode', 'deployment_profile', 'registration_source', 'is_active', 'is_live', 'billing_cycle_preference', 'created_at', 'enabled_modules']);
         $setupLabels = collect(app(SetupProfileMenuService::class)->all())->keyBy('key');
 
         $data = $organizations->map(function (Organization $org) use ($setupLabels) {
@@ -63,7 +63,7 @@ class OrganizationProvisionController extends Controller
             $industry = IndustryRegistry::summaryForOrganization($org->deployment_profile);
 
             return array_merge($org->only([
-                'id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'deployment_profile', 'registration_source', 'is_active', 'is_live', 'billing_cycle_preference', 'created_at',
+                'id', 'company_code', 'org_name', 'org_email', 'business_type', 'business_category', 'product_catalogue_mode', 'deployment_profile', 'registration_source', 'is_active', 'is_live', 'billing_cycle_preference', 'created_at',
             ]), [
                 'industry' => $industry['id'],
                 'industry_label' => $industry['label'],
@@ -310,6 +310,10 @@ class OrganizationProvisionController extends Controller
             if (array_key_exists($field, $data)) {
                 $org->{$field} = $data[$field];
             }
+        }
+        if (array_key_exists('product_catalogue_mode', $data)) {
+            $org->product_catalogue_mode = app(\App\Services\Catalog\ProductStyleCatalogueService::class)
+                ->normalizeMode($data['product_catalogue_mode']);
         }
         if (array_key_exists('enabled_modules', $data)) {
             $salesPlatform = is_array($data['sales_platform'] ?? null)
@@ -720,6 +724,8 @@ class OrganizationProvisionController extends Controller
                 'industry' => $industry['id'],
                 'industry_label' => $industry['label'],
                 'business_category' => $org->business_category ?? 'other',
+                'product_catalogue_mode' => app(\App\Services\Catalog\ProductStyleCatalogueService::class)
+                    ->modeForOrganization($org),
             ]),
             'sales_platform' => $this->platformConfig->salesPlatformConfigForOrganization($org),
             'payroll_platform' => $this->platformConfig->payrollPlatformConfigForOrganization($org),
@@ -739,6 +745,7 @@ class OrganizationProvisionController extends Controller
                 'org_pin' => 'nullable|string|max:45',
                 'vat_regno' => 'nullable|string|max:50',
                 'business_category' => ['sometimes', Rule::in(['other', 'shop'])],
+                'product_catalogue_mode' => ['sometimes', Rule::in(['standard', 'style_size'])],
                 'deployment_profile' => ['required', Rule::in($this->tenantDeploymentProfileKeys())],
                 'enabled_modules' => 'sometimes|array',
                 'enabled_modules.*' => 'boolean',
@@ -825,6 +832,7 @@ class OrganizationProvisionController extends Controller
             'org_pin' => 'nullable|string|max:45',
             'vat_regno' => 'nullable|string|max:50',
             'business_category' => ['sometimes', Rule::in(['other', 'shop'])],
+            'product_catalogue_mode' => ['sometimes', Rule::in(['standard', 'style_size'])],
             'deployment_profile' => ['sometimes', Rule::in($this->tenantDeploymentProfileKeys())],
         ];
     }

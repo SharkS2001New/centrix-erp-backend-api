@@ -33,6 +33,7 @@ use App\Services\Pos\TillReportMetrics;
 use App\Services\Reports\HospitalityEodReportService;
 use App\Services\Reports\HospitalityPaymentsBreakdownService;
 use App\Services\Reports\PaymentsBreakdownService;
+use App\Services\Reports\ReportProductStyleEnricher;
 use App\Services\Sales\CentrixSalesScope;
 use App\Support\AppTimezone;
 use App\Support\CentrixAgentServiceUser;
@@ -698,6 +699,8 @@ class ReportController extends Controller
             ->values()
             ->all();
 
+        $topProducts = app(ReportProductStyleEnricher::class)->enrichRows($topProducts, (int) $orgId);
+
         $topTotal = array_sum(array_column($topProducts, 'revenue'));
         $topProducts = array_map(function ($row) use ($topTotal) {
             $row['share_pct'] = $topTotal > 0 ? round(($row['revenue'] / $topTotal) * 100, 1) : 0;
@@ -1282,12 +1285,14 @@ class ReportController extends Controller
             ->selectRaw('COUNT(DISTINCT product_code) as product_count')
             ->first();
 
-        $paginator = $q->with(['product:product_code,product_name,unit_id', 'product.unit'])
+        $paginator = $q->with(['product:product_code,product_name,unit_id,style_code,size_label', 'product.unit'])
             ->orderByDesc('id')
             ->paginate(min((int) $request->input('per_page', 50), 200))
             ->through(function ($transaction) {
                 $payload = $transaction->toArray();
                 $payload['product_name'] = $transaction->product?->product_name;
+                $payload['style_code'] = $transaction->product?->style_code;
+                $payload['size_label'] = $transaction->product?->size_label;
                 $unit = $transaction->product?->unit;
                 if ($unit) {
                     $payload['uom_name'] = $unit->full_name;
@@ -1601,10 +1606,17 @@ class ReportController extends Controller
         ];
 
         $query
-            ->groupBy('si.product_code', DB::raw('COALESCE(p.product_name, si.product_code)'))
+            ->groupBy(
+                'si.product_code',
+                DB::raw('COALESCE(p.product_name, si.product_code)'),
+                'p.style_code',
+                'p.size_label',
+            )
             ->selectRaw("
                 si.product_code,
                 COALESCE(p.product_name, si.product_code) AS product_name,
+                p.style_code,
+                p.size_label,
                 SUM(si.quantity) AS qty_sold,
                 MAX(uom.full_name) AS uom_name,
                 MAX(uom.conversion_factor) AS conversion_factor,
@@ -3178,6 +3190,8 @@ class ReportController extends Controller
             ->select([
                 'p.product_code',
                 'p.product_name',
+                'p.style_code',
+                'p.size_label',
                 'p.unit_price',
                 'p.last_cost_price',
                 'p.sell_on_retail',
@@ -3201,7 +3215,8 @@ class ReportController extends Controller
                 'sc.subcategory_name',
                 'c.category_name',
             ])
-            ->orderBy('p.product_name');
+            ->orderBy('p.product_name')
+            ->orderBy('p.size_label');
 
         if ($orgId) {
             $query->where('p.organization_id', $orgId);
@@ -3506,10 +3521,21 @@ class ReportController extends Controller
                 ], JSON_THROW_ON_ERROR)),
             );
 
-            return OrganizationCache::remember($orgId, $cacheKey, 90, $build);
+            $payload = OrganizationCache::remember($orgId, $cacheKey, 90, $build);
+
+            return $this->enrichReportPayloadWithStyleSize($payload, $orgId);
         }
 
-        return $build();
+        return $this->enrichReportPayloadWithStyleSize($build(), $orgId);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    protected function enrichReportPayloadWithStyleSize(array $payload, int $organizationId): array
+    {
+        return app(ReportProductStyleEnricher::class)->enrichPayload($payload, $organizationId);
     }
 
     /**
@@ -3660,9 +3686,13 @@ class ReportController extends Controller
             (int) ($summary['row_count'] ?? 0),
         );
 
-        return array_merge($paginator->toArray(), [
+        $payload = array_merge($paginator->toArray(), [
             'summary' => $summary,
         ]);
+
+        $orgId = (int) (app(UserAccessService::class)->organizationId(request()->user(), request()) ?? 0);
+
+        return $this->enrichReportPayloadWithStyleSize($payload, $orgId);
     }
 
     /**

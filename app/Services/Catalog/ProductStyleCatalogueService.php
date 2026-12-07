@@ -1,0 +1,338 @@
+<?php
+
+namespace App\Services\Catalog;
+
+use App\Models\Organization;
+use App\Models\Product;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+class ProductStyleCatalogueService
+{
+    public const MODE_STANDARD = 'standard';
+
+    public const MODE_STYLE_SIZE = 'style_size';
+
+    /** @var list<string> */
+    public const MODES = [self::MODE_STANDARD, self::MODE_STYLE_SIZE];
+
+    /** Common school uniform sizes offered as chips. */
+    public const DEFAULT_SIZE_OPTIONS = [
+        '18', '20', '22', '23', '24', '25', '26', '28', '30', '32', '34', '36',
+    ];
+
+    public function normalizeMode(?string $mode): string
+    {
+        $mode = strtolower(trim((string) $mode));
+
+        return in_array($mode, self::MODES, true) ? $mode : self::MODE_STANDARD;
+    }
+
+    public function modeForOrganization(?Organization $org): string
+    {
+        return $this->normalizeMode($org?->product_catalogue_mode);
+    }
+
+    public function isStyleSizeMode(?Organization $org): bool
+    {
+        return $this->modeForOrganization($org) === self::MODE_STYLE_SIZE;
+    }
+
+    public function assertStyleSizeEnabled(Organization $org): void
+    {
+        if (! $this->isStyleSizeMode($org)) {
+            throw ValidationException::withMessages([
+                'product_catalogue_mode' => ['Style & size catalogue is not enabled for this organisation.'],
+            ]);
+        }
+    }
+
+    /**
+     * @param  list<string>  $sizes
+     * @param  array<string, mixed>  $shared
+     * @return list<Product>
+     */
+    public function upsertStyle(
+        Organization $org,
+        User $user,
+        string $productName,
+        array $sizes,
+        array $shared,
+        ?string $styleCode = null,
+    ): array {
+        $this->assertStyleSizeEnabled($org);
+
+        $name = trim($productName);
+        if ($name === '') {
+            throw ValidationException::withMessages([
+                'product_name' => ['Enter the product name.'],
+            ]);
+        }
+
+        $cleanSizes = $this->normalizeSizes($sizes);
+        if ($cleanSizes === []) {
+            throw ValidationException::withMessages([
+                'sizes' => ['Add at least one size.'],
+            ]);
+        }
+
+        $styleCode = $this->resolveStyleCode($org, $styleCode, $name, $shared['product_code_prefix'] ?? null);
+        $unitPrice = isset($shared['unit_price']) ? (float) $shared['unit_price'] : 0.0;
+        $costPrice = array_key_exists('last_cost_price', $shared) ? $shared['last_cost_price'] : null;
+
+        return DB::transaction(function () use ($org, $user, $name, $cleanSizes, $shared, $styleCode, $unitPrice, $costPrice) {
+            $existing = Product::query()
+                ->where('organization_id', $org->id)
+                ->where('style_code', $styleCode)
+                ->get()
+                ->keyBy(fn (Product $row) => strtoupper((string) $row->size_label));
+
+            $kept = [];
+            $created = [];
+
+            foreach ($cleanSizes as $size) {
+                $key = strtoupper($size);
+                $code = $this->skuForSize($styleCode, $size);
+                /** @var Product|null $row */
+                $row = $existing->get($key);
+
+                $payload = array_merge($shared, [
+                    'product_code' => $row?->product_code ?: $code,
+                    'product_name' => $name,
+                    'style_code' => $styleCode,
+                    'size_label' => $size,
+                    'unit_price' => $unitPrice,
+                    'last_selling_price' => $unitPrice,
+                    'organization_id' => $org->id,
+                    'updated_by' => $user->id,
+                ]);
+                if ($costPrice !== null && $costPrice !== '') {
+                    $payload['last_cost_price'] = (float) $costPrice;
+                }
+                unset($payload['product_code_prefix'], $payload['sizes'], $payload['opening_stock']);
+
+                if ($row) {
+                    $row->fill($payload);
+                    $row->save();
+                    $kept[] = $row->fresh();
+                } else {
+                    if (Product::query()->where('organization_id', $org->id)->where('product_code', $code)->exists()) {
+                        $code = $this->uniqueSku($org->id, $styleCode, $size);
+                        $payload['product_code'] = $code;
+                    }
+                    $payload['created_by'] = $user->id;
+                    $created[] = Product::query()->create($payload);
+                }
+            }
+
+            $keepKeys = array_map('strtoupper', $cleanSizes);
+            foreach ($existing as $sizeKey => $row) {
+                if (! in_array($sizeKey, $keepKeys, true)) {
+                    $row->deleted_by = $user->id;
+                    $row->save();
+                    $row->delete();
+                }
+            }
+
+            return array_values(array_merge($kept, $created));
+        });
+    }
+
+    /**
+     * Sync shared name/price across every size SKU for a style.
+     *
+     * @param  array<string, mixed>  $shared
+     */
+    public function syncSharedFields(Organization $org, string $styleCode, array $shared, User $user): int
+    {
+        $query = Product::query()
+            ->where('organization_id', $org->id)
+            ->where('style_code', $styleCode);
+
+        $patch = ['updated_by' => $user->id];
+        if (array_key_exists('product_name', $shared) && trim((string) $shared['product_name']) !== '') {
+            $patch['product_name'] = trim((string) $shared['product_name']);
+        }
+        if (array_key_exists('unit_price', $shared)) {
+            $price = (float) $shared['unit_price'];
+            $patch['unit_price'] = $price;
+            $patch['last_selling_price'] = $price;
+        }
+        if (array_key_exists('last_cost_price', $shared) && $shared['last_cost_price'] !== null && $shared['last_cost_price'] !== '') {
+            $patch['last_cost_price'] = (float) $shared['last_cost_price'];
+        }
+        foreach (['subcategory_id', 'unit_id', 'vat_id', 'supplier_id', 'branch_id', 'manage_stock', 'sell_on_retail'] as $field) {
+            if (array_key_exists($field, $shared)) {
+                $patch[$field] = $shared[$field];
+            }
+        }
+
+        return $query->update($patch);
+    }
+
+    public function softDeleteStyle(Organization $org, string $styleCode, User $user): int
+    {
+        $rows = Product::query()
+            ->where('organization_id', $org->id)
+            ->where('style_code', $styleCode)
+            ->get();
+
+        foreach ($rows as $row) {
+            $row->deleted_by = $user->id;
+            $row->save();
+            $row->delete();
+        }
+
+        return $rows->count();
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function listStyles(Organization $org, ?int $branchId = null): array
+    {
+        $query = Product::query()
+            ->where('organization_id', $org->id)
+            ->whereNotNull('style_code')
+            ->where('style_code', '!=', '')
+            ->orderBy('product_name')
+            ->orderBy('size_label');
+
+        if ($branchId) {
+            $query->where(function ($inner) use ($branchId) {
+                $inner->whereNull('branch_id')->orWhere('branch_id', $branchId);
+            });
+        }
+
+        $grouped = [];
+        foreach ($query->get() as $product) {
+            $code = (string) $product->style_code;
+            if (! isset($grouped[$code])) {
+                $grouped[$code] = [
+                    'style_code' => $code,
+                    'product_name' => $product->product_name,
+                    'unit_price' => (float) $product->unit_price,
+                    'last_cost_price' => $product->last_cost_price,
+                    'subcategory_id' => $product->subcategory_id,
+                    'unit_id' => $product->unit_id,
+                    'vat_id' => $product->vat_id,
+                    'supplier_id' => $product->supplier_id,
+                    'branch_id' => $product->branch_id,
+                    'sizes' => [],
+                ];
+            }
+            $grouped[$code]['sizes'][] = [
+                'product_code' => $product->product_code,
+                'size_label' => $product->size_label,
+                'unit_price' => (float) $product->unit_price,
+                'stock_in_shop' => (float) ($product->stock_in_shop ?? 0),
+                'stock_in_store' => (float) ($product->stock_in_store ?? 0),
+            ];
+        }
+
+        return array_values($grouped);
+    }
+
+    /**
+     * @param  list<mixed>  $sizes
+     * @return list<string>
+     */
+    public function normalizeSizes(array $sizes): array
+    {
+        $out = [];
+        foreach ($sizes as $size) {
+            $label = trim((string) $size);
+            if ($label === '') {
+                continue;
+            }
+            if (strlen($label) > 40) {
+                throw ValidationException::withMessages([
+                    'sizes' => ["Size [{$label}] is too long."],
+                ]);
+            }
+            $key = strtoupper($label);
+            if (! isset($out[$key])) {
+                $out[$key] = $label;
+            }
+        }
+
+        return array_values($out);
+    }
+
+    protected function resolveStyleCode(Organization $org, ?string $styleCode, string $name, ?string $prefix): string
+    {
+        $styleCode = strtoupper(trim((string) $styleCode));
+        if ($styleCode !== '') {
+            return preg_replace('/[^A-Z0-9\-_]/', '', $styleCode) ?: $this->generateStyleCode($org, $name, $prefix);
+        }
+
+        return $this->generateStyleCode($org, $name, $prefix);
+    }
+
+    protected function generateStyleCode(Organization $org, string $name, ?string $prefix): string
+    {
+        $base = strtoupper(preg_replace('/[^A-Za-z0-9]+/', '', (string) ($prefix ?: $name)) ?? '');
+        $base = substr($base !== '' ? $base : 'STYLE', 0, 12);
+        $candidate = $base;
+        $n = 1;
+        while (
+            Product::query()
+                ->where('organization_id', $org->id)
+                ->where('style_code', $candidate)
+                ->exists()
+        ) {
+            $n++;
+            $candidate = substr($base, 0, 10).$n;
+        }
+
+        return $candidate;
+    }
+
+    public function skuForSize(string $styleCode, string $size): string
+    {
+        $sizePart = strtoupper(preg_replace('/[^A-Za-z0-9]+/', '', $size) ?? $size);
+
+        return strtoupper($styleCode).'-'.$sizePart;
+    }
+
+    protected function uniqueSku(int $organizationId, string $styleCode, string $size): string
+    {
+        $base = $this->skuForSize($styleCode, $size);
+        $candidate = $base;
+        $n = 1;
+        while (
+            Product::query()
+                ->where('organization_id', $organizationId)
+                ->where('product_code', $candidate)
+                ->exists()
+        ) {
+            $n++;
+            $candidate = $base.'-'.$n;
+        }
+
+        return $candidate;
+    }
+
+    public function displayName(Product $product): string
+    {
+        return $this->formatDisplayName(
+            (string) $product->product_name,
+            $product->size_label,
+        );
+    }
+
+    public function formatDisplayName(?string $productName, ?string $sizeLabel): string
+    {
+        $name = trim((string) $productName);
+        $size = trim((string) $sizeLabel);
+        if ($name === '') {
+            return $size !== '' ? 'Size '.$size : '';
+        }
+        if ($size === '' || str_contains($name, 'Size '.$size)) {
+            return $name;
+        }
+
+        return $name.' · Size '.$size;
+    }
+}

@@ -37,6 +37,27 @@ class ProductCatalogExportMapperTest extends TestCase
         $this->assertSame('Sells W/R', $row['pricing']);
         $this->assertSame('Yes', $row['is_active']);
         $this->assertSame(5, $row['discount']);
+        $this->assertSame('', $row['style_code']);
+        $this->assertSame('', $row['size_label']);
+    }
+
+    public function test_maps_style_size_fields_for_catalogue_export(): void
+    {
+        $mapper = app(ProductCatalogExportMapper::class);
+        $mapped = $mapper->mapBatch([
+            [
+                'product_code' => 'FLEECE-24',
+                'product_name' => 'Fleece Jacket',
+                'style_code' => 'FLEECE',
+                'size_label' => '24',
+                'stock_available_shop' => 4,
+                'stock_available_store' => 0,
+            ],
+        ]);
+
+        $this->assertSame('FLEECE', $mapped[0]['style_code']);
+        $this->assertSame('24', $mapped[0]['size_label']);
+        $this->assertSame('Fleece Jacket', $mapped[0]['product_name']);
     }
 
     public function test_prefers_available_stock_over_on_hand(): void

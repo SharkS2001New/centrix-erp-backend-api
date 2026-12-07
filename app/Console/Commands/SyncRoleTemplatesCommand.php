@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Services\Auth\RoleTemplateService;
+use App\Services\Erp\PermissionMatrixService;
 use Illuminate\Console\Command;
 
 class SyncRoleTemplatesCommand extends Command
@@ -13,6 +14,8 @@ class SyncRoleTemplatesCommand extends Command
 
     public function handle(RoleTemplateService $roles): int
     {
+        // Card codes must exist in `permissions` before role_templates can attach them.
+        PermissionMatrixService::ensure();
         $roles->ensureAllRoles();
 
         $definitions = config('role_templates.roles', []);

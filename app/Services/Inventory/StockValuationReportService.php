@@ -121,6 +121,8 @@ class StockValuationReportService
             'cs.branch_id',
             'p.product_code',
             'p.product_name',
+            'p.style_code',
+            'p.size_label',
             'u.conversion_factor',
             'u.full_name as uom_name',
             'u.small_packaging_label',
@@ -166,7 +168,7 @@ class StockValuationReportService
             'retail_value' => round((float) ($summaryRaw->retail_value ?? 0), 2),
         ];
 
-        $paginator = $query->orderBy('p.product_name')->paginate($perPage);
+        $paginator = $query->orderBy('p.product_name')->orderBy('p.size_label')->paginate($perPage);
         $payload = $paginator->toArray();
         $payload['summary'] = $summary;
 

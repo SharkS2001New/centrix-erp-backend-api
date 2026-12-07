@@ -8,6 +8,7 @@ use App\Services\Attendance\AttendanceMobileDeviceService;
 use App\Services\Erp\ErpContext;
 use App\Support\AttendanceSchema;
 use Illuminate\Http\Request;
+use InvalidArgumentException;
 
 class AttendanceMobileDeviceController extends Controller
 {
@@ -41,6 +42,13 @@ class AttendanceMobileDeviceController extends Controller
             ->orderByDesc('created_at')
             ->paginate($perPage);
 
+        $devices->getCollection()->transform(function (AttendanceMobileDevice $device) {
+            $device->setAttribute('secret_bound', $device->isSecretBound());
+            $device->setAttribute('pairing_pending', $device->hasPendingPairing());
+
+            return $device;
+        });
+
         return response()->json($devices);
     }
 
@@ -62,19 +70,55 @@ class AttendanceMobileDeviceController extends Controller
         app(\App\Services\Auth\UserAccessService::class)
             ->assertBranchAccess($user, (int) $data['branch_id']);
 
-        $device = $this->devices->register(
-            $org,
-            $user,
-            $data['device_identifier'],
-            (int) $data['branch_id'],
-            $data['device_label'] ?? null,
-            $data['platform'] ?? null,
-        );
+        try {
+            $registered = $this->devices->register(
+                $org,
+                $user,
+                $data['device_identifier'],
+                (int) $data['branch_id'],
+                $data['device_label'] ?? null,
+                $data['platform'] ?? null,
+            );
+        } catch (InvalidArgumentException $exception) {
+            return response()->json(['message' => $exception->getMessage()], 422);
+        }
 
-        return response()->json($device->load([
+        $device = $registered['device'];
+        $device->setAttribute('secret_bound', false);
+        $device->setAttribute('pairing_pending', true);
+
+        return response()->json([
+            ...$device->toArray(),
+            'pairing_code' => $registered['pairing_code'],
+            'pairing_code_expires_at' => $registered['pairing_code_expires_at'],
+        ], 201);
+    }
+
+    public function reissuePairing(Request $request, string $id)
+    {
+        $org = $this->erp->resolveOrganization($request);
+
+        $deviceQuery = AttendanceMobileDevice::query()
+            ->where('organization_id', $org->id);
+        if ($request->user()) {
+            app(\App\Services\Auth\UserAccessService::class)
+                ->scopeBranchIfLimited($deviceQuery, $request->user());
+        }
+        $device = $deviceQuery->findOrFail((int) $id);
+
+        $pairing = $this->devices->issuePairingCode($device);
+        $device = $device->fresh([
             'registeredByUser:id,full_name,username',
             'branch:id,branch_name,branch_code',
-        ]), 201);
+        ]);
+        $device->setAttribute('secret_bound', false);
+        $device->setAttribute('pairing_pending', true);
+
+        return response()->json([
+            ...$device->toArray(),
+            'pairing_code' => $pairing['pairing_code'],
+            'pairing_code_expires_at' => $pairing['pairing_code_expires_at'],
+        ]);
     }
 
     public function update(Request $request, string $id)
@@ -106,10 +150,14 @@ class AttendanceMobileDeviceController extends Controller
         $device->fill($data);
         $device->save();
 
-        return response()->json($device->fresh([
+        $fresh = $device->fresh([
             'registeredByUser:id,full_name,username',
             'branch:id,branch_name,branch_code',
-        ]));
+        ]);
+        $fresh->setAttribute('secret_bound', $fresh->isSecretBound());
+        $fresh->setAttribute('pairing_pending', $fresh->hasPendingPairing());
+
+        return response()->json($fresh);
     }
 
     public function destroy(Request $request, string $id)

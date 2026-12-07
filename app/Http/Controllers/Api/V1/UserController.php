@@ -52,11 +52,12 @@ class UserController extends BaseResourceController
         $rules['assigned_route_ids.*'] = app(RouteAccessService::class)->validationEach($request->user(), $request);
         $rules['must_change_password'] = 'sometimes|boolean';
         $rules['must_change_pin'] = 'sometimes|boolean';
-        $rules['login_pin'] = 'sometimes|nullable|string|max:12';
+        $rules['login_pin'] = ['sometimes', 'nullable', 'string', 'regex:/^\d{4,6}$/'];
         $rules['clear_login_pin'] = 'sometimes|boolean';
         $data = $request->validate($rules);
         $data = $this->access()->validateAccessScope($data, (bool) ($data['is_admin'] ?? false));
         $organization = Organization::findOrFail($orgId);
+        $data = $this->forceAsMobileOnlyChannelsWhenCreatedFromApp($request, $data);
         if (! array_key_exists('login_channels', $data)) {
             $data['login_channels'] = app(UserLoginChannelPolicy::class)->defaultChannelsForOrganization($organization);
         }
@@ -144,13 +145,14 @@ class UserController extends BaseResourceController
         $rules['assigned_route_ids.*'] = app(RouteAccessService::class)->validationEach($request->user(), $request);
         $rules['must_change_password'] = 'sometimes|boolean';
         $rules['must_change_pin'] = 'sometimes|boolean';
-        $rules['login_pin'] = 'sometimes|nullable|string|max:12';
+        $rules['login_pin'] = ['sometimes', 'nullable', 'string', 'regex:/^\d{4,6}$/'];
         $rules['clear_login_pin'] = 'sometimes|boolean';
         $data = $request->validate($rules);
         if (isset($data['access_scope']) || array_key_exists('branch_id', $data)) {
             $merged = array_merge($model->only(['access_scope', 'branch_id', 'is_admin']), $data);
             $data = array_merge($data, $this->access()->validateAccessScope($merged, (bool) ($merged['is_admin'] ?? false)));
         }
+        $data = $this->forceAsMobileOnlyChannelsWhenCreatedFromApp($request, $data);
         if (array_key_exists('login_channels', $data)) {
             app(UserLoginChannelPolicy::class)->assertAllowedForOrganization(
                 Organization::findOrFail((int) $model->organization_id),
@@ -627,6 +629,26 @@ class UserController extends BaseResourceController
             : app(UserLoginChannelService::class)->normalize($data['login_channels']);
         $data['login_channels'] = $channels;
         $data['is_mobile_user'] = app(UserLoginChannelService::class)->syncLegacyMobileFlag($channels);
+
+        return $data;
+    }
+
+    /**
+     * Users created/updated from Centrix AS Mobile may only receive that app channel.
+     * Web / Manager / Field Mobile / POS must be granted from Centrix ERP web.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    protected function forceAsMobileOnlyChannelsWhenCreatedFromApp(Request $request, array $data): array
+    {
+        $token = $request->user()?->currentAccessToken();
+        $channel = is_object($token) ? ($token->login_channel ?? null) : null;
+        if ($channel !== UserLoginChannelService::CENTRIX_AS_MOBILE) {
+            return $data;
+        }
+
+        $data['login_channels'] = [UserLoginChannelService::CENTRIX_AS_MOBILE];
 
         return $data;
     }

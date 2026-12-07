@@ -15,7 +15,9 @@ class WhatsAppWebhookSignatureValidator
     {
         $secret = $this->appSecret();
         if ($secret === '') {
-            return true;
+            // Unsigned webhooks are only acceptable on a developer machine.
+            // Production must set WHATSAPP_APP_SECRET or every POST is rejected.
+            return app()->environment(['local', 'testing']);
         }
 
         $header = (string) $request->header('X-Hub-Signature-256', '');

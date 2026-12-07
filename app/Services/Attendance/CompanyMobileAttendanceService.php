@@ -40,9 +40,15 @@ class CompanyMobileAttendanceService
     }
 
     /** @return array<string, mixed> */
-    public function publicConfig(Organization $organization, ?string $deviceIdentifier = null): array
-    {
+    public function publicConfig(
+        Organization $organization,
+        ?string $deviceIdentifier = null,
+        ?string $deviceSecret = null,
+    ): array {
         $settings = HrAttendanceSettingsResolver::forOrganization($organization);
+        if ($deviceIdentifier) {
+            $this->assertEnabledWithRegisteredDevice($organization, $deviceIdentifier, $deviceSecret);
+        }
         $deviceStatus = $this->mobileDevices->deviceStatus($organization, $deviceIdentifier);
         $branchPremises = null;
         if (! empty($deviceStatus['branch_id'])) {
@@ -57,6 +63,35 @@ class CompanyMobileAttendanceService
                 'company_code' => $organization->company_code,
             ],
         );
+    }
+
+    /**
+     * @return array{
+     *     device_secret: string,
+     *     attendance_phone: bool,
+     *     device_registered: bool,
+     *     secret_bound: bool,
+     *     claim_required: bool,
+     *     pairing_pending: bool,
+     *     branch_id: mixed,
+     *     branch_name: mixed,
+     *     branch_code: mixed,
+     *     device_label: mixed,
+     *     organization_name: mixed,
+     *     company_code: mixed,
+     *     feature_enabled: bool,
+     *     has_premises_location: bool
+     * }
+     */
+    public function claimDevice(Organization $organization, string $deviceIdentifier, string $pairingCode): array
+    {
+        $this->assertFeatureEnabled($organization);
+        $claimed = $this->mobileDevices->claimDevice($organization, $deviceIdentifier, $pairingCode);
+        $status = $this->deviceStatus($organization, $deviceIdentifier);
+
+        return array_merge($status, [
+            'device_secret' => $claimed['device_secret'],
+        ]);
     }
 
     /** @return array<string, mixed> */
@@ -83,9 +118,14 @@ class CompanyMobileAttendanceService
     }
 
     /** @return array<int, array<string, mixed>> */
-    public function searchEmployees(Organization $organization, ?string $query, int $limit, string $deviceIdentifier): array
-    {
-        $device = $this->assertEnabledWithRegisteredDevice($organization, $deviceIdentifier);
+    public function searchEmployees(
+        Organization $organization,
+        ?string $query,
+        int $limit,
+        string $deviceIdentifier,
+        ?string $deviceSecret = null,
+    ): array {
+        $device = $this->assertEnabledWithRegisteredDevice($organization, $deviceIdentifier, $deviceSecret);
         $normalizedQuery = trim((string) ($query ?? ''));
 
         if ($normalizedQuery !== '' && mb_strlen($normalizedQuery) < 3) {
@@ -309,9 +349,13 @@ class CompanyMobileAttendanceService
     }
 
     /** @return array<string, mixed> */
-    public function employeeSessionState(Organization $organization, int $employeeId, string $deviceIdentifier): array
-    {
-        $device = $this->assertEnabledWithRegisteredDevice($organization, $deviceIdentifier);
+    public function employeeSessionState(
+        Organization $organization,
+        int $employeeId,
+        string $deviceIdentifier,
+        ?string $deviceSecret = null,
+    ): array {
+        $device = $this->assertEnabledWithRegisteredDevice($organization, $deviceIdentifier, $deviceSecret);
         $employee = $this->findEmployee($organization, $employeeId, $device);
         $openSession = $this->openSessionForEmployee($employee->id);
         $hasFaceProfile = EmployeeFaceProfile::query()
@@ -339,7 +383,8 @@ class CompanyMobileAttendanceService
     {
         $settings = $this->settings($organization);
         $deviceIdentifier = (string) ($data['device_identifier'] ?? '');
-        $device = $this->assertEnabledWithRegisteredDevice($organization, $deviceIdentifier);
+        $deviceSecret = isset($data['device_secret']) ? (string) $data['device_secret'] : null;
+        $device = $this->assertEnabledWithRegisteredDevice($organization, $deviceIdentifier, $deviceSecret);
         $employee = $this->findEmployee($organization, (int) $data['employee_id'], $device);
 
         try {
@@ -364,10 +409,10 @@ class CompanyMobileAttendanceService
 
         return DB::transaction(function () use (
             $employee,
-            $organization,
             $data,
             $geo,
             $verification,
+            $device,
         ) {
             $session = EmployeeClockSession::create([
                 'employee_id' => $employee->id,
@@ -385,10 +430,15 @@ class CompanyMobileAttendanceService
                 'clock_in_verification_method' => $verification['method'],
             ]);
 
+            $rotatedSecret = $device->isSecretBound()
+                ? $this->mobileDevices->rotateDeviceSecret($device)
+                : null;
+
             return [
                 'session' => $session->load('employee'),
                 'face_enrolled' => (bool) $verification['face_enrolled'],
                 'fingerprint_enrolled' => (bool) $verification['fingerprint_enrolled'],
+                'device_secret' => $rotatedSecret,
             ];
         });
     }
@@ -398,7 +448,8 @@ class CompanyMobileAttendanceService
     {
         $settings = $this->settings($organization);
         $deviceIdentifier = (string) ($data['device_identifier'] ?? '');
-        $device = $this->assertEnabledWithRegisteredDevice($organization, $deviceIdentifier);
+        $deviceSecret = isset($data['device_secret']) ? (string) $data['device_secret'] : null;
+        $device = $this->assertEnabledWithRegisteredDevice($organization, $deviceIdentifier, $deviceSecret);
         $employee = $this->findEmployee($organization, (int) $data['employee_id'], $device);
 
         $session = $this->openSessionForEmployee($employee->id);
@@ -416,7 +467,7 @@ class CompanyMobileAttendanceService
 
         $verification = $this->resolveVerification($settings, $employee, $data, 'clock-out');
 
-        return DB::transaction(function () use ($session, $employee, $data, $verification, $geo) {
+        return DB::transaction(function () use ($session, $employee, $data, $verification, $geo, $device) {
             $out = now();
             $session->fill([
                 'clock_out_at' => $out,
@@ -442,11 +493,16 @@ class CompanyMobileAttendanceService
             $session->attendance_id = $attendance->id;
             $session->save();
 
+            $rotatedSecret = $device->isSecretBound()
+                ? $this->mobileDevices->rotateDeviceSecret($device)
+                : null;
+
             return [
                 'session' => $this->serializeSession($session->fresh(['employee'])),
                 'attendance' => $attendance,
                 'face_enrolled' => (bool) $verification['face_enrolled'],
                 'fingerprint_enrolled' => (bool) $verification['fingerprint_enrolled'],
+                'device_secret' => $rotatedSecret,
             ];
         });
     }
@@ -583,10 +639,17 @@ class CompanyMobileAttendanceService
         return $payload;
     }
 
-    protected function assertEnabledWithRegisteredDevice(Organization $organization, string $deviceIdentifier): AttendanceMobileDevice
-    {
+    protected function assertEnabledWithRegisteredDevice(
+        Organization $organization,
+        string $deviceIdentifier,
+        ?string $deviceSecret = null,
+    ): AttendanceMobileDevice {
         $this->assertFeatureEnabled($organization);
-        $device = $this->mobileDevices->assertRegisteredDevice($organization, $deviceIdentifier);
+        $device = $this->mobileDevices->assertAuthenticatedDevice(
+            $organization,
+            $deviceIdentifier,
+            $deviceSecret,
+        );
 
         if (! $device->branch_id) {
             throw new InvalidArgumentException('This attendance phone is not assigned to a branch.');

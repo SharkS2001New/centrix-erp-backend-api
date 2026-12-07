@@ -18,10 +18,10 @@ class Organization extends Model
     {
         static::updated(function (self $organization): void {
             if ($organization->wasChanged('module_settings')) {
-                OrganizationCache::forget(
-                    (int) $organization->getKey(),
-                    'kra.comstore_api_key',
-                );
+                $orgId = (int) $organization->getKey();
+                OrganizationCache::forget($orgId, 'kra.comstore_api_key');
+                OrganizationCache::forget($orgId, \App\Services\Attendance\HrAttendanceSettingsResolver::CACHE_KEY);
+                OrganizationCache::forget($orgId, \App\Services\Hr\HrPayrollSettingsResolver::CACHE_KEY);
             }
         });
     }
@@ -32,6 +32,7 @@ class Organization extends Model
         'company_code', 'company_code_aliases', 'logo', 'primary_color', 'org_name', 'org_email', 'primary_tel',
         'secondary_tel', 'addn_tel1', 'addn_tel2', 'org_address', 'org_pin', 'vat_regno', 'additional_info', 'business_type',
         'business_category',
+        'product_catalogue_mode',
         'deployment_profile', 'enabled_modules', 'module_settings', 'is_active', 'is_live',
         'registration_source', 'billing_cycle_preference',
     ];
@@ -97,6 +98,7 @@ class Organization extends Model
             'is_active',
             'is_live',
             'business_category',
+            'product_catalogue_mode',
             'billing_cycle_preference',
         ];
     }
@@ -215,6 +217,7 @@ class Organization extends Model
             'org_pin',
             'vat_regno',
             'business_category',
+            'product_catalogue_mode',
             'primary_color',
             'deployment_profile',
             'enabled_modules',

@@ -44,6 +44,15 @@ class SalesRepStockAllocationService
             );
     }
 
+    /**
+     * Admins and intermediary stock managers sell from the unassigned pool
+     * (physical − held). They do not need stock allocated to themselves.
+     */
+    public function sellsFromUnassignedPool(User $user): bool
+    {
+        return $this->canManageAllocations($user);
+    }
+
     public function canSellOnBehalfOfRep(User $user): bool
     {
         $sales = $this->erp->gateForUser($user)->moduleSettings('sales');
@@ -361,7 +370,7 @@ class SalesRepStockAllocationService
         int $saleId,
         int $createdBy,
     ): void {
-        if (! $this->enabledFor($seller) || $this->isOrganizationAdmin($seller)) {
+        if (! $this->enabledFor($seller) || $this->sellsFromUnassignedPool($seller)) {
             return;
         }
 
@@ -386,7 +395,7 @@ class SalesRepStockAllocationService
         int $saleId,
         int $createdBy,
     ): void {
-        if (! $this->enabledFor($seller) || $this->isOrganizationAdmin($seller)) {
+        if (! $this->enabledFor($seller) || $this->sellsFromUnassignedPool($seller)) {
             return;
         }
 
@@ -481,7 +490,7 @@ class SalesRepStockAllocationService
             ->whereIn('branch_id', $branchIds)
             ->whereIn('product_code', $codes)
             ->when(
-                ! $this->isOrganizationAdmin($user),
+                ! $this->sellsFromUnassignedPool($user),
                 fn (Builder $query) => $query->where('user_id', $user->id),
             )
             ->groupBy('product_code', 'stock_location')
@@ -496,7 +505,7 @@ class SalesRepStockAllocationService
                 $query->whereNull('sr.expires_at')->orWhere('sr.expires_at', '>', now());
             })
             ->when(
-                $this->isOrganizationAdmin($user),
+                $this->sellsFromUnassignedPool($user),
                 fn ($query) => $query->join('users as reservation_users', 'reservation_users.id', '=', 'sr.reserved_by')
                     ->where(function ($unassigned) {
                         $unassigned->where('reservation_users.is_admin', true)
@@ -528,7 +537,7 @@ class SalesRepStockAllocationService
 
         foreach ($allocations as $row) {
             $location = $row->stock_location === 'store' ? 'store' : 'shop';
-            $key = $this->isOrganizationAdmin($user) ? $location.'_allocated' : $location;
+            $key = $this->sellsFromUnassignedPool($user) ? $location.'_allocated' : $location;
             $result[$row->product_code][$key] = (float) $row->quantity;
         }
         foreach ($reserved as $row) {
@@ -710,7 +719,7 @@ class SalesRepStockAllocationService
         ?int $branchId,
     ): array {
         if (! (bool) ($payload['manage_stock'] ?? true)) {
-            if (! $this->isOrganizationAdmin($user)) {
+            if (! $this->sellsFromUnassignedPool($user)) {
                 unset($payload['branch_stock']);
                 foreach ([
                     'stock_in_shop',
@@ -731,7 +740,7 @@ class SalesRepStockAllocationService
 
         $shop = (float) ($balance['shop'] ?? 0);
         $store = (float) ($balance['store'] ?? 0);
-        if ($this->isOrganizationAdmin($user)) {
+        if ($this->sellsFromUnassignedPool($user)) {
             $shopAllocated = (float) ($balance['shop_allocated'] ?? 0);
             $storeAllocated = (float) ($balance['store_allocated'] ?? 0);
             $shopAvailable = max(0, (float) ($payload['stock_in_shop'] ?? 0) - $shopAllocated - (float) ($balance['shop_reserved'] ?? 0));
@@ -781,7 +790,7 @@ class SalesRepStockAllocationService
         array $balance,
         User $user,
     ): array {
-        if ($this->isOrganizationAdmin($user)) {
+        if ($this->sellsFromUnassignedPool($user)) {
             return array_merge($row->toArray(), [
                 'rep_allocated_shop' => (float) ($balance['shop_allocated'] ?? 0),
                 'rep_allocated_store' => (float) ($balance['store_allocated'] ?? 0),
@@ -1037,7 +1046,7 @@ class SalesRepStockAllocationService
         string $location,
         ?int $excludeSaleId,
     ): float {
-        if ($this->isOrganizationAdmin($seller)) {
+        if ($this->sellsFromUnassignedPool($seller)) {
             $onHand = $this->onHand($branchId, $productCode, $location);
             $allocated = (float) SalesRepStockAllocation::query()
                 ->where('branch_id', $branchId)

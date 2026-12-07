@@ -682,8 +682,8 @@ class AuthController extends Controller
     public function setRequiredPin(Request $request)
     {
         $data = $request->validate([
-            'pin' => 'required|string|max:12',
-            'pin_confirmation' => 'required|string|max:12',
+            'pin' => ['required', 'string', 'regex:/^\d{4,6}$/'],
+            'pin_confirmation' => ['required', 'string', 'regex:/^\d{4,6}$/'],
         ]);
 
         $user = $request->user();
@@ -694,6 +694,8 @@ class AuthController extends Controller
         }
 
         $pins = app(PinLoginService::class);
+        $pins->assertValidFormat($data['pin']);
+        $pins->assertValidFormat($data['pin_confirmation'], 'pin_confirmation');
         if ($pins->normalize($data['pin']) !== $pins->normalize($data['pin_confirmation'])) {
             throw ValidationException::withMessages([
                 'pin_confirmation' => ['PIN confirmation does not match.'],
@@ -706,7 +708,7 @@ class AuthController extends Controller
         return response()->json([
             'has_login_pin' => true,
             'must_change_pin' => false,
-            'message' => 'Screen PIN saved.',
+            'message' => 'Mobile PIN saved.',
         ]);
     }
 
@@ -863,28 +865,37 @@ class AuthController extends Controller
     public function updateMyPin(Request $request)
     {
         $data = $request->validate([
-            'pin' => 'required|string|max:12',
-            'pin_confirmation' => 'required|string|max:12',
+            'pin' => ['required', 'string', 'regex:/^\d{4,6}$/'],
+            'pin_confirmation' => ['required', 'string', 'regex:/^\d{4,6}$/'],
             'current_password' => 'nullable|string',
-            'current_pin' => 'nullable|string|max:12',
+            'current_pin' => ['nullable', 'string', 'max:6'],
         ]);
 
         $user = $request->user();
         $pins = app(PinLoginService::class);
         $pins->assertPinFeaturesAvailable($user, $this->requestLoginChannel($request));
+        $pins->assertValidFormat($data['pin']);
+        $pins->assertValidFormat($data['pin_confirmation'], 'pin_confirmation');
         if ($pins->normalize($data['pin']) !== $pins->normalize($data['pin_confirmation'])) {
             throw ValidationException::withMessages([
                 'pin_confirmation' => ['PIN confirmation does not match.'],
             ]);
         }
+        if (! empty($data['current_pin'])) {
+            $pins->assertValidFormat($data['current_pin'], 'current_pin');
+        }
 
         $this->assertCanChangeOwnPin($user, $data, $pins);
         $pins->assignPin($user, $data['pin']);
+        if ((bool) $user->must_change_pin) {
+            $user->forceFill(['must_change_pin' => false])->save();
+            $user->refresh();
+        }
 
         return response()->json([
             'has_login_pin' => true,
-            'must_change_pin' => (bool) $user->must_change_pin,
-            'message' => 'Screen PIN saved.',
+            'must_change_pin' => false,
+            'message' => 'Mobile PIN saved.',
         ]);
     }
 

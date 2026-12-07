@@ -23,11 +23,24 @@ class AttendanceMobileDevice extends Model
         'platform',
         'is_active',
         'registered_by',
+        'device_secret_hash',
+        'device_secret_previous_hash',
+        'device_secret_rotated_at',
+        'pairing_code_hash',
+        'pairing_code_expires_at',
+    ];
+
+    protected $hidden = [
+        'device_secret_hash',
+        'device_secret_previous_hash',
+        'pairing_code_hash',
     ];
 
     protected $casts = [
         'is_active' => 'boolean',
         'created_at' => 'datetime',
+        'device_secret_rotated_at' => 'datetime',
+        'pairing_code_expires_at' => 'datetime',
     ];
 
     public function organization()
@@ -43,5 +56,23 @@ class AttendanceMobileDevice extends Model
     public function registeredByUser()
     {
         return $this->belongsTo(User::class, 'registered_by')->withTrashed();
+    }
+
+    public function isSecretBound(): bool
+    {
+        return is_string($this->device_secret_hash) && $this->device_secret_hash !== '';
+    }
+
+    public function hasPendingPairing(): bool
+    {
+        if (! is_string($this->pairing_code_hash) || $this->pairing_code_hash === '') {
+            return false;
+        }
+
+        if ($this->pairing_code_expires_at === null) {
+            return true;
+        }
+
+        return $this->pairing_code_expires_at->isFuture();
     }
 }

@@ -21,7 +21,7 @@ class Product extends Model
     protected $keyType = 'string';
 
     protected $fillable = [
-        'product_code', 'product_name', 'subcategory_id', 'unit_id', 'unit_price',
+        'product_code', 'product_name', 'style_code', 'size_label', 'subcategory_id', 'unit_id', 'unit_price',
         'intermediary_wholesale_price',
         'last_selling_price', 'last_cost_price', 'discount_type', 'discount_percentage',
         'discount_value', 'product_weight', 'product_volume_m3', 'stock_in_shop', 'stock_in_store',

@@ -272,6 +272,104 @@ class ImportProductsTest extends TestCase
         $this->assertSame((int) $branchTwo->id, (int) $product->branch_id);
     }
 
+    public function test_style_size_catalogue_import_creates_one_sku_per_size_with_stock(): void
+    {
+        $admin = User::query()->where('username', 'admin')->firstOrFail();
+        $organizationId = (int) $admin->organization_id;
+        [$category, $subcategory, $uom] = $this->catalogFixtures($organizationId);
+        $org = Organization::query()->findOrFail($organizationId);
+        $originalMode = $org->product_catalogue_mode;
+        $org->forceFill(['product_catalogue_mode' => 'style_size'])->save();
+
+        try {
+            $task = BackgroundTask::createPending('product_import', $organizationId, (int) $admin->id, [
+                'rows' => [
+                    [
+                        'product_name' => 'Fleece Jacket',
+                        'size_label' => '24',
+                        'style_code' => 'FLEECE',
+                        'category_name' => $category->category_name,
+                        'subcategory_name' => $subcategory->subcategory_name,
+                        'measure_name' => $uom->full_name,
+                        'unit_price' => 2500,
+                        'quantity' => 4,
+                        'catalog_scope' => 'branch',
+                        'branch_id' => (int) $admin->branch_id,
+                    ],
+                    [
+                        'product_name' => 'Fleece Jacket',
+                        'size' => '26',
+                        'style_code' => 'FLEECE',
+                        'category_name' => $category->category_name,
+                        'subcategory_name' => $subcategory->subcategory_name,
+                        'measure_name' => $uom->full_name,
+                        'unit_price' => 2500,
+                        'stock_in_shop' => 5,
+                        'catalog_scope' => 'branch',
+                        'branch_id' => (int) $admin->branch_id,
+                    ],
+                    [
+                        'product_name' => 'Fleece Jacket',
+                        'size_label' => '24',
+                        'style_code' => 'FLEECE',
+                        'category_name' => $category->category_name,
+                        'subcategory_name' => $subcategory->subcategory_name,
+                        'measure_name' => $uom->full_name,
+                        'unit_price' => 2500,
+                        'quantity' => 9,
+                        'catalog_scope' => 'branch',
+                        'branch_id' => (int) $admin->branch_id,
+                    ],
+                    [
+                        'product_name' => 'Track suits',
+                        'category_name' => $category->category_name,
+                        'subcategory_name' => $subcategory->subcategory_name,
+                        'measure_name' => $uom->full_name,
+                        'unit_price' => 3200,
+                        'catalog_scope' => 'branch',
+                        'branch_id' => (int) $admin->branch_id,
+                    ],
+                ],
+            ]);
+
+            $this->app->call([new ImportProductsJob($task->id), 'handle']);
+
+            $task->refresh();
+            $this->assertSame('completed', $task->status, json_encode($task->result));
+            $this->assertSame(2, $task->result['created'] ?? null);
+            $this->assertSame(1, $task->result['skipped'] ?? null);
+            $this->assertSame(1, $task->result['failed'] ?? null);
+
+            $size24 = Product::query()
+                ->where('organization_id', $organizationId)
+                ->where('product_code', 'FLEECE-24')
+                ->firstOrFail();
+            $size26 = Product::query()
+                ->where('organization_id', $organizationId)
+                ->where('product_code', 'FLEECE-26')
+                ->firstOrFail();
+
+            $this->assertSame('Fleece Jacket', $size24->product_name);
+            $this->assertSame('FLEECE', $size24->style_code);
+            $this->assertSame('24', $size24->size_label);
+            $this->assertTrue((bool) $size24->manage_stock);
+            $this->assertSame('26', $size26->size_label);
+            $this->assertSame('FLEECE', $size26->style_code);
+            $this->assertSame(2500.0, (float) $size24->unit_price);
+            $this->assertSame(2500.0, (float) $size26->unit_price);
+
+            $this->assertSame(
+                2,
+                Product::query()
+                    ->where('organization_id', $organizationId)
+                    ->where('product_name', 'Fleece Jacket')
+                    ->count(),
+            );
+        } finally {
+            $org->forceFill(['product_catalogue_mode' => $originalMode])->save();
+        }
+    }
+
     public function test_product_import_strips_legacy_nn_suffix_and_matches_piece_unit(): void
     {
         $admin = User::query()->where('username', 'admin')->firstOrFail();

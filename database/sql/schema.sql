@@ -42,6 +42,7 @@ CREATE TABLE organizations (
     org_name        VARCHAR(200)  NOT NULL,
     business_type   VARCHAR(100),
     business_category VARCHAR(20) NOT NULL DEFAULT 'other',
+    product_catalogue_mode VARCHAR(20) NOT NULL DEFAULT 'standard',
     billing_cycle_preference VARCHAR(16) NOT NULL DEFAULT 'both',
     org_email       VARCHAR(200)  NOT NULL,
     primary_tel     VARCHAR(45)   NOT NULL,
@@ -313,6 +314,8 @@ CREATE TABLE products (
     id                      INT           PRIMARY KEY AUTO_INCREMENT,
     product_code            VARCHAR(200)  NOT NULL,
     product_name            VARCHAR(200)  NOT NULL,
+    style_code              VARCHAR(80)   NULL,
+    size_label              VARCHAR(40)   NULL,
     subcategory_id          INT           NOT NULL,
     unit_id                 INT           NOT NULL,
     unit_price              FLOAT         NULL,
@@ -355,7 +358,8 @@ CREATE TABLE products (
     INDEX idx_product_code (product_code),
     INDEX idx_subcategory_id (subcategory_id),
     INDEX idx_deleted_at   (deleted_at),
-    INDEX idx_products_org_branch (organization_id, branch_id)
+    INDEX idx_products_org_branch (organization_id, branch_id),
+    INDEX products_org_style_code_idx (organization_id, style_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 DROP TABLE IF EXISTS retail_package_settings;

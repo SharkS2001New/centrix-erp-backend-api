@@ -36,13 +36,16 @@ class RoleTemplateTest extends TestCase
                     'pos.terminal.view',
                     'pos.checkout.create',
                     'sales.collect_payment.create',
+                    'centrix_as_mobile.app.access',
+                    'centrix_as_mobile.sales_card.view',
+                    'centrix_as_mobile.sales_card.create',
                 ])
                 ->whereIn('id', function ($query) use ($cashier) {
                     $query->select('permission_id')
                         ->from('role_permissions')
                         ->where('role_id', $cashier->id);
                 })
-                ->count() === 3,
+                ->count() === 6,
         );
     }
 
@@ -68,7 +71,7 @@ class RoleTemplateTest extends TestCase
             ->where('permission_code', 'like', 'centrix_as_mobile.%_card.view')
             ->pluck('id');
         $this->assertCount(20, $cardPermissionIds);
-        foreach (['Centrix AS Mobile Operator', 'Hotel Cashier', 'Hotel Manager'] as $roleName) {
+        foreach (['Centrix AS Mobile Operator', 'Hotel Manager', 'Branch Manager'] as $roleName) {
             $template = Role::query()->where('role_name', $roleName)->firstOrFail();
             $this->assertSame(
                 18,
@@ -78,7 +81,35 @@ class RoleTemplateTest extends TestCase
                     ->count(),
                 "$roleName should receive common Centrix AS Mobile cards without Spa-only cards.",
             );
+            $createCount = DB::table('role_permissions')
+                ->where('role_id', $template->id)
+                ->whereIn(
+                    'permission_id',
+                    Permission::query()
+                        ->where('permission_code', 'like', 'centrix_as_mobile.%_card.create')
+                        ->pluck('id'),
+                )
+                ->count();
+            $this->assertGreaterThan(
+                10,
+                $createCount,
+                "$roleName should receive Centrix AS Mobile create actions, not view-only.",
+            );
         }
+
+        $hotelCashier = Role::query()->where('role_name', 'Hotel Cashier')->firstOrFail();
+        $this->assertDatabaseHas('role_permissions', [
+            'role_id' => $hotelCashier->id,
+            'permission_id' => $permissionIds->first(),
+        ]);
+        $this->assertGreaterThan(
+            0,
+            DB::table('role_permissions')
+                ->where('role_id', $hotelCashier->id)
+                ->whereIn('permission_id', $cardPermissionIds)
+                ->count(),
+            'Hotel Cashier should receive Centrix AS Mobile card view permissions.',
+        );
 
         $spaOperator = Role::query()->where('role_name', 'SPA Mobile Operator')->firstOrFail();
         $spaCardPermissionIds = Permission::query()

@@ -142,6 +142,19 @@ class PublicSelfServePlansController extends Controller
             );
         }
 
+        $yearlyBilling = strtolower(trim((string) ($plan->yearly_billing ?: 'one_time')));
+        $installmentInterval = $plan->installment_interval_months !== null
+            ? (int) $plan->installment_interval_months
+            : null;
+        $installmentAmount = $plan->installment_amount !== null
+            ? round((float) $plan->installment_amount, 2)
+            : null;
+
+        // Yearly toggle amount: prefer published yearly_price, else monthly × 12 (with duration discount).
+        $yearlyCharge = $yearly !== null && $yearly > 0
+            ? $yearly
+            : ($annualQuote !== null ? $annualQuote['amount'] : null);
+
         return [
             'id' => (int) $plan->id,
             'name' => (string) $plan->name,
@@ -149,10 +162,16 @@ class PublicSelfServePlansController extends Controller
             'currency' => (string) ($plan->currency ?: 'KES'),
             'interval' => $interval,
             'monthly_price' => $monthly,
-            'yearly_price' => $yearly,
+            'yearly_price' => $yearlyCharge,
+            'published_yearly_price' => $yearly,
             'annual_price' => $annualQuote !== null ? $annualQuote['amount'] : $yearly,
-            'annual_gross' => $annualQuote !== null ? $annualQuote['gross'] : $yearly,
+            'annual_gross' => $annualQuote !== null ? $annualQuote['gross'] : ($yearlyCharge !== null ? round($yearlyCharge, 2) : null),
             'annual_discount' => $annualQuote !== null ? $annualQuote['discount'] : 0,
+            'yearly_billing' => $yearlyBilling !== '' ? $yearlyBilling : 'one_time',
+            'renewal_price' => $plan->renewal_price !== null ? round((float) $plan->renewal_price, 2) : null,
+            'renewal_enabled' => (bool) ($plan->renewal_enabled ?? true),
+            'installment_interval_months' => $installmentInterval,
+            'installment_amount' => $installmentAmount,
             'industry' => $industry,
             'trial_profile_keys' => is_array($plan->trial_profile_keys) ? array_values($plan->trial_profile_keys) : [],
             'setup_profile_keys' => is_array($plan->setup_profile_keys) ? array_values($plan->setup_profile_keys) : [],

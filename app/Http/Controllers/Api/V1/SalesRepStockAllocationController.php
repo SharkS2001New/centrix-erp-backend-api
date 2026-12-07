@@ -288,7 +288,7 @@ class SalesRepStockAllocationController extends Controller
             'user_id' => ['nullable', 'integer', 'min:1'],
             'product_code' => ['nullable', 'string', 'max:100'],
             'stock_location' => ['nullable', 'in:shop,store'],
-            'movement_type' => ['nullable', 'in:allocation,release,sale_debit,sale_reversal'],
+            'movement_type' => ['nullable', 'in:allocation,release,sale_debit,sale_reversal,transfer_in,transfer_out'],
             'date_from' => ['nullable', 'date'],
             'date_to' => ['nullable', 'date'],
             'from_date' => ['nullable', 'date'],

@@ -116,6 +116,7 @@ use App\Http\Controllers\Api\V1\PosCatalogPricingController;
 use App\Http\Controllers\Api\V1\PositionController;
 use App\Http\Controllers\Api\V1\PriceHistoryController;
 use App\Http\Controllers\Api\V1\ProductController;
+use App\Http\Controllers\Api\V1\ProductStyleController;
 use App\Http\Controllers\Api\V1\RemoteImageController;
 use App\Http\Controllers\Api\V1\CustomerImportController;
 use App\Http\Controllers\Api\V1\ProductImportController;
@@ -195,6 +196,7 @@ Route::prefix('v1')->group(function () {
             Route::get('device-status', [CompanyMobileAttendanceController::class, 'deviceStatus']);
             Route::get('branches', [CompanyMobileAttendanceController::class, 'branches']);
             Route::get('config', [CompanyMobileAttendanceController::class, 'config']);
+            Route::post('claim', [CompanyMobileAttendanceController::class, 'claim']);
         });
         Route::middleware('throttle:company-mobile-attendance')->group(function () {
             Route::get('employees', [CompanyMobileAttendanceController::class, 'employees']);
@@ -1432,6 +1434,10 @@ Route::prefix('v1')->group(function () {
                     ->parameters(['attendance-mobile-devices' => 'id'])
                     ->names('admin.org.attendance-mobile-devices');
                 Route::post(
+                    'attendance-mobile-devices/{id}/reissue-pairing',
+                    [AttendanceMobileDeviceController::class, 'reissuePairing']
+                )->whereNumber('id');
+                Route::post(
                     'attendance-clock-devices/{id}/agent-package',
                     [AttendanceClockDeviceController::class, 'issueAgentPackage']
                 );
@@ -1583,6 +1589,24 @@ Route::prefix('v1')->group(function () {
             Route::get('products/group-counts', [ProductController::class, 'groupCounts'])
                 ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view']);
             Route::get('products/generate-code', [ProductController::class, 'generateCode'])
+                ->middleware(['erp.permission:products.manage']);
+            Route::get('product-styles/options', [ProductStyleController::class, 'options'])
+                ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|products.manage']);
+            Route::get('product-styles', [ProductStyleController::class, 'index'])
+                ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|products.manage']);
+            Route::post('product-styles', [ProductStyleController::class, 'store'])
+                ->middleware(['erp.permission:products.manage']);
+            Route::get('product-styles/{styleCode}', [ProductStyleController::class, 'show'])
+                ->where('styleCode', '[A-Za-z0-9\-_]+')
+                ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|products.manage']);
+            Route::get('product-styles/{styleCode}/sizes', [ProductStyleController::class, 'sizes'])
+                ->where('styleCode', '[A-Za-z0-9\-_]+')
+                ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|products.manage']);
+            Route::put('product-styles/{styleCode}', [ProductStyleController::class, 'update'])
+                ->where('styleCode', '[A-Za-z0-9\-_]+')
+                ->middleware(['erp.permission:products.manage']);
+            Route::delete('product-styles/{styleCode}', [ProductStyleController::class, 'destroy'])
+                ->where('styleCode', '[A-Za-z0-9\-_]+')
                 ->middleware(['erp.permission:products.manage']);
             Route::post('products/assign-unassigned-branch', [BranchStockTransferController::class, 'assignUnassignedProducts'])
                 ->middleware(['erp.permission:products.manage']);
@@ -2133,6 +2157,10 @@ Route::prefix('v1')->group(function () {
                 ->parameters(['attendance-mobile-devices' => 'id'])
                 ->middlewareFor(['index', 'show'], ['erp.permission:hr.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:hr.manage']);
+            Route::post(
+                'attendance-mobile-devices/{id}/reissue-pairing',
+                [AttendanceMobileDeviceController::class, 'reissuePairing']
+            )->whereNumber('id')->middleware('erp.permission:hr.manage');
             Route::apiResource('organization-holidays', OrganizationHolidayController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:hr.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:hr.manage']);

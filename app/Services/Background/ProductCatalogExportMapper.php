@@ -135,9 +135,15 @@ class ProductCatalogExportMapper implements ListExportRowMapper
 
         $sellOnRetail = $product['sell_on_retail'] ?? false;
 
+        $productName = (string) ($product['product_name'] ?? '');
+        $sizeLabel = trim((string) ($product['size_label'] ?? ''));
+        $styleCode = trim((string) ($product['style_code'] ?? ''));
+
         return [
             'product_code' => $product['product_code'] ?? '',
-            'product_name' => $product['product_name'] ?? '',
+            'product_name' => $productName,
+            'style_code' => $styleCode,
+            'size_label' => $sizeLabel,
             'category_name' => $product['category_name'] ?? ($cat?->category_name ?? 'Uncategorised'),
             'subcategory_name' => $product['subcategory_name'] ?? ($sub?->subcategory_name ?? 'General'),
             'unit_price' => $product['unit_price'] ?? '',

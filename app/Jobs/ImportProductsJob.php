@@ -17,6 +17,7 @@ use App\Models\Vat;
 use App\Services\Auth\UserAccessService;
 use App\Services\Background\BackgroundTaskService;
 use App\Services\Catalog\ProductCatalogScopeService;
+use App\Services\Catalog\ProductStyleCatalogueService;
 use App\Services\Erp\IndustryRegistry;
 use App\Services\Inventory\OpeningStockService;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -58,6 +59,8 @@ class ImportProductsJob implements ShouldQueue
 
             $organizationId = $this->importOrganizationId($task, $user);
             $organization = Organization::query()->findOrFail($organizationId);
+            $styles = app(ProductStyleCatalogueService::class);
+            $styleSizeCatalogue = $styles->isStyleSizeMode($organization);
             $hospitality = IndustryRegistry::industryForProfile(
                 (string) ($organization->deployment_profile ?? ''),
             ) === 'hospitality';
@@ -71,6 +74,8 @@ class ImportProductsJob implements ShouldQueue
             $total = count($rows);
             $seenCodes = [];
             $seenNames = [];
+            $seenStyleSizes = [];
+            $styleCodeByName = [];
 
             foreach ($rows as $index => $row) {
                 if (($index + 1) % 5 === 0) {
@@ -82,9 +87,14 @@ class ImportProductsJob implements ShouldQueue
                 }
 
                 try {
-                    $body = $this->normalizeRow($row, $organizationId, $hospitality);
+                    $body = $this->normalizeRow($row, $organizationId, $hospitality, $styleSizeCatalogue);
                     if (! $body['product_name'] || ! $body['subcategory_id'] || ! $body['unit_id']) {
                         throw new \InvalidArgumentException($this->missingRequiredFieldsMessage($body, $row));
+                    }
+                    if ($styleSizeCatalogue && trim((string) ($body['size_label'] ?? '')) === '') {
+                        throw new \InvalidArgumentException(
+                            'Size is required for style & size catalogue imports (column: Size).'
+                        );
                     }
 
                     $body = $this->applyCatalogScope($body, $row, $user, $organizationId, $catalogScope, $access);
@@ -94,11 +104,27 @@ class ImportProductsJob implements ShouldQueue
                         $body['branch_id'] = null;
                     }
 
+                    if ($styleSizeCatalogue) {
+                        $body = $this->applyStyleSizeFields($body, $row, $organizationId, $styles, $styleCodeByName);
+                    }
+
                     $codeKey = strtolower(trim((string) ($body['product_code'] ?? '')));
                     $nameKey = strtolower(trim((string) $body['product_name']));
-                    $nameScopeKey = $nameKey.'|'.($catalogBranchId ?? 'org');
+                    $sizeKey = strtolower(trim((string) ($body['size_label'] ?? '')));
+                    $styleKey = strtolower(trim((string) ($body['style_code'] ?? '')));
+                    $nameScopeKey = $styleSizeCatalogue
+                        ? $nameKey.'|'.$sizeKey.'|'.($catalogBranchId ?? 'org')
+                        : $nameKey.'|'.($catalogBranchId ?? 'org');
+                    $styleSizeScopeKey = $styleKey !== '' && $sizeKey !== ''
+                        ? $styleKey.'|'.$sizeKey.'|'.($catalogBranchId ?? 'org')
+                        : null;
 
                     if ($codeKey !== '' && isset($seenCodes[$codeKey])) {
+                        $skipped++;
+
+                        continue;
+                    }
+                    if ($styleSizeScopeKey !== null && isset($seenStyleSizes[$styleSizeScopeKey])) {
                         $skipped++;
 
                         continue;
@@ -115,9 +141,14 @@ class ImportProductsJob implements ShouldQueue
                         $nameKey,
                         $catalogBranchId,
                         $allowDuplicateProductNames,
+                        $styleSizeCatalogue ? $styleKey : null,
+                        $styleSizeCatalogue ? $sizeKey : null,
                     )) {
                         if ($codeKey !== '') {
                             $seenCodes[$codeKey] = true;
+                        }
+                        if ($styleSizeScopeKey !== null) {
+                            $seenStyleSizes[$styleSizeScopeKey] = true;
                         }
                         if (! $allowDuplicateProductNames) {
                             $seenNames[$nameScopeKey] = true;
@@ -128,15 +159,29 @@ class ImportProductsJob implements ShouldQueue
                     }
 
                     if ($codeKey === '') {
-                        $body['product_code'] = Product::generateNextProductCode($organizationId);
+                        $body['product_code'] = $styleSizeCatalogue && ! empty($body['style_code']) && ! empty($body['size_label'])
+                            ? $styles->skuForSize((string) $body['style_code'], (string) $body['size_label'])
+                            : Product::generateNextProductCode($organizationId);
                         $codeKey = strtolower(trim((string) $body['product_code']));
+                        if (
+                            Product::withTrashed()
+                                ->where('organization_id', $organizationId)
+                                ->whereRaw('LOWER(TRIM(product_code)) = ?', [$codeKey])
+                                ->exists()
+                        ) {
+                            $body['product_code'] = Product::generateNextProductCode($organizationId);
+                            $codeKey = strtolower(trim((string) $body['product_code']));
+                        }
                     }
 
                     $body['organization_id'] = $organizationId;
                     $body['created_by'] = (int) $user->id;
+                    if ($styleSizeCatalogue && ! array_key_exists('manage_stock', $body)) {
+                        $body['manage_stock'] = true;
+                    }
 
                     unset($body['stock_in_shop'], $body['stock_in_store']);
-                    $openingShop = (float) ($row['stock_in_shop'] ?? $row['outlet_stock'] ?? 0);
+                    $openingShop = (float) ($row['stock_in_shop'] ?? $row['outlet_stock'] ?? $row['quantity'] ?? 0);
                     $openingStore = (float) ($row['stock_in_store'] ?? $row['storeroom_stock'] ?? 0);
                     $openingBranchId = $this->resolveOpeningBranchId($row, $user, $organizationId, $access, $catalogBranchId);
 
@@ -150,6 +195,9 @@ class ImportProductsJob implements ShouldQueue
                     }
                     if ($codeKey !== '') {
                         $seenCodes[$codeKey] = true;
+                    }
+                    if ($styleSizeScopeKey !== null) {
+                        $seenStyleSizes[$styleSizeScopeKey] = true;
                     }
                     if (! $allowDuplicateProductNames) {
                         $seenNames[$nameScopeKey] = true;
@@ -221,6 +269,8 @@ class ImportProductsJob implements ShouldQueue
         string $nameKey,
         ?int $catalogBranchId,
         bool $allowDuplicateProductNames = false,
+        ?string $styleKey = null,
+        ?string $sizeKey = null,
     ): bool {
         if ($codeKey !== '') {
             $byCode = Product::withTrashed()
@@ -232,8 +282,40 @@ class ImportProductsJob implements ShouldQueue
             }
         }
 
+        if ($styleKey && $sizeKey) {
+            $byStyleSize = Product::query()
+                ->where('organization_id', $organizationId)
+                ->whereRaw('LOWER(TRIM(style_code)) = ?', [$styleKey])
+                ->whereRaw('LOWER(TRIM(size_label)) = ?', [$sizeKey]);
+            if ($catalogBranchId !== null) {
+                $byStyleSize->where(function ($query) use ($catalogBranchId) {
+                    $query->whereNull('branch_id')
+                        ->orWhere('branch_id', $catalogBranchId);
+                });
+            }
+            if ($byStyleSize->exists()) {
+                return true;
+            }
+        }
+
         if ($allowDuplicateProductNames || $nameKey === '') {
             return false;
+        }
+
+        // Style & size: same product name may repeat across sizes — only block same name+size.
+        if ($sizeKey) {
+            $byNameSize = Product::query()
+                ->where('organization_id', $organizationId)
+                ->whereRaw('LOWER(TRIM(product_name)) = ?', [$nameKey])
+                ->whereRaw('LOWER(TRIM(size_label)) = ?', [$sizeKey]);
+            if ($catalogBranchId !== null) {
+                $byNameSize->where(function ($query) use ($catalogBranchId) {
+                    $query->whereNull('branch_id')
+                        ->orWhere('branch_id', $catalogBranchId);
+                });
+            }
+
+            return $byNameSize->exists();
         }
 
         $byName = Product::query()
@@ -251,11 +333,78 @@ class ImportProductsJob implements ShouldQueue
         return $byName->exists();
     }
 
+    /**
+     * @param  array<string, mixed>  $body
+     * @param  array<string, mixed>  $row
+     * @param  array<string, string>  $styleCodeByName
+     * @return array<string, mixed>
+     */
+    protected function applyStyleSizeFields(
+        array $body,
+        array $row,
+        int $organizationId,
+        ProductStyleCatalogueService $styles,
+        array &$styleCodeByName,
+    ): array {
+        $size = trim((string) ($body['size_label'] ?? ''));
+        $name = trim((string) ($body['product_name'] ?? ''));
+        $nameKey = strtolower($name);
+
+        $styleCode = strtoupper(trim((string) ($body['style_code'] ?? '')));
+        if ($styleCode === '') {
+            if (isset($styleCodeByName[$nameKey])) {
+                $styleCode = $styleCodeByName[$nameKey];
+            } else {
+                $existing = Product::query()
+                    ->where('organization_id', $organizationId)
+                    ->whereRaw('LOWER(TRIM(product_name)) = ?', [$nameKey])
+                    ->whereNotNull('style_code')
+                    ->where('style_code', '!=', '')
+                    ->value('style_code');
+                if (is_string($existing) && trim($existing) !== '') {
+                    $styleCode = strtoupper(trim($existing));
+                } else {
+                    $prefix = trim((string) ($row['product_code_prefix'] ?? $row['style_prefix'] ?? ''));
+                    $raw = preg_replace('/[^A-Z0-9]+/', '', strtoupper($prefix !== '' ? $prefix : $name)) ?: 'STYLE';
+                    $base = substr($raw, 0, 12);
+                    $candidate = $base;
+                    $n = 1;
+                    while (
+                        Product::query()
+                            ->where('organization_id', $organizationId)
+                            ->where('style_code', $candidate)
+                            ->whereRaw('LOWER(TRIM(product_name)) != ?', [$nameKey])
+                            ->exists()
+                    ) {
+                        $n++;
+                        $candidate = substr($base, 0, 10).$n;
+                    }
+                    $styleCode = $candidate;
+                }
+                $styleCodeByName[$nameKey] = $styleCode;
+            }
+        } else {
+            $styleCodeByName[$nameKey] = $styleCode;
+        }
+
+        $body['style_code'] = $styleCode;
+        $body['size_label'] = $size;
+        if (trim((string) ($body['product_code'] ?? '')) === '') {
+            $body['product_code'] = $styles->skuForSize($styleCode, $size);
+        }
+
+        return $body;
+    }
+
     /** @param array<string, mixed> $row
      * @return array<string, mixed>
      */
-    protected function normalizeRow(array $row, int $organizationId, bool $hospitality = false): array
-    {
+    protected function normalizeRow(
+        array $row,
+        int $organizationId,
+        bool $hospitality = false,
+        bool $styleSizeCatalogue = false,
+    ): array {
         $body = [
             'product_code' => trim((string) ($row['product_code'] ?? '')),
             'product_name' => trim((string) ($row['product_name'] ?? '')),
@@ -263,6 +412,20 @@ class ImportProductsJob implements ShouldQueue
             'unit_id' => (int) ($row['unit_id'] ?? 0),
             'unit_price' => (float) ($row['unit_price'] ?? 0),
         ];
+
+        if ($styleSizeCatalogue) {
+            $size = trim((string) (
+                $row['size_label']
+                ?? $row['size']
+                ?? $row['Size']
+                ?? ''
+            ));
+            $body['size_label'] = $size;
+            $styleCode = trim((string) ($row['style_code'] ?? $row['style'] ?? ''));
+            if ($styleCode !== '') {
+                $body['style_code'] = strtoupper($styleCode);
+            }
+        }
 
         $this->resolveForeignKeys($body, $row, $organizationId);
 
@@ -472,6 +635,9 @@ class ImportProductsJob implements ShouldQueue
         $parts = [];
         if (trim((string) ($body['product_name'] ?? '')) === '') {
             $parts[] = 'product_name is empty';
+        }
+        if (array_key_exists('size_label', $body) && trim((string) ($body['size_label'] ?? '')) === '') {
+            $parts[] = 'size is empty (required for style & size catalogue)';
         }
         if ((int) ($body['subcategory_id'] ?? 0) <= 0) {
             $sub = trim((string) ($row['subcategory_name'] ?? ''));

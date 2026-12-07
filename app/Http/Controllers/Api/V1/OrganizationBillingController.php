@@ -28,6 +28,7 @@ class OrganizationBillingController extends Controller
 
         if ($request->boolean('payment_options')) {
             $licencePayments = app(\App\Services\Platform\PlatformPaybillLicenceService::class);
+            $paybill = $licencePayments->instructionsFor($org, null);
 
             return response()->json([
                 'data' => [
@@ -36,7 +37,12 @@ class OrganizationBillingController extends Controller
                     'policy' => $policy->current(),
                     'equity' => $licencePayments->equityInstructionsFor($org),
                     'payment_methods' => $licencePayments->paymentMethodsFor($org),
-                    'paybill' => $licencePayments->instructionsFor($org, null),
+                    'paybill' => $paybill,
+                    // Org admin / primary phone used as the default STK charge number.
+                    'suggested_phone' => is_array($paybill)
+                        ? ($paybill['account_phone'] ?? $org->primary_tel)
+                        : $org->primary_tel,
+                    'plans' => $this->catalogue($org),
                 ],
             ]);
         }
@@ -235,25 +241,48 @@ class OrganizationBillingController extends Controller
             });
         }
 
-        return $query->get()->map(fn (PlatformPlan $plan) => [
-            'id' => $plan->id,
-            'name' => $plan->name,
-            'description' => $plan->description,
-            'interval' => $plan->interval,
-            'currency' => $plan->currency ?: 'KES',
-            'monthly_price' => $plan->monthly_price !== null ? (float) $plan->monthly_price : null,
-            'yearly_price' => $plan->yearly_price !== null ? (float) $plan->yearly_price : null,
-            'yearly_billing' => $plan->yearly_billing,
-            'renewal_price' => $plan->renewal_price !== null ? (float) $plan->renewal_price : null,
-            'renewal_enabled' => (bool) ($plan->renewal_enabled ?? true),
-            'installment_interval_months' => $plan->installment_interval_months,
-            'installment_amount' => $plan->installment_amount !== null ? (float) $plan->installment_amount : null,
-            'features' => collect(is_array($plan->feature_details) ? $plan->feature_details : [])
-                ->map(fn ($row) => is_array($row) ? trim((string) ($row['label'] ?? '')) : '')
-                ->filter()
-                ->values()
-                ->all(),
-            'modules' => array_values($plan->workspace_keys ?? []),
-        ])->all();
+        $discount = app(\App\Services\Platform\PlatformPaybillLicenceService::class)->durationDiscount();
+
+        return $query->get()->map(function (PlatformPlan $plan) use ($discount) {
+            $monthly = $plan->monthly_price !== null ? (float) $plan->monthly_price : null;
+            $yearly = $plan->yearly_price !== null ? (float) $plan->yearly_price : null;
+            $annualQuote = null;
+            if ($monthly !== null && $monthly > 0) {
+                $annualQuote = \App\Services\Platform\PlatformPaybillLicenceService::quoteMonths(
+                    $monthly,
+                    12,
+                    (int) $discount['min_months'],
+                    (float) $discount['percent'],
+                );
+            }
+            $yearlyCharge = $yearly !== null && $yearly > 0
+                ? $yearly
+                : ($annualQuote !== null ? (float) $annualQuote['amount'] : null);
+
+            return [
+                'id' => $plan->id,
+                'name' => $plan->name,
+                'description' => $plan->description,
+                'interval' => $plan->interval,
+                'currency' => $plan->currency ?: 'KES',
+                'monthly_price' => $monthly,
+                'yearly_price' => $yearlyCharge,
+                'published_yearly_price' => $yearly,
+                'annual_price' => $annualQuote !== null ? (float) $annualQuote['amount'] : $yearly,
+                'yearly_billing' => $plan->yearly_billing ?: 'one_time',
+                'renewal_price' => $plan->renewal_price !== null ? (float) $plan->renewal_price : null,
+                'renewal_enabled' => (bool) ($plan->renewal_enabled ?? true),
+                'installment_interval_months' => $plan->installment_interval_months,
+                'installment_amount' => $plan->installment_amount !== null ? (float) $plan->installment_amount : null,
+                'discount_percent' => (float) $discount['percent'],
+                'discount_min_months' => (int) $discount['min_months'],
+                'features' => collect(is_array($plan->feature_details) ? $plan->feature_details : [])
+                    ->map(fn ($row) => is_array($row) ? trim((string) ($row['label'] ?? '')) : '')
+                    ->filter()
+                    ->values()
+                    ->all(),
+                'modules' => array_values($plan->workspace_keys ?? []),
+            ];
+        })->all();
     }
 }

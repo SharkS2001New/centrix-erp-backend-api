@@ -789,9 +789,22 @@ class OrganizationLicenseService
             return null;
         }
         if ($yearlyMode === 'installments') {
-            $amount = (float) ($plan?->installment_amount ?? 0);
+            // First year still being paid in installments → charge the installment amount.
+            // After the yearly plan price is fully paid → use the org renewal amount.
+            if (! $this->installmentYearFullyPaid($subscription)) {
+                $amount = (float) ($plan?->installment_amount ?? 0);
 
-            return $amount > 0 ? round($amount, 2) : null;
+                return $amount > 0 ? round($amount, 2) : null;
+            }
+
+            $saved = (float) ($subscription->renewal_price ?? 0);
+            if ($saved > 0) {
+                return round($saved, 2);
+            }
+
+            $postYear = (float) ($plan?->renewal_price ?? 0);
+
+            return $postYear > 0 ? round($postYear, 2) : null;
         }
 
         $saved = (float) ($subscription->renewal_price ?? 0);
@@ -815,10 +828,71 @@ class OrganizationLicenseService
         }
 
         if (strtolower((string) $subscription->plan?->yearly_billing) === 'installments') {
+            if ($this->installmentYearFullyPaid($subscription)) {
+                return 12;
+            }
+
             return max(1, (int) ($subscription->plan?->installment_interval_months ?? 1));
         }
 
         return $this->billingCycle($subscription) === 'yearly' ? 12 : 1;
+    }
+
+    /** Total KES expected for a full installment year (published yearly price or amount × count). */
+    public function installmentYearTarget(?\App\Models\PlatformPlan $plan): float
+    {
+        if (! $plan) {
+            return 0;
+        }
+
+        $yearly = (float) ($plan->yearly_price ?? 0);
+        if ($yearly > 0) {
+            return round($yearly, 2);
+        }
+
+        $interval = max(1, (int) ($plan->installment_interval_months ?? 1));
+        $amount = (float) ($plan->installment_amount ?? 0);
+        $count = max(1, (int) round(12 / $interval));
+
+        return round($amount * $count, 2);
+    }
+
+    /** Sum of applied installment payments toward the current installment year. */
+    public function installmentAmountPaidTowardYear(?PlatformSubscription $subscription): float
+    {
+        if (! $subscription || ! Schema::hasTable('platform_licence_payments')) {
+            return 0;
+        }
+
+        $since = $subscription->current_period_start
+            ? $subscription->current_period_start->copy()->subDays(370)
+            : now()->subDays(400);
+
+        return round((float) \App\Models\PlatformLicencePayment::query()
+            ->where('organization_id', $subscription->organization_id)
+            ->where('product', 'installment')
+            ->where('status', 'applied')
+            ->where('created_at', '>=', $since)
+            ->sum('amount_applied'), 2);
+    }
+
+    public function installmentYearFullyPaid(?PlatformSubscription $subscription): bool
+    {
+        if (! $subscription) {
+            return false;
+        }
+
+        $plan = $subscription->plan;
+        if (strtolower((string) ($plan?->yearly_billing ?? '')) !== 'installments') {
+            return false;
+        }
+
+        $target = $this->installmentYearTarget($plan);
+        if ($target <= 0) {
+            return false;
+        }
+
+        return ($this->installmentAmountPaidTowardYear($subscription) + 0.01) >= $target;
     }
 
     /** Next period end from start + plan interval (yearly/annual → +1 calendar year). */

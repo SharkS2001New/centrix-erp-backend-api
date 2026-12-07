@@ -36,9 +36,10 @@ class WhatsAppWebhookSignatureValidatorTest extends TestCase
         $this->assertFalse($validator->isValid($request));
     }
 
-    public function test_skips_validation_when_secret_not_configured(): void
+    public function test_skips_validation_when_secret_not_configured_outside_production(): void
     {
         config(['whatsapp.app_secret' => null]);
+        $this->app['env'] = 'testing';
 
         $request = Request::create('/webhooks/whatsapp', 'POST');
 
@@ -46,5 +47,17 @@ class WhatsAppWebhookSignatureValidatorTest extends TestCase
 
         $this->assertFalse($validator->isConfigured());
         $this->assertTrue($validator->isValid($request));
+    }
+
+    public function test_rejects_unsigned_webhook_in_production_when_secret_missing(): void
+    {
+        config(['whatsapp.app_secret' => null]);
+        $this->app['env'] = 'production';
+
+        $request = Request::create('/webhooks/whatsapp', 'POST');
+
+        $validator = new WhatsAppWebhookSignatureValidator;
+
+        $this->assertFalse($validator->isValid($request));
     }
 }

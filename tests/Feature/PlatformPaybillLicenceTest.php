@@ -154,6 +154,74 @@ class PlatformPaybillLicenceTest extends TestCase
         $this->assertSame(5000.0, (float) $renewal->amount);
     }
 
+    public function test_installment_year_fully_paid_switches_renewal_to_org_renewal_amount(): void
+    {
+        [$org, $plan] = $this->seedLicensedOrg('INSTALLFULL', '0712000155', '2026-09-01');
+        $plan->update([
+            'self_serve' => true,
+            'interval' => 'annual',
+            'yearly_billing' => 'installments',
+            'yearly_price' => 10000,
+            'installment_interval_months' => 6,
+            'installment_amount' => 5000,
+            'renewal_price' => 8000,
+            'renewal_enabled' => true,
+        ]);
+        $this->configurePaybill();
+
+        $service = app(PlatformPaybillLicenceService::class);
+        $licenses = app(\App\Services\Platform\OrganizationLicenseService::class);
+
+        $service->startCheckout($org, $plan, 6, null, 'installment');
+        $service->acceptC2b($this->payload('INSTALLFULL-1', 5000, 'INSTALLFULL'));
+        $subscription = PlatformSubscription::query()->where('organization_id', $org->id)->firstOrFail();
+        $this->assertFalse($licenses->installmentYearFullyPaid($subscription->fresh(['plan'])));
+        $this->assertSame(5000.0, (float) $licenses->renewalAmount($subscription->fresh(['plan'])));
+
+        $service->startCheckout($org, $plan, 6, null, 'installment');
+        $service->acceptC2b($this->payload('INSTALLFULL-2', 5000, 'INSTALLFULL'));
+        $subscription = $subscription->fresh(['plan']);
+
+        $this->assertTrue($licenses->installmentYearFullyPaid($subscription));
+        $this->assertSame(8000.0, (float) $subscription->renewal_price);
+        $this->assertSame(8000.0, (float) $licenses->renewalAmount($subscription));
+
+        $renewal = $service->startRenewalCheckout($org);
+        $this->assertSame(12, (int) $renewal->months);
+        $this->assertSame(8000.0, (float) $renewal->amount);
+    }
+
+    public function test_yearly_checkout_without_yearly_price_uses_monthly_times_twelve(): void
+    {
+        [$org, $plan] = $this->seedLicensedOrg('YEARLYX12', '0712000156', '2026-09-01');
+        $plan->update([
+            'self_serve' => true,
+            'interval' => 'monthly',
+            'monthly_price' => 2000,
+            'yearly_price' => null,
+            'yearly_billing' => 'one_time',
+        ]);
+        $this->configurePaybill();
+
+        $checkout = app(PlatformPaybillLicenceService::class)
+            ->startCheckout($org, $plan, 12, null, 'yearly');
+
+        $this->assertSame(12, (int) $checkout->months);
+        $this->assertGreaterThanOrEqual(2000 * 12 * 0.5, (float) $checkout->amount);
+        $this->assertLessThanOrEqual(2000 * 12, (float) $checkout->amount);
+    }
+
+    public function test_payment_options_include_suggested_admin_phone(): void
+    {
+        [$org] = $this->seedLicensedOrg('SUGPHONE', '0712000157', '2026-09-01');
+        Sanctum::actingAs($this->userForOrg($org));
+
+        $this->getJson('/api/v1/erp/organization/billing?payment_options=1')
+            ->assertOk()
+            ->assertJsonPath('data.suggested_phone', '0712000157')
+            ->assertJsonPath('data.paybill.account_phone', '0712000157');
+    }
+
     public function test_organization_billing_preference_is_exposed_and_restricts_checkout(): void
     {
         [$org, $plan] = $this->seedLicensedOrg('YEARLYONLY', '0712000123', '2026-09-01');

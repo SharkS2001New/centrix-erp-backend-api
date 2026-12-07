@@ -47,6 +47,8 @@ class ProductPriceSheetService
         return [
             'product_code' => $product->product_code,
             'product_name' => $product->product_name ?? $product->product_code,
+            'style_code' => $product->style_code ?? null,
+            'size_label' => $product->size_label ?? null,
             'category_name' => $categoryName,
             'subcategory_name' => $subcategoryName,
             'packaging' => $this->packagingLabel($uom, $conversion),

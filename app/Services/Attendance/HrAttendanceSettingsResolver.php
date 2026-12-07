@@ -3,10 +3,15 @@
 namespace App\Services\Attendance;
 
 use App\Models\Organization;
+use App\Services\Cache\OrganizationCache;
 use App\Services\Erp\CapabilityGate;
 
 class HrAttendanceSettingsResolver
 {
+    public const CACHE_KEY = 'settings.hr_attendance.v1';
+
+    public const CACHE_TTL_SECONDS = 300;
+
     /** @return array<string, mixed> */
     public static function defaults(): array
     {
@@ -26,11 +31,22 @@ class HrAttendanceSettingsResolver
     /** @return array<string, mixed> */
     public static function forOrganizationId(int $organizationId): array
     {
-        $organization = Organization::find($organizationId);
+        if ($organizationId <= 0) {
+            return self::normalize(self::defaults());
+        }
 
-        return $organization
-            ? self::forOrganization($organization)
-            : self::normalize(self::defaults());
+        return OrganizationCache::remember(
+            $organizationId,
+            self::CACHE_KEY,
+            self::CACHE_TTL_SECONDS,
+            function () use ($organizationId) {
+                $organization = Organization::query()->find($organizationId);
+
+                return $organization
+                    ? self::forOrganization($organization)
+                    : self::normalize(self::defaults());
+            },
+        );
     }
 
     /** @return array<string, mixed> */

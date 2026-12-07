@@ -791,9 +791,19 @@ class PlatformPaybillController extends Controller
                 : 0;
         }
 
-        return $billing === 'yearly'
-            ? (float) ($plan->yearly_price ?? 0)
-            : (float) ($plan->monthly_price ?? 0);
+        if ($billing === 'yearly') {
+            $yearly = (float) ($plan->yearly_price ?? 0);
+            if ($yearly > 0) {
+                return $yearly;
+            }
+
+            // Yearly toggle without a published yearly_price = monthly × 12 (prepaid year).
+            $monthly = (float) ($plan->monthly_price ?? 0);
+
+            return $monthly > 0 ? round($monthly * 12, 2) : 0;
+        }
+
+        return (float) ($plan->monthly_price ?? 0);
     }
 
     protected function findSelfServePlan(int $planId): ?PlatformPlan

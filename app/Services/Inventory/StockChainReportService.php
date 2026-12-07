@@ -139,6 +139,8 @@ class StockChainReportService
                 'k.branch_id',
                 'k.product_code',
                 'p.product_name',
+                'p.style_code',
+                'p.size_label',
                 'p.unit_id',
                 'u.full_name as uom_name',
                 'u.conversion_factor',
@@ -188,6 +190,7 @@ class StockChainReportService
 
         $paginator = $query
             ->orderBy('p.product_name')
+            ->orderBy('p.size_label')
             ->paginate($perPage, ['*'], 'page', $page);
 
         return array_merge($paginator->toArray(), [

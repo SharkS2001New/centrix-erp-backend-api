@@ -79,6 +79,8 @@ class LowStockReportService
                 DB::raw(($branchId ?? 'NULL').' as branch_id'),
                 'p.product_code',
                 'p.product_name',
+                'p.style_code',
+                'p.size_label',
                 'u.full_name as uom_name',
                 'u.conversion_factor',
                 'u.small_packaging_label',
@@ -136,7 +138,7 @@ class LowStockReportService
             ])
             ->first();
 
-        $paginator = $query->orderBy('p.product_name')->paginate($perPage);
+        $paginator = $query->orderBy('p.product_name')->orderBy('p.size_label')->paginate($perPage);
 
         $paginator->getCollection()->transform(function ($row) use ($mode, $globalThreshold) {
             $total = (float) ($row->total_quantity ?? 0);
@@ -161,6 +163,8 @@ class LowStockReportService
                 'branch_id' => $row->branch_id === null ? null : (int) $row->branch_id,
                 'product_code' => $row->product_code,
                 'product_name' => $row->product_name,
+                'style_code' => $row->style_code,
+                'size_label' => $row->size_label,
                 'uom_name' => $row->uom_name,
                 'conversion_factor' => (float) ($row->conversion_factor ?? 1),
                 'small_packaging_label' => $row->small_packaging_label,

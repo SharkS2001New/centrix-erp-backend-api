@@ -7,25 +7,86 @@
  * `industries` so Retail & Distribution vs Hotel & Hospitality stay separate
  * in role pickers and provisioning recommendations.
  */
+$asMobileCard = static function (string $card, array $actions = ['view']): array {
+    return array_map(
+        static fn (string $action): string => "centrix_as_mobile.{$card}_card.{$action}",
+        $actions,
+    );
+};
+
 $centrixAsMobileCardPermissions = [
-    'centrix_as_mobile.products_card.view',
-    'centrix_as_mobile.suppliers_card.view',
-    'centrix_as_mobile.orders_card.view',
-    'centrix_as_mobile.debtors_card.view',
-    'centrix_as_mobile.sales_card.view',
-    'centrix_as_mobile.end_of_day_card.view',
-    'centrix_as_mobile.stock_card.view',
-    'centrix_as_mobile.purchases_card.view',
-    'centrix_as_mobile.receive_stock_card.view',
-    'centrix_as_mobile.reprint_card.view',
-    'centrix_as_mobile.returns_card.view',
-    'centrix_as_mobile.expenses_card.view',
-    'centrix_as_mobile.reconciliation_card.view',
-    'centrix_as_mobile.stock_take_card.view',
-    'centrix_as_mobile.customers_card.view',
-    'centrix_as_mobile.reports_card.view',
-    'centrix_as_mobile.repayment_card.view',
-    'centrix_as_mobile.expiring_products_card.view',
+    ...$asMobileCard('products'),
+    ...$asMobileCard('suppliers'),
+    ...$asMobileCard('orders'),
+    ...$asMobileCard('debtors'),
+    ...$asMobileCard('sales'),
+    ...$asMobileCard('end_of_day'),
+    ...$asMobileCard('stock'),
+    ...$asMobileCard('purchases'),
+    ...$asMobileCard('receive_stock'),
+    ...$asMobileCard('reprint'),
+    ...$asMobileCard('returns'),
+    ...$asMobileCard('expenses'),
+    ...$asMobileCard('reconciliation'),
+    ...$asMobileCard('stock_take'),
+    ...$asMobileCard('customers'),
+    ...$asMobileCard('reports'),
+    ...$asMobileCard('repayment'),
+    ...$asMobileCard('expiring_products'),
+];
+
+/** Cashier / front-counter work on Centrix AS Mobile. */
+$centrixAsMobileCashierPermissions = [
+    'centrix_as_mobile.app.access',
+    ...$asMobileCard('products', ['view']),
+    ...$asMobileCard('orders', ['view', 'create', 'edit']),
+    ...$asMobileCard('debtors', ['view', 'create', 'edit']),
+    ...$asMobileCard('sales', ['view', 'create']),
+    ...$asMobileCard('end_of_day', ['view', 'create']),
+    ...$asMobileCard('reprint', ['view']),
+    ...$asMobileCard('returns', ['view', 'create']),
+    ...$asMobileCard('expenses', ['view', 'create']),
+    ...$asMobileCard('customers', ['view', 'create', 'edit']),
+    ...$asMobileCard('reports', ['view']),
+    ...$asMobileCard('repayment', ['view', 'create']),
+    ...$asMobileCard('expiring_products', ['view']),
+];
+
+/** Full shop operator / manager work on Centrix AS Mobile (view + create + edit). */
+$centrixAsMobileOperatorPermissions = [
+    'centrix_as_mobile.app.access',
+    ...$asMobileCard('products', ['view', 'create', 'edit']),
+    ...$asMobileCard('suppliers', ['view', 'create', 'edit']),
+    ...$asMobileCard('orders', ['view', 'create', 'edit']),
+    ...$asMobileCard('debtors', ['view', 'create', 'edit']),
+    ...$asMobileCard('sales', ['view', 'create', 'edit']),
+    ...$asMobileCard('end_of_day', ['view', 'create', 'edit']),
+    ...$asMobileCard('stock', ['view', 'create', 'edit']),
+    ...$asMobileCard('purchases', ['view', 'create', 'edit']),
+    ...$asMobileCard('receive_stock', ['view', 'create', 'edit']),
+    ...$asMobileCard('reprint', ['view', 'create', 'edit']),
+    ...$asMobileCard('returns', ['view', 'create', 'edit']),
+    ...$asMobileCard('expenses', ['view', 'create', 'edit']),
+    ...$asMobileCard('reconciliation', ['view', 'create', 'edit']),
+    ...$asMobileCard('stock_take', ['view', 'create', 'edit']),
+    ...$asMobileCard('customers', ['view', 'create', 'edit']),
+    ...$asMobileCard('reports', ['view']),
+    ...$asMobileCard('repayment', ['view', 'create', 'edit']),
+    ...$asMobileCard('expiring_products', ['view']),
+];
+
+/** Warehouse / store keeper cards on Centrix AS Mobile. */
+$centrixAsMobileWarehousePermissions = [
+    'centrix_as_mobile.app.access',
+    ...$asMobileCard('products', ['view']),
+    ...$asMobileCard('suppliers', ['view', 'create', 'edit']),
+    ...$asMobileCard('stock', ['view', 'create', 'edit']),
+    ...$asMobileCard('purchases', ['view', 'create', 'edit']),
+    ...$asMobileCard('receive_stock', ['view', 'create', 'edit']),
+    ...$asMobileCard('reconciliation', ['view', 'create', 'edit']),
+    ...$asMobileCard('stock_take', ['view', 'create', 'edit']),
+    ...$asMobileCard('expiring_products', ['view']),
+    ...$asMobileCard('reports', ['view']),
 ];
 
 return [
@@ -34,8 +95,9 @@ return [
         'Branch Manager' => [
             'scope' => 'org',
             'industries' => ['commerce'],
-            'description' => 'Day-to-day branch operations: sales, inventory, purchasing, and basic reports.',
+            'description' => 'Day-to-day branch operations: sales, inventory, purchasing, Centrix AS Mobile, and basic reports.',
             'permissions' => [
+                ...$centrixAsMobileOperatorPermissions,
                 'dashboard.overview.view',
                 'dashboard.sales.view',
                 'dashboard.inventory.view',
@@ -88,9 +150,10 @@ return [
         'Cashier' => [
             'scope' => 'branch',
             'industries' => ['commerce'],
-            'description' => 'External POS terminal and checkout. Grant Till management / End of day under Backoffice when they need those screens.',
+            'description' => 'Checkout on External POS and Centrix AS Mobile: sales, orders, customers, repayments, and end of day.',
             'requires_modules' => ['sales.pos'],
             'permissions' => [
+                ...$centrixAsMobileCashierPermissions,
                 'pos.terminal.view',
                 'pos.checkout.create',
                 // Open/close till on the terminal — not the Backoffice Till management screen (view).
@@ -113,8 +176,7 @@ return [
             ],
             'description' => 'Branch-level access to Centrix AS Mobile sales and outlet operations.',
             'permissions' => [
-                'centrix_as_mobile.app.access',
-                ...$centrixAsMobileCardPermissions,
+                ...$centrixAsMobileOperatorPermissions,
                 'dashboard.overview.view',
                 'catalogue.products.view',
                 'sales.orders.view',
@@ -149,7 +211,10 @@ return [
             'description' => 'Use Centrix AS Mobile to sell allocated stock and view the signed-in intermediary’s sales statement.',
             'permissions' => [
                 'centrix_as_mobile.app.access',
-                'centrix_as_mobile.sales_card.view',
+                ...$asMobileCard('products', ['view']),
+                ...$asMobileCard('sales', ['view', 'create']),
+                ...$asMobileCard('customers', ['view', 'create']),
+                ...$asMobileCard('reprint', ['view']),
                 'intermediary_stock.my_intermediary_sales_card.view',
                 'sales.create',
                 'sales.orders.view',
@@ -197,9 +262,10 @@ return [
         'Warehouse Clerk' => [
             'scope' => 'branch',
             'industries' => ['commerce'],
-            'description' => 'Receiving, stock movements, transfers, and stock take.',
+            'description' => 'Receiving, stock movements, transfers, stock take, and Centrix AS Mobile inventory cards.',
             'requires_modules' => ['inventory'],
             'permissions' => [
+                ...$centrixAsMobileWarehousePermissions,
                 'dashboard.overview.view',
                 'dashboard.inventory.view',
                 'inventory.stock.view',
@@ -324,7 +390,7 @@ return [
         'Hotel Cashier' => [
             'scope' => 'branch',
             'industries' => ['hospitality'],
-            'description' => 'Hotel POS: open checks, settle, and room charge to guest folios.',
+            'description' => 'Hotel POS and Centrix AS Mobile outlet checkout: checks, sales, orders, and end of day.',
             'requires_modules' => ['hospitality.bar_pos'],
             'permissions' => [
                 'hotel_bar_pos.terminal.view',
@@ -333,9 +399,7 @@ return [
                 'hotel_bar_pos.checks.edit',
                 'hotel_bar_pos.room_charge.create',
                 'catalogue.products.view',
-                // Centrix AS Mobile shop (Roles app) for outlet ops
-                'centrix_as_mobile.app.access',
-                ...$centrixAsMobileCardPermissions,
+                ...$centrixAsMobileCashierPermissions,
             ],
         ],
 
@@ -365,9 +429,10 @@ return [
         'Hotel Store Keeper' => [
             'scope' => 'branch',
             'industries' => ['hospitality'],
-            'description' => 'Hotel store receiving, stock movements, and LPO visibility.',
+            'description' => 'Hotel store receiving, stock movements, LPO visibility, and Centrix AS Mobile inventory cards.',
             'requires_modules' => ['inventory'],
             'permissions' => [
+                ...$centrixAsMobileWarehousePermissions,
                 'dashboard.overview.view',
                 'dashboard.inventory.view',
                 'inventory.stock.view',
@@ -391,7 +456,7 @@ return [
         'Hotel Manager' => [
             'scope' => 'org',
             'industries' => ['hospitality'],
-            'description' => 'Hotel operations lead: front desk, F&B stock, purchasing, and hotel reports.',
+            'description' => 'Hotel operations lead: front desk, F&B stock, purchasing, Centrix AS Mobile, and hotel reports.',
             'permissions' => [
                 'hospitality.dashboard.view',
                 'hospitality.outlets.view',
@@ -419,8 +484,7 @@ return [
                 'hospitality.settings.edit',
                 'hotel_bar_pos.terminal.view',
                 'hotel_bar_pos.checks.view',
-                'centrix_as_mobile.app.access',
-                ...$centrixAsMobileCardPermissions,
+                ...$centrixAsMobileOperatorPermissions,
                 'dashboard.overview.view',
                 'dashboard.inventory.view',
                 'catalogue.products.view',
@@ -507,8 +571,10 @@ return [
         'Viewer' => [
             'scope' => 'branch',
             'industries' => ['commerce', 'hospitality'],
-            'description' => 'Read-only access to catalogue, stock, and basic reports.',
+            'description' => 'Read-only access to catalogue, stock, reports, and Centrix AS Mobile cards.',
             'permissions' => [
+                'centrix_as_mobile.app.access',
+                ...$centrixAsMobileCardPermissions,
                 'dashboard.overview.view',
                 'catalogue.products.view',
                 'catalogue.categories.view',

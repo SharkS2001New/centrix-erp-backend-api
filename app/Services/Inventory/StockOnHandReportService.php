@@ -160,6 +160,8 @@ class StockOnHandReportService
                 'br.id as branch_id',
                 'p.product_code',
                 'p.product_name',
+                'p.style_code',
+                'p.size_label',
                 'p.track_imei',
                 'p.unit_price as wholesale_price',
                 'p.last_cost_price',
@@ -226,9 +228,9 @@ class StockOnHandReportService
 
         $sort = strtolower(trim((string) $request->input('sort', '')));
         if ($sort === 'available_desc') {
-            $query->orderByRaw("{$availableTotalSql} desc")->orderBy('p.product_name');
+            $query->orderByRaw("{$availableTotalSql} desc")->orderBy('p.product_name')->orderBy('p.size_label');
         } else {
-            $query->orderBy('p.product_name');
+            $query->orderBy('p.product_name')->orderByRaw('p.style_code is null')->orderBy('p.style_code')->orderBy('p.size_label');
         }
 
         $includeSummary = $request->boolean('include_summary', true);
