@@ -10,6 +10,8 @@ use App\Services\Inventory\SalesRepStockAllocationService;
 use App\Services\Inventory\StockCostCalculation;
 use App\Services\Sales\CentrixSalesScope;
 use App\Support\EffectiveSaleDate;
+use Carbon\Carbon;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -120,6 +122,295 @@ class IntermediarySettlementController extends Controller
                 'period_remittances' => round((float) $rows->sum('period_remittances'), 2),
                 'amount_due' => round((float) $rows->sum('amount_due'), 2),
             ],
+        ]);
+    }
+
+    public function statement(Request $request)
+    {
+        $actor = $request->user();
+        $this->allocations->assertEnabled($actor);
+        $filters = $request->validate([
+            'branch_id' => ['nullable', 'integer', 'min:1'],
+            'user_id' => ['required', 'integer', 'min:1'],
+            'from_date' => ['nullable', 'date_format:Y-m-d'],
+            'to_date' => ['nullable', 'date_format:Y-m-d'],
+        ]);
+        $from = $filters['from_date'] ?? now()->startOfMonth()->toDateString();
+        $to = $filters['to_date'] ?? now()->toDateString();
+        if ($from > $to) {
+            throw ValidationException::withMessages([
+                'to_date' => ['The end date must be on or after the start date.'],
+            ]);
+        }
+
+        $canManage = $this->allocations->canManageAllocations($actor);
+        $userId = (int) $filters['user_id'];
+        if (! $canManage && $userId !== (int) $actor->id) {
+            abort(403, 'You can only view your own intermediary statement.');
+        }
+
+        $branchId = $this->resolveBranchId($actor, $filters['branch_id'] ?? null, $request);
+        $organizationId = (int) $this->access->organizationId($actor, $request);
+        $intermediary = User::query()
+            ->where('organization_id', $organizationId)
+            ->where('is_admin', false)
+            ->where('is_super_admin', false)
+            ->findOrFail($userId);
+        if (
+            $branchId !== null
+            && $intermediary->branch_id !== null
+            && (int) $intermediary->branch_id !== $branchId
+        ) {
+            abort(404);
+        }
+
+        $openingTo = Carbon::parse($from)->subDay()->toDateString();
+        $openingSales = $this->aggregateSales(
+            $organizationId,
+            [$userId],
+            $branchId,
+            null,
+            $openingTo,
+        )->get($userId);
+        $openingRemittances = DB::table('intermediary_remittances')
+            ->where('organization_id', $organizationId)
+            ->where('intermediary_user_id', $userId)
+            ->when($branchId !== null, fn ($query) => $query->where('branch_id', $branchId))
+            ->whereDate('created_at', '<', $from)
+            ->sum('amount');
+        $openingBalance = round(
+            (float) ($openingSales->wholesale_total ?? 0) - (float) $openingRemittances,
+            2,
+        );
+
+        $sales = $this->settlementSalesQuery($organizationId, [$userId], $branchId);
+        EffectiveSaleDate::applyFromToDateFilter($sales, $from, $to, 's');
+        $sales
+            ->leftJoinSub(
+                DB::table('sale_items')
+                    ->select('sale_id')
+                    ->selectRaw('COUNT(*) as item_count')
+                    ->selectRaw('COALESCE(SUM(quantity), 0) as item_quantity')
+                    ->groupBy('sale_id'),
+                'items',
+                'items.sale_id',
+                '=',
+                's.id',
+            )
+            ->select([
+                's.id',
+                's.order_num',
+                's.created_at',
+                'snapshot.sale_id as snapshot_sale_id',
+                'items.item_count',
+                'items.item_quantity',
+            ])
+            ->selectRaw('COALESCE(snapshot.retail_sales_total, s.order_total, 0) as retail_sales_total')
+            ->selectRaw('COALESCE(snapshot.wholesale_total, live.wholesale_total, 0) as transfer_value')
+            ->selectRaw('COALESCE(snapshot.cost_total, live.cost_total, 0) as cost_total')
+            ->selectRaw('COALESCE(s.effective_sale_date, DATE(s.created_at)) as activity_date')
+            ->orderBy('s.created_at')
+            ->orderBy('s.id');
+
+        $lines = [];
+        $retailTotal = 0.0;
+        $transferTotal = 0.0;
+        $costTotal = 0.0;
+        $estimatedSales = 0;
+        foreach ($sales->get() as $sale) {
+            $retail = (float) $sale->retail_sales_total;
+            $transfer = (float) $sale->transfer_value;
+            $retailTotal += $retail;
+            $transferTotal += $transfer;
+            $costTotal += (float) $sale->cost_total;
+            if ($sale->snapshot_sale_id === null) {
+                $estimatedSales++;
+            }
+            $lines[] = [
+                'id' => 'sale-'.$sale->id,
+                'date' => $sale->activity_date,
+                'sort_date' => $sale->activity_date,
+                'created_at' => $sale->created_at,
+                'activity_type' => 'sale',
+                'reference' => $sale->order_num === null ? 'Sale #'.$sale->id : (string) $sale->order_num,
+                'description' => 'Customer sale ('.(int) ($sale->item_count ?? 0).' items)',
+                'quantity' => (float) ($sale->item_quantity ?? 0),
+                'retail_sales_total' => round($retail, 2),
+                'transfer_value' => round($transfer, 2),
+                'intermediary_profit' => round($retail - $transfer, 2),
+                'debit' => round($transfer, 2),
+                'credit' => 0.0,
+                'is_estimated' => $sale->snapshot_sale_id === null,
+            ];
+        }
+
+        $remittances = DB::table('intermediary_remittances as r')
+            ->leftJoin('users as recorder', function ($join) {
+                $join->on('recorder.id', '=', 'r.recorded_by')
+                    ->on('recorder.organization_id', '=', 'r.organization_id');
+            })
+            ->where('r.organization_id', $organizationId)
+            ->where('r.intermediary_user_id', $userId)
+            ->when($branchId !== null, fn ($query) => $query->where('r.branch_id', $branchId))
+            ->whereDate('r.created_at', '>=', $from)
+            ->whereDate('r.created_at', '<=', $to)
+            ->select([
+                'r.id',
+                'r.amount',
+                'r.reference',
+                'r.note',
+                'r.created_at',
+                'recorder.full_name as recorder_name',
+            ])
+            ->orderBy('r.created_at')
+            ->orderBy('r.id')
+            ->get();
+        $remittedTotal = 0.0;
+        foreach ($remittances as $remittance) {
+            $amount = (float) $remittance->amount;
+            $remittedTotal += $amount;
+            $lines[] = [
+                'id' => 'remittance-'.$remittance->id,
+                'date' => substr((string) $remittance->created_at, 0, 10),
+                'sort_date' => substr((string) $remittance->created_at, 0, 10),
+                'created_at' => $remittance->created_at,
+                'activity_type' => 'remittance',
+                'reference' => $remittance->reference ?: 'Payment #'.$remittance->id,
+                'description' => $remittance->note ?: 'Payment recorded'.($remittance->recorder_name ? ' by '.$remittance->recorder_name : ''),
+                'quantity' => 0.0,
+                'retail_sales_total' => 0.0,
+                'transfer_value' => 0.0,
+                'intermediary_profit' => 0.0,
+                'debit' => 0.0,
+                'credit' => round($amount, 2),
+                'is_estimated' => false,
+            ];
+        }
+
+        $movements = DB::table('sales_rep_stock_allocation_movements as m')
+            ->leftJoin('products as p', function ($join) {
+                $join->on('p.organization_id', '=', 'm.organization_id')
+                    ->whereRaw('BINARY p.product_code = BINARY m.product_code');
+            })
+            ->leftJoin('sales as s', function ($join) {
+                $join->on('s.id', '=', 'm.sale_id')
+                    ->on('s.organization_id', '=', 'm.organization_id');
+            })
+            ->where('m.organization_id', $organizationId)
+            ->where('m.user_id', $userId)
+            ->whereIn('m.movement_type', ['allocation', 'release', 'sale_reversal'])
+            ->when($branchId !== null, fn ($query) => $query->where('m.branch_id', $branchId))
+            ->whereDate('m.created_at', '>=', $from)
+            ->whereDate('m.created_at', '<=', $to)
+            ->select([
+                'm.id',
+                'm.movement_type',
+                'm.product_code',
+                'p.product_name',
+                'm.quantity_change',
+                'm.return_reason',
+                'm.return_note',
+                'm.sale_id',
+                's.order_num',
+                'm.created_at',
+            ])
+            ->orderBy('m.created_at')
+            ->orderBy('m.id')
+            ->get();
+        foreach ($movements as $movement) {
+            $type = match ($movement->movement_type) {
+                'allocation' => 'stock_issue',
+                'release' => 'stock_return',
+                default => 'sale_stock_reversal',
+            };
+            $product = $movement->product_name ?: $movement->product_code;
+            $description = match ($type) {
+                'stock_issue' => 'Stock issued: '.$product,
+                'stock_return' => 'Stock returned: '.$product,
+                default => 'Sale stock restored: '.$product,
+            };
+            if ($movement->return_reason) {
+                $description .= ' ('.str_replace('_', ' ', $movement->return_reason).')';
+            }
+            if ($movement->return_note) {
+                $description .= ' — '.$movement->return_note;
+            }
+            if ($type === 'sale_stock_reversal' && $movement->order_num !== null) {
+                $description .= ' · Sale '.$movement->order_num;
+            }
+            $lines[] = [
+                'id' => 'movement-'.$movement->id,
+                'date' => substr((string) $movement->created_at, 0, 10),
+                'sort_date' => substr((string) $movement->created_at, 0, 10),
+                'created_at' => $movement->created_at,
+                'activity_type' => $type,
+                'reference' => $movement->sale_id === null
+                    ? 'Stock movement #'.$movement->id
+                    : ($movement->order_num === null ? 'Sale #'.$movement->sale_id : (string) $movement->order_num),
+                'description' => $description,
+                'product_code' => $movement->product_code,
+                'quantity' => abs((float) $movement->quantity_change),
+                'retail_sales_total' => 0.0,
+                'transfer_value' => 0.0,
+                'intermediary_profit' => 0.0,
+                'debit' => 0.0,
+                'credit' => 0.0,
+                'is_estimated' => false,
+            ];
+        }
+
+        usort($lines, static function (array $left, array $right): int {
+            $dateCompare = strcmp((string) $left['sort_date'], (string) $right['sort_date']);
+            if ($dateCompare !== 0) {
+                return $dateCompare;
+            }
+            $priority = static fn (string $type): int => match ($type) {
+                'stock_issue', 'stock_return', 'sale_stock_reversal' => 0,
+                'sale' => 1,
+                'remittance' => 2,
+                default => 3,
+            };
+            $priorityCompare = $priority((string) $left['activity_type'])
+                <=> $priority((string) $right['activity_type']);
+            if ($priorityCompare !== 0) {
+                return $priorityCompare;
+            }
+
+            return (int) preg_replace('/\D+/', '', (string) $left['id'])
+                <=> (int) preg_replace('/\D+/', '', (string) $right['id']);
+        });
+
+        $runningBalance = $openingBalance;
+        foreach ($lines as &$line) {
+            $runningBalance += (float) $line['debit'] - (float) $line['credit'];
+            $line['balance'] = round($runningBalance, 2);
+            unset($line['sort_date']);
+        }
+        unset($line);
+
+        return response()->json([
+            'intermediary' => [
+                'user_id' => (int) $intermediary->id,
+                'full_name' => $intermediary->full_name,
+                'username' => $intermediary->username,
+                'branch_id' => $intermediary->branch_id === null ? null : (int) $intermediary->branch_id,
+            ],
+            'period' => [
+                'from_date' => $from,
+                'to_date' => $to,
+                'branch_id' => $branchId,
+            ],
+            'summary' => [
+                'opening_balance' => $openingBalance,
+                'retail_sales_total' => round($retailTotal, 2),
+                'transfer_value_total' => round($transferTotal, 2),
+                'intermediary_profit' => round($retailTotal - $transferTotal, 2),
+                'wholesaler_gross_profit' => round($transferTotal - $costTotal, 2),
+                'remittances_total' => round($remittedTotal, 2),
+                'closing_balance' => round($openingBalance + $transferTotal - $remittedTotal, 2),
+                'estimated_sale_count' => $estimatedSales,
+            ],
+            'lines' => $lines,
         ]);
     }
 
@@ -285,6 +576,28 @@ class IntermediarySettlementController extends Controller
             return collect();
         }
 
+        $query = $this->settlementSalesQuery($organizationId, $userIds, $branchId);
+        if ($from !== null || $to !== null) {
+            EffectiveSaleDate::applyFromToDateFilter($query, $from, $to, 's');
+        }
+
+        return $query
+            ->select('s.cashier_id as user_id')
+            ->selectRaw('COUNT(s.id) as sales_count')
+            ->selectRaw('COALESCE(SUM(COALESCE(snapshot.retail_sales_total, s.order_total)), 0) as retail_sales_total')
+            ->selectRaw('COALESCE(SUM(COALESCE(snapshot.wholesale_total, live.wholesale_total, 0)), 0) as wholesale_total')
+            ->selectRaw('COALESCE(SUM(COALESCE(snapshot.cost_total, live.cost_total, 0)), 0) as cost_total')
+            ->selectRaw('SUM(CASE WHEN snapshot.sale_id IS NULL THEN 1 ELSE 0 END) as estimated_sale_count')
+            ->groupBy('s.cashier_id')
+            ->get()
+            ->keyBy(static fn ($row) => (int) $row->user_id);
+    }
+
+    /**
+     * @param  list<int>  $userIds
+     */
+    private function settlementSalesQuery(int $organizationId, array $userIds, ?int $branchId): Builder
+    {
         $wholesaleExpression = StockCostCalculation::costValueSqlExpression(
             'si.quantity',
             'COALESCE(p.intermediary_wholesale_price, p.unit_price, 0)',
@@ -322,20 +635,8 @@ class IntermediarySettlementController extends Controller
             $query->where('s.branch_id', $branchId);
         }
         CentrixSalesScope::excludeLegacyMaterialized($query, 's');
-        if ($from !== null || $to !== null) {
-            EffectiveSaleDate::applyFromToDateFilter($query, $from, $to, 's');
-        }
 
-        return $query
-            ->select('s.cashier_id as user_id')
-            ->selectRaw('COUNT(s.id) as sales_count')
-            ->selectRaw('COALESCE(SUM(COALESCE(snapshot.retail_sales_total, s.order_total)), 0) as retail_sales_total')
-            ->selectRaw('COALESCE(SUM(COALESCE(snapshot.wholesale_total, live.wholesale_total, 0)), 0) as wholesale_total')
-            ->selectRaw('COALESCE(SUM(COALESCE(snapshot.cost_total, live.cost_total, 0)), 0) as cost_total')
-            ->selectRaw('SUM(CASE WHEN snapshot.sale_id IS NULL THEN 1 ELSE 0 END) as estimated_sale_count')
-            ->groupBy('s.cashier_id')
-            ->get()
-            ->keyBy(static fn ($row) => (int) $row->user_id);
+        return $query;
     }
 
     /**

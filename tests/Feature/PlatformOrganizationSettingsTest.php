@@ -2,8 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Http\Middleware\EnsureOrganizationLicenseActive;
 use App\Models\Organization;
 use App\Models\User;
+use App\Services\Cache\OrganizationCache;
+use App\Services\Erp\CapabilityGate;
+use App\Services\Erp\OrderWorkflowService;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -193,6 +197,7 @@ class PlatformOrganizationSettingsTest extends TestCase
 
     public function test_super_admin_can_disable_tab_workspace_and_tenant_cannot_override(): void
     {
+        $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
         config(['erp.allow_org_provisioning' => true]);
 
         $superAdmin = User::where('username', 'superadmin')->firstOrFail();
@@ -371,6 +376,7 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->getJson("/api/v1/admin/organizations/{$orgId}")
             ->assertOk()
             ->assertJsonPath('sales_platform.as_mobile_legacy_pos_mode', false)
+            ->assertJsonPath('sales_platform.as_mobile_show_order_items_by_line', true)
             ->assertJsonPath('sales_platform.as_mobile_allow_org_switch', false);
         $this->getJson('/api/v1/auth/organization-preview?company_code=ASMOBIMG')
             ->assertOk()
@@ -387,6 +393,7 @@ class PlatformOrganizationSettingsTest extends TestCase
                 ],
                 'as_mobile_auto_generate_product_code' => false,
                 'as_mobile_legacy_pos_mode' => true,
+                'as_mobile_show_order_items_by_line' => false,
                 'as_mobile_allow_org_switch' => true,
                 'as_mobile_show_images' => true,
                 'require_product_images' => true,
@@ -400,6 +407,7 @@ class PlatformOrganizationSettingsTest extends TestCase
             ->assertJsonPath('sales_platform.as_mobile_home_cards.debtors', false)
             ->assertJsonPath('sales_platform.as_mobile_auto_generate_product_code', false)
             ->assertJsonPath('sales_platform.as_mobile_legacy_pos_mode', true)
+            ->assertJsonPath('sales_platform.as_mobile_show_order_items_by_line', false)
             ->assertJsonPath('sales_platform.as_mobile_allow_org_switch', true)
             ->assertJsonPath('sales_platform.as_mobile_show_images', true)
             ->assertJsonPath('sales_platform.require_product_images', true)
@@ -413,6 +421,7 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['debtors'] ?? true));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_auto_generate_product_code'] ?? true));
         $this->assertTrue((bool) ($org->module_settings['sales']['as_mobile_legacy_pos_mode'] ?? false));
+        $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_show_order_items_by_line'] ?? true));
         $this->assertTrue((bool) ($org->module_settings['sales']['as_mobile_allow_org_switch'] ?? false));
         $this->assertTrue((bool) ($org->module_settings['sales']['require_product_images'] ?? false));
         $this->assertSame(
@@ -429,13 +438,15 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->getJson('/api/v1/erp/capabilities')
             ->assertOk()
             ->assertJsonPath('as_mobile_auto_generate_product_code', false)
-            ->assertJsonPath('module_settings.sales.as_mobile_legacy_pos_mode', true);
+            ->assertJsonPath('module_settings.sales.as_mobile_legacy_pos_mode', true)
+            ->assertJsonPath('module_settings.sales.as_mobile_show_order_items_by_line', false);
 
         Sanctum::actingAs(User::where('username', 'superadmin')->firstOrFail());
         $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
             'sales_platform' => [
                 'as_mobile_show_images' => false,
                 'as_mobile_legacy_pos_mode' => false,
+                'as_mobile_show_order_items_by_line' => true,
                 'as_mobile_allow_org_switch' => false,
                 'require_product_images' => false,
                 'as_mobile_post_login_screen' => 'module_home',
@@ -443,6 +454,7 @@ class PlatformOrganizationSettingsTest extends TestCase
         ])->assertOk()
             ->assertJsonPath('sales_platform.as_mobile_show_images', false)
             ->assertJsonPath('sales_platform.as_mobile_legacy_pos_mode', false)
+            ->assertJsonPath('sales_platform.as_mobile_show_order_items_by_line', true)
             ->assertJsonPath('sales_platform.as_mobile_allow_org_switch', false)
             ->assertJsonPath('sales_platform.require_product_images', false)
             ->assertJsonPath('sales_platform.as_mobile_post_login_screen', 'module_home');
@@ -579,7 +591,7 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->assertTrue((bool) ($org->enabled_modules['accounting'] ?? false));
         $this->assertTrue((bool) ($org->enabled_modules['hr_payroll'] ?? false));
 
-        $gate = app(\App\Services\Erp\CapabilityGate::class)->forOrganization($org);
+        $gate = app(CapabilityGate::class)->forOrganization($org);
         $this->assertTrue($gate->enabled('accounting'));
         $this->assertTrue($gate->enabled('hr_payroll'));
         $this->assertTrue($gate->enabled('sales.backend'));
@@ -607,7 +619,7 @@ class PlatformOrganizationSettingsTest extends TestCase
         ])->assertCreated();
 
         $orgId = (int) $create->json('organization.id');
-        $versionBefore = \App\Services\Cache\OrganizationCache::capabilitiesVersion($orgId);
+        $versionBefore = OrganizationCache::capabilitiesVersion($orgId);
 
         $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
             'sales_platform' => [
@@ -631,11 +643,11 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->assertSame(['unpaid', 'booked'], $org->module_settings['sales']['cancel_order_statuses']);
         $this->assertSame(['completed', 'delivered'], $org->module_settings['sales']['customer_return_statuses']);
 
-        $versionAfter = \App\Services\Cache\OrganizationCache::capabilitiesVersion($orgId);
+        $versionAfter = OrganizationCache::capabilitiesVersion($orgId);
         $this->assertNotSame($versionBefore, $versionAfter);
 
-        $workflow = \App\Services\Erp\OrderWorkflowService::forGate(
-            (new \App\Services\Erp\CapabilityGate($org))->forOrganization($org)
+        $workflow = OrderWorkflowService::forGate(
+            (new CapabilityGate($org))->forOrganization($org)
         );
         $this->assertSame(['booked', 'unpaid'], $workflow->editOrderStatuses());
         $this->assertSame(['paid', 'completed'], $workflow->printInvoiceStatuses());

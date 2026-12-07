@@ -12,6 +12,7 @@ return [
         'pos',
         'hotel_bar_pos',
         'centrix_as_mobile',
+        'intermediary_stock',
         'mobile',
         'manager',
         'backoffice',
@@ -44,6 +45,12 @@ return [
             'description' => 'Allow or block sign-in to CentrixAsMobile (outlet shop app). Not Field Mobile sales/driver, and not Centrix Manager.',
             'standalone' => true,
             'registry_modules' => ['centrix_as_mobile'],
+        ],
+        'intermediary_stock' => [
+            'label' => 'Intermediary Stock',
+            'description' => 'Allocate and take back branch stock, or view the signed-in intermediary’s sales statement.',
+            'standalone' => true,
+            'registry_modules' => ['intermediary_stock'],
         ],
         'mobile' => [
             'label' => 'Field Mobile',

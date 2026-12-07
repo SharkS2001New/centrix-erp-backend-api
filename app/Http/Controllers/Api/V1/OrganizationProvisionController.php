@@ -866,6 +866,7 @@ class OrganizationProvisionController extends Controller
             'sales_platform.show_load_tonnage' => 'sometimes|boolean',
             'sales_platform.as_mobile_ask_quantity_on_add' => 'sometimes|boolean',
             'sales_platform.as_mobile_legacy_pos_mode' => 'sometimes|boolean',
+            'sales_platform.as_mobile_show_order_items_by_line' => 'sometimes|boolean',
             'sales_platform.as_mobile_post_login_screen' => 'sometimes|in:module_home,operations_dashboard',
             'sales_platform.mobile_enable_field_attendance' => 'sometimes|boolean',
             'sales_platform.mobile_enable_driver_app' => 'sometimes|boolean',

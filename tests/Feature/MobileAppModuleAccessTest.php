@@ -6,9 +6,14 @@ use App\Models\Organization;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\Erp\BackofficeSections;
+use App\Services\Erp\CapabilityGate;
 use App\Services\Erp\ErpContext;
+use App\Services\Erp\IndustryRegistry;
 use App\Services\Erp\PermissionMatrixService;
+use App\Services\Hospitality\HospitalityServices;
 use App\Services\Mobile\MobileAppModuleAccessService;
+use App\Services\Platform\OrganizationLicenseService;
 use Illuminate\Support\Facades\DB;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -66,7 +71,7 @@ class MobileAppModuleAccessTest extends TestCase
             'enabled_modules' => $modules,
             'module_settings' => $settings,
         ])->save();
-        app(\App\Services\Platform\OrganizationLicenseService::class)
+        app(OrganizationLicenseService::class)
             ->forgetResolvedLicense((int) $org->id);
 
         $role = Role::query()->create([
@@ -76,7 +81,6 @@ class MobileAppModuleAccessTest extends TestCase
         ]);
         $permissionIds = Permission::query()
             ->whereIn('permission_code', [
-                'centrix_as_mobile.app.access',
                 'centrix_as_mobile.products_card.view',
                 'centrix_as_mobile.products_card.create',
                 'centrix_as_mobile.end_of_day_card.view',
@@ -84,7 +88,7 @@ class MobileAppModuleAccessTest extends TestCase
             ->pluck('id')
             ->map(fn ($id) => (int) $id)
             ->all();
-        $this->assertCount(4, $permissionIds);
+        $this->assertCount(3, $permissionIds);
         foreach ($permissionIds as $permissionId) {
             DB::table('role_permissions')->insert([
                 'role_id' => $role->id,
@@ -113,6 +117,212 @@ class MobileAppModuleAccessTest extends TestCase
         $this->assertFalse($payload['home_cards']['products']['permissions']['update']);
         $this->assertTrue($payload['home_cards']['end_of_day']['accessible']);
         $this->assertFalse($payload['home_cards']['stock']['accessible']);
+
+        $login = $this->postJson('/api/v1/auth/login', [
+            'company_code' => $org->company_code,
+            'username' => $user->username,
+            'password' => 'password',
+            'client_id' => 'AS_MOBILE_CARD_ONLY',
+            'login_channel' => 'centrix_as_mobile',
+        ])->assertOk();
+
+        $this->withToken($login->json('token'))
+            ->getJson('/api/v1/products')
+            ->assertOk();
+    }
+
+    public function test_intermediary_cards_are_role_controlled_and_commerce_only(): void
+    {
+        PermissionMatrixService::ensure();
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $org = Organization::findOrFail($admin->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_centrix_as_mobile' => true,
+            'sales_rep_stock_enabled' => true,
+        ]);
+        $modules = config('erp.profiles.small_shop.modules');
+        $modules['sales.mobile'] = true;
+        $org->forceFill([
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => $modules,
+            'module_settings' => $settings,
+        ])->save();
+        app(OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+
+        $codes = [
+            'centrix_as_mobile.app.access',
+            'intermediary_stock.intermediaries_card.view',
+            'intermediary_stock.intermediaries_card.create',
+            'intermediary_stock.intermediaries_card.edit',
+            'intermediary_stock.my_intermediary_sales_card.view',
+            'inventory.manage',
+        ];
+        $permissionIds = Permission::query()
+            ->whereIn('permission_code', $codes)
+            ->pluck('id', 'permission_code');
+        $this->assertCount(count($codes), $permissionIds);
+
+        $managerRole = Role::query()->create([
+            'role_name' => 'Intermediary Manager '.uniqid(),
+            'scope' => 'branch',
+            'is_active' => true,
+        ]);
+        foreach (array_slice($codes, 0, 4) + [5 => $codes[5]] as $code) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $managerRole->id,
+                'permission_id' => $permissionIds[$code],
+            ]);
+        }
+        $repRole = Role::query()->create([
+            'role_name' => 'Intermediary Rep '.uniqid(),
+            'scope' => 'branch',
+            'is_active' => true,
+        ]);
+        foreach ([$codes[0], $codes[4]] as $code) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $repRole->id,
+                'permission_id' => $permissionIds[$code],
+            ]);
+        }
+
+        $manager = User::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $managerRole->id,
+            'username' => 'intermediary_manager_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Intermediary Manager',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+        $rep = User::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $repRole->id,
+            'username' => 'intermediary_rep_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Intermediary Rep',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+
+        $service = app(MobileAppModuleAccessService::class);
+        $managerCards = $service->capabilitiesForUser(
+            $manager,
+            app(ErpContext::class)->gateForUser($manager),
+        )['home_cards'];
+        $this->assertTrue(
+            $managerCards['intermediaries']['accessible'],
+            json_encode($managerCards['intermediaries'], JSON_THROW_ON_ERROR),
+        );
+        $this->assertTrue($managerCards['intermediaries']['permissions']['create']);
+        $this->assertTrue($managerCards['intermediaries']['permissions']['update']);
+        $this->assertFalse($managerCards['my_intermediary_sales']['accessible']);
+        $managerToken = $manager->createToken('intermediary manager', ['*']);
+        $managerToken->accessToken->forceFill([
+            'organization_id' => $org->id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+        $this->withToken($managerToken->plainTextToken)
+            ->getJson('/api/v1/sales/rep-stock-allocations/intermediaries')
+            ->assertOk();
+
+        $repCards = $service->capabilitiesForUser(
+            $rep,
+            app(ErpContext::class)->gateForUser($rep),
+        )['home_cards'];
+        $this->assertFalse($repCards['intermediaries']['accessible']);
+        $this->assertTrue($repCards['my_intermediary_sales']['accessible']);
+        $repToken = $rep->createToken('intermediary rep', ['*']);
+        $repToken->accessToken->forceFill([
+            'organization_id' => $org->id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+        $this->withToken($repToken->plainTextToken)
+            ->getJson('/api/v1/sales/rep-stock-allocations/statement?'.http_build_query([
+                'user_id' => $rep->id,
+                'branch_id' => $admin->branch_id,
+            ]))
+            ->assertOk();
+
+        $restrictedRole = Role::query()->create([
+            'role_name' => 'AS mobile without intermediary card '.uniqid(),
+            'scope' => 'branch',
+            'is_active' => true,
+        ]);
+        DB::table('role_permissions')->insert([
+            'role_id' => $restrictedRole->id,
+            'permission_id' => $permissionIds[$codes[0]],
+        ]);
+        $restrictedUser = User::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $restrictedRole->id,
+            'username' => 'restricted_intermediary_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Restricted Intermediary User',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+        $restrictedToken = $restrictedUser->createToken('restricted intermediary', ['*']);
+        $restrictedToken->accessToken->forceFill([
+            'organization_id' => $org->id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+        $this->withToken($restrictedToken->plainTextToken)
+            ->getJson('/api/v1/sales/rep-stock-allocations/statement?'.http_build_query([
+                'user_id' => $restrictedUser->id,
+                'branch_id' => $admin->branch_id,
+            ]))
+            ->assertForbidden();
+
+        $org->forceFill([
+            'deployment_profile' => 'spa_kinyozi',
+            'enabled_modules' => config('erp.profiles.spa_kinyozi.modules'),
+        ])->save();
+        app(OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+        $spaPayload = $service->capabilitiesForUser(
+            $manager,
+            new CapabilityGate($org->fresh()),
+        );
+        $this->assertSame('spa', $spaPayload['industry']);
+        $this->assertFalse($spaPayload['home_cards']['intermediaries']['org_enabled']);
+        $this->assertFalse($spaPayload['home_cards']['my_intermediary_sales']['org_enabled']);
+
+        $org->forceFill([
+            'deployment_profile' => 'driving_school',
+            'enabled_modules' => config('erp.profiles.driving_school.modules'),
+        ])->save();
+        app(OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+        $drivingPayload = $service->capabilitiesForUser(
+            $manager,
+            new CapabilityGate($org->fresh()),
+        );
+        $this->assertSame('driving', $drivingPayload['industry']);
+        $this->assertFalse($drivingPayload['modules']['sales']['accessible']);
+        $this->assertFalse($drivingPayload['home_cards']['sales']['accessible']);
+        $this->assertFalse($drivingPayload['home_cards']['products']['accessible']);
+        $this->withToken($managerToken->plainTextToken)
+            ->getJson('/api/v1/sales/rep-stock-allocations/intermediaries')
+            ->assertForbidden();
+
+        $commerceCodes = IndustryRegistry::permissionCodesForIndustry('commerce');
+        $this->assertContains('intermediary_stock.intermediaries_card.view', $commerceCodes);
+        foreach (['hospitality', 'spa', 'driving'] as $industry) {
+            $this->assertNotContains(
+                'intermediary_stock.intermediaries_card.view',
+                IndustryRegistry::permissionCodesForIndustry($industry),
+                "Intermediary stock permissions must not be available in {$industry}.",
+            );
+        }
     }
 
     public function test_spa_dashboard_cards_use_spa_entitlement_and_individual_card_grants(): void
@@ -139,7 +349,7 @@ class MobileAppModuleAccessTest extends TestCase
             'enabled_modules' => $modules,
             'module_settings' => $settings,
         ])->save();
-        app(\App\Services\Platform\OrganizationLicenseService::class)
+        app(OrganizationLicenseService::class)
             ->forgetResolvedLicense((int) $org->id);
 
         $role = Role::query()->create([
@@ -154,11 +364,12 @@ class MobileAppModuleAccessTest extends TestCase
                 'centrix_as_mobile.orders_card.view',
                 'centrix_as_mobile.customers_card.view',
                 'centrix_as_mobile.queue_card.view',
+                'centrix_as_mobile.staff_card.view',
             ])
             ->pluck('id')
             ->map(fn ($id) => (int) $id)
             ->all();
-        $this->assertCount(5, $permissionIds);
+        $this->assertCount(6, $permissionIds);
         foreach ($permissionIds as $permissionId) {
             DB::table('role_permissions')->insert([
                 'role_id' => $role->id,
@@ -186,7 +397,7 @@ class MobileAppModuleAccessTest extends TestCase
             $this->assertTrue($cards[$card]['accessible'], "{$card} card should be accessible.");
         }
         $this->assertTrue($cards['staff']['org_enabled']);
-        $this->assertFalse($cards['staff']['accessible']);
+        $this->assertTrue($cards['staff']['accessible']);
         $this->assertTrue($gate->enabled('customers_suppliers'));
 
         $issued = $user->createToken('SPA card access test', ['*']);
@@ -314,7 +525,7 @@ class MobileAppModuleAccessTest extends TestCase
         $org->update(['module_settings' => $settings]);
 
         $service = app(MobileAppModuleAccessService::class);
-        $gate = app(\App\Services\Erp\CapabilityGate::class)->forOrganization($org);
+        $gate = app(CapabilityGate::class)->forOrganization($org);
         $payload = $service->capabilitiesForUser($admin, $gate);
 
         $this->assertStringContainsString(
@@ -331,7 +542,7 @@ class MobileAppModuleAccessTest extends TestCase
         $settings = $org->module_settings ?? [];
         $settings['hospitality'] = array_merge($settings['hospitality'] ?? [], [
             'services' => array_merge(
-                \App\Services\Hospitality\HospitalityServices::DEFAULTS,
+                HospitalityServices::DEFAULTS,
                 [
                     'folios' => false,
                     'rooms' => true,
@@ -340,7 +551,7 @@ class MobileAppModuleAccessTest extends TestCase
         ]);
         $settings['sales'] = array_merge($settings['sales'] ?? [], [
             'backoffice_sections' => array_merge(
-                \App\Services\Erp\BackofficeSections::DEFAULTS,
+                BackofficeSections::DEFAULTS,
                 [
                     'suppliers' => false,
                     'expenses' => false,
@@ -361,7 +572,7 @@ class MobileAppModuleAccessTest extends TestCase
             'enabled_modules' => $modules,
             'module_settings' => $settings,
         ])->save();
-        app(\App\Services\Platform\OrganizationLicenseService::class)
+        app(OrganizationLicenseService::class)
             ->forgetResolvedLicense((int) $org->id);
 
         $response = $this->actingAs($admin)
@@ -421,7 +632,7 @@ class MobileAppModuleAccessTest extends TestCase
             'enabled_modules' => $modules,
             'module_settings' => $settings,
         ])->save();
-        app(\App\Services\Platform\OrganizationLicenseService::class)
+        app(OrganizationLicenseService::class)
             ->forgetResolvedLicense((int) $org->id);
 
         $response = $this->actingAs($admin)
@@ -446,7 +657,7 @@ class MobileAppModuleAccessTest extends TestCase
             'enabled_modules' => config('erp.profiles.small_shop.modules'),
             'module_settings' => $settings,
         ])->save();
-        app(\App\Services\Platform\OrganizationLicenseService::class)
+        app(OrganizationLicenseService::class)
             ->forgetResolvedLicense((int) $org->id);
 
         $this->actingAs($admin)

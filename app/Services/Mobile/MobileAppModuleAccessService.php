@@ -35,6 +35,9 @@ class MobileAppModuleAccessService
         'customers' => 'centrix_as_mobile.customers_card.view',
         'reports' => 'centrix_as_mobile.reports_card.view',
         'repayment' => 'centrix_as_mobile.repayment_card.view',
+        'intermediaries' => 'intermediary_stock.intermediaries_card.view',
+        'my_intermediary_sales' => 'intermediary_stock.my_intermediary_sales_card.view',
+        'expiring_products' => 'centrix_as_mobile.expiring_products_card.view',
     ];
 
     /** @var array<string, string> */
@@ -70,21 +73,26 @@ class MobileAppModuleAccessService
     public function capabilitiesForUser(User $user, CapabilityGate $gate): array
     {
         $isAdmin = (bool) $user->is_admin;
+        $industry = IndustryRegistry::industryForProfile(
+            (string) $gate->organization()?->deployment_profile,
+        );
+        $supportsAsMobileSales = $industry !== 'driving';
         // CentrixAsMobile: explicit checkbox, active AS session (incl. hotel soft-allow login),
         // or org soft-allow eligibility — unlocks AS shop even when field sales.mobile is off.
         $asMobileChannel = $this->userHasCentrixAsMobileAccess($user, $gate);
-        $salesOrgEnabled = $gate->mobileSalesEnabled() || $asMobileChannel;
+        $salesOrgEnabled = $supportsAsMobileSales
+            && ($gate->mobileSalesEnabled() || $asMobileChannel);
         $driverOrgEnabled = $gate->driverMobileEnabled();
         $driverAttendanceOrgEnabled = $gate->driverAttendanceEnabled();
         $fieldAttendanceOrgEnabled = $this->fieldAttendance->isEnabled($gate);
 
         // CentrixAsMobile login / soft-allow unlocks AS shop; Roles grant still works too.
         // Field sales app still uses sales.create / mobile_sales.*.
-        $salesUserAllowed = $isAdmin
+        $salesUserAllowed = $supportsAsMobileSales && ($isAdmin
             || $asMobileChannel
             || $this->permissions->hasPermission($user, 'centrix_as_mobile.app.access', $gate)
             || $this->permissions->hasPermission($user, 'sales.create', $gate)
-            || $this->permissions->hasPermission($user, 'mobile_sales.orders.create', $gate);
+            || $this->permissions->hasPermission($user, 'mobile_sales.orders.create', $gate));
         $driverUserAllowed = $isAdmin || $this->permissions->hasPermission($user, 'driver.mobile', $gate);
 
         $sales = $this->modulePayload(
@@ -108,14 +116,6 @@ class MobileAppModuleAccessService
             }
         }
 
-        $profileIndustry = IndustryRegistry::industryForProfile(
-            (string) $gate->organization()?->deployment_profile,
-        );
-        $industry = match ($profileIndustry) {
-            'hospitality' => 'hospitality',
-            'spa' => 'spa',
-            default => 'commerce',
-        };
         $homeModules = $this->homeModulesForUser($user, $gate, $salesUserAllowed);
 
         return [
@@ -136,6 +136,7 @@ class MobileAppModuleAccessService
                 $gate,
                 $homeModules,
                 $sales,
+                $industry === 'commerce',
                 $industry === 'hospitality',
                 $industry === 'spa',
                 $this->permissions->directPermissionMapForUser($user, $gate),
@@ -154,6 +155,7 @@ class MobileAppModuleAccessService
         CapabilityGate $gate,
         array $homeModules,
         array $sales,
+        bool $isCommerce,
         bool $isHospitality,
         bool $isSpa,
         array $permissionMap,
@@ -197,6 +199,31 @@ class MobileAppModuleAccessService
             orgDisabledMessage: 'Spa services are disabled for this organization.',
             userDisabledMessage: 'Your account is not authorized for CentrixAsMobile modules.',
         );
+        $intermediaryEnabled = $isCommerce
+            && filter_var($salesSettings['sales_rep_stock_enabled'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $inventorySettings = $gate->moduleSettings('inventory');
+        $expiringProductsEnabled = filter_var(
+            $inventorySettings['enable_receive_batch_tracking'] ?? false,
+            FILTER_VALIDATE_BOOLEAN,
+        );
+        $canManageIntermediaries = (bool) $user->is_admin
+            || (bool) ($permissionMap['inventory.manage'] ?? false);
+        $intermediariesModule = $this->modulePayload(
+            orgEnabled: $intermediaryEnabled,
+            userAllowed: $canManageIntermediaries && (bool) ($sales['user_allowed'] ?? false),
+            orgDisabledMessage: $isCommerce
+                ? 'Intermediary stock is disabled for this organization.'
+                : 'Intermediary stock is available only for Commerce & Retail organizations.',
+            userDisabledMessage: 'You need inventory management permission to manage intermediaries.',
+        );
+        $myIntermediarySalesModule = $this->modulePayload(
+            orgEnabled: $intermediaryEnabled,
+            userAllowed: ! (bool) $user->is_admin && (bool) ($sales['user_allowed'] ?? false),
+            orgDisabledMessage: $isCommerce
+                ? 'Intermediary stock is disabled for this organization.'
+                : 'Intermediary stock is available only for Commerce & Retail organizations.',
+            userDisabledMessage: 'Your account is not authorized to view intermediary sales.',
+        );
         $definitions = [
             'products' => [$isSpa ? $spaModule : ($homeModules['menu_items'] ?? []), 'Products'],
             'suppliers' => [$homeModules['vendors'] ?? [], 'Suppliers'],
@@ -215,6 +242,19 @@ class MobileAppModuleAccessService
             'customers' => [$isSpa ? $spaModule : $guestModule, 'Customers'],
             'reports' => [$homeModules['reports'] ?? [], 'Reports'],
             'repayment' => [$repayment, 'Repayments'],
+            'intermediaries' => [$intermediariesModule, 'Intermediaries'],
+            'my_intermediary_sales' => [$myIntermediarySalesModule, 'My intermediary sales'],
+            'expiring_products' => [
+                $expiringProductsEnabled
+                    ? ($homeModules['kitchen_stock'] ?? [])
+                    : $this->modulePayload(
+                        orgEnabled: false,
+                        userAllowed: false,
+                        orgDisabledMessage: 'Expiring product tracking is disabled for this organization.',
+                        userDisabledMessage: 'Your account is not authorized to view expiring products.',
+                    ),
+                'Expiring products',
+            ],
         ];
         if ($isSpa) {
             $definitions['queue'] = [$spaModule, 'Queue'];
@@ -414,6 +454,17 @@ class MobileAppModuleAccessService
         }
 
         return (bool) ($module['accessible'] ?? false);
+    }
+
+    public function hasAccessibleHomeCard(User $user, CapabilityGate $gate): bool
+    {
+        foreach ($this->capabilitiesForUser($user, $gate)['home_cards'] ?? [] as $card) {
+            if (($card['accessible'] ?? false) === true) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

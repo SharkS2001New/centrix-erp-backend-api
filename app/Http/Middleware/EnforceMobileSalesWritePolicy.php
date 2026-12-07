@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Services\Auth\UserLoginChannelService;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Erp\ErpContext;
+use App\Services\Erp\IndustryRegistry;
 use App\Support\SanctumTokenResolver;
 use Closure;
 use Illuminate\Http\Request;
@@ -13,6 +14,13 @@ use Symfony\Component\HttpFoundation\Response;
 
 class EnforceMobileSalesWritePolicy
 {
+    /** @var array<string, string> */
+    private const CARD_PERMISSION_CODES = [
+        'intermediaries' => 'intermediary_stock.intermediaries_card.view',
+        'my_intermediary_sales' => 'intermediary_stock.my_intermediary_sales_card.view',
+        'expiring_products' => 'centrix_as_mobile.expiring_products_card.view',
+    ];
+
     public function __construct(
         protected UserPermissionService $permissions,
         protected ErpContext $erpContext,
@@ -30,8 +38,26 @@ class EnforceMobileSalesWritePolicy
         }
 
         $path = $this->apiPath($request);
-        $cards = $this->cardForPath($path, $request);
+        $cards = $this->cardForPath($path, $request, $user);
+        $industry = IndustryRegistry::industryForProfile(
+            (string) $user->organization?->deployment_profile,
+        );
+        if (
+            ($industry === 'driving' && $cards !== null)
+            || (str_starts_with($path, 'spa/') && $industry !== 'spa')
+            || (
+                str_starts_with($path, 'sales/rep-stock-allocations')
+                && $industry !== 'commerce'
+            )
+        ) {
+            return $this->deniedResponse();
+        }
+
         if ($cards === null) {
+            if (str_starts_with($path, 'spa/')) {
+                return $this->deniedResponse();
+            }
+
             if ($this->isSafeMethod($request)) {
                 return $next($request);
             }
@@ -52,7 +78,9 @@ class EnforceMobileSalesWritePolicy
 
         $allowedCard = null;
         foreach ($cards as $card) {
-            $permission = "centrix_as_mobile.{$card}_card.{$permissionAction}";
+            $viewPermission = self::CARD_PERMISSION_CODES[$card]
+                ?? "centrix_as_mobile.{$card}_card.view";
+            $permission = str_replace('.view', ".{$permissionAction}", $viewPermission);
             if ($this->permissions->hasPermission($user, $permission, $gate)) {
                 $allowedCard = $card;
                 break;
@@ -87,10 +115,23 @@ class EnforceMobileSalesWritePolicy
         }
 
         $gate = $this->erpContext->gateForOrganization($user->organization);
+        $path = $this->apiPath($request);
+        $cards = $this->cardForPath($path, $request, $user);
+        $hasCardViewPermission = false;
+        foreach ($cards ?? [] as $card) {
+            $viewPermission = self::CARD_PERMISSION_CODES[$card]
+                ?? "centrix_as_mobile.{$card}_card.view";
+            if ($this->permissions->hasPermission($user, $viewPermission, $gate)) {
+                $hasCardViewPermission = true;
+                break;
+            }
+        }
+
         $isMobileSalesUser = $this->permissions->hasPermission($user, 'sales.create', $gate)
             || $this->permissions->hasPermission($user, 'mobile_sales.orders.create', $gate)
             || $this->permissions->hasPermission($user, 'sales.orders.create', $gate)
-            || $this->permissions->hasPermission($user, 'centrix_as_mobile.app.access', $gate);
+            || $this->permissions->hasPermission($user, 'centrix_as_mobile.app.access', $gate)
+            || $hasCardViewPermission;
 
         return $isMobileSalesUser ? $user : null;
     }
@@ -120,6 +161,7 @@ class EnforceMobileSalesWritePolicy
     {
         if (
             preg_match('#^inventory/stock-take/[^/]+/(?:initialize|save-counts|serial-variances|resolve-missing-serials|complete)$#', $path) === 1
+            || preg_match('#^sales/rep-stock-allocations/(?:[^/]+/release|serialized-release)$#', $path) === 1
             || $path === 'inventory/adjust'
             || preg_match('#^pos/sessions/[^/]+/(?:add-float|close)$#', $path) === 1
             || preg_match('#^hospitality/pos/checks/[^/]+/(?:guest|table|hold|resume|settle)(?:/|$)#', $path) === 1
@@ -146,28 +188,37 @@ class EnforceMobileSalesWritePolicy
             : $path;
     }
 
-    protected function cardForPath(string $path, Request $request): ?array
+    protected function cardForPath(string $path, Request $request, User $user): ?array
     {
+        if (preg_match('#^sales/rep-stock-allocations(?:/|$)#', $path) === 1) {
+            $isOwnStatement = $this->isSafeMethod($request)
+                && in_array($path, [
+                    'sales/rep-stock-allocations/settlement-summary',
+                    'sales/rep-stock-allocations/statement',
+                    'sales/rep-stock-allocations/balances',
+                    'sales/rep-stock-allocations/movements',
+                    'sales/rep-stock-allocations/remittances',
+                ], true)
+                && (int) $request->query('user_id') === (int) $user->getKey();
+
+            return $isOwnStatement ? ['my_intermediary_sales'] : ['intermediaries'];
+        }
+
+        if (preg_match('#^inventory/expiring-batches(?:/|$)#', $path) === 1) {
+            return ['expiring_products'];
+        }
+
         if (str_starts_with($path, 'spa/')) {
-            $spaCards = match (true) {
-                preg_match('#^spa/services(?:/|$)#', $path) === 1 => ['products', 'orders', 'queue'],
-                preg_match('#^spa/resources(?:/|$)#', $path) === 1 => ['orders', 'queue', 'staff'],
-                preg_match('#^spa/staff(?:/|$)#', $path) === 1 => ['orders', 'queue', 'staff'],
+            $cards = match (true) {
+                preg_match('#^spa/services(?:/|$)#', $path) === 1 => ['products'],
+                preg_match('#^spa/resources(?:/|$)#', $path) === 1,
+                preg_match('#^spa/staff(?:/|$)#', $path) === 1 => ['staff'],
                 preg_match('#^spa/appointments(?:/|$)#', $path) === 1 => ['orders'],
                 preg_match('#^spa/queue(?:/|$)#', $path) === 1 => ['queue'],
-                default => [],
+                default => null,
             };
 
-            if (! $this->isSafeMethod($request)) {
-                if (preg_match('#^spa/services(?:/|$)#', $path) === 1) {
-                    return ['products'];
-                }
-                if (preg_match('#^spa/resources(?:/|$)#', $path) === 1) {
-                    return ['staff'];
-                }
-            }
-
-            return $spaCards === [] ? null : $spaCards;
+            return $cards;
         }
 
         if (

@@ -67,18 +67,36 @@ class RoleTemplateTest extends TestCase
             ->where('module', 'centrix_as_mobile')
             ->where('permission_code', 'like', 'centrix_as_mobile.%_card.view')
             ->pluck('id');
-        $this->assertCount(17, $cardPermissionIds);
+        $this->assertCount(20, $cardPermissionIds);
         foreach (['Centrix AS Mobile Operator', 'Hotel Cashier', 'Hotel Manager'] as $roleName) {
             $template = Role::query()->where('role_name', $roleName)->firstOrFail();
             $this->assertSame(
-                17,
+                18,
                 DB::table('role_permissions')
                     ->where('role_id', $template->id)
                     ->whereIn('permission_id', $cardPermissionIds)
                     ->count(),
-                "$roleName should keep all previously visible Centrix AS Mobile cards.",
+                "$roleName should receive common Centrix AS Mobile cards without Spa-only cards.",
             );
         }
+
+        $spaOperator = Role::query()->where('role_name', 'SPA Mobile Operator')->firstOrFail();
+        $spaCardPermissionIds = Permission::query()
+            ->whereIn('permission_code', [
+                'centrix_as_mobile.queue_card.view',
+                'centrix_as_mobile.staff_card.view',
+                'centrix_as_mobile.staff_card.create',
+            ])
+            ->pluck('id');
+        $this->assertCount(3, $spaCardPermissionIds);
+        $this->assertSame(
+            3,
+            DB::table('role_permissions')
+                ->where('role_id', $spaOperator->id)
+                ->whereIn('permission_id', $spaCardPermissionIds)
+                ->count(),
+            'The SPA operator should receive the SPA-specific queue and staff card actions.',
+        );
     }
 
     public function test_supermarket_profile_recommends_cashier_not_mobile_rep(): void

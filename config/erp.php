@@ -311,6 +311,7 @@ return [
             'enable_product_mixtures',
             'as_mobile_ask_quantity_on_add',
             'as_mobile_legacy_pos_mode',
+            'as_mobile_show_order_items_by_line',
             'as_mobile_post_login_screen',
             'stock_deduct_on',
             'require_pos_till_float',
@@ -667,6 +668,7 @@ return [
             // When true, AS mobile POS/Orders Add opens a quantity popup; off (default) adds qty 1 directly.
             'as_mobile_ask_quantity_on_add' => false,
             'as_mobile_legacy_pos_mode' => false,
+            'as_mobile_show_order_items_by_line' => true,
             'as_mobile_post_login_screen' => 'module_home',
             'mobile_enable_checkout_location_verification' => false,
             'mobile_allow_offline_orders' => false,

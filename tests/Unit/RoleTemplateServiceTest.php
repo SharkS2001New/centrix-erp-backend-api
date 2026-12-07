@@ -56,4 +56,19 @@ class RoleTemplateServiceTest extends TestCase
             $roles->templateRoleNamesForIndustry('hospitality'),
         );
     }
+
+    public function test_intermediary_and_spa_mobile_roles_are_industry_scoped(): void
+    {
+        $roles = app(RoleTemplateService::class);
+        $commerceRoles = $roles->templateRoleNamesForIndustry('commerce');
+        $spaRoles = $roles->templateRoleNamesForIndustry('spa');
+        $drivingRoles = $roles->templateRoleNamesForIndustry('driving');
+
+        $this->assertContains('Intermediary Stock Manager', $commerceRoles);
+        $this->assertContains('Intermediary Sales Representative', $commerceRoles);
+        $this->assertNotContains('Intermediary Stock Manager', $spaRoles);
+        $this->assertNotContains('Intermediary Sales Representative', $drivingRoles);
+        $this->assertContains('SPA Mobile Operator', $spaRoles);
+        $this->assertNotContains('SPA Mobile Operator', $commerceRoles);
+    }
 }

@@ -89,6 +89,14 @@ return [
                 'customers_card' => ['label' => 'Customers card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'reports_card' => ['label' => 'Reports card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'repayment_card' => ['label' => 'Repayments card', 'actions' => ['view', 'create', 'edit', 'delete']],
+                'expiring_products_card' => ['label' => 'Expiring products card', 'actions' => ['view']],
+            ],
+        ],
+        'intermediary_stock' => [
+            'label' => 'Intermediary Stock',
+            'features' => [
+                'intermediaries_card' => ['label' => 'Intermediaries card', 'actions' => ['view', 'create', 'edit']],
+                'my_intermediary_sales_card' => ['label' => 'My intermediary sales card', 'actions' => ['view']],
             ],
         ],
         'mobile_sales' => [

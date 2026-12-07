@@ -31,6 +31,7 @@ return [
             'permission_application_ids' => [
                 'pos',
                 'centrix_as_mobile',
+                'intermediary_stock',
                 'mobile',
                 'manager',
                 'backoffice',

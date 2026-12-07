@@ -350,6 +350,18 @@ class PermissionMatrixService
         if ($registryModule === 'mobile_manager') {
             return $gate->managerAppEnabled();
         }
+        if ($registryModule === 'intermediary_stock') {
+            $organization = $gate->organization();
+            $salesSettings = $gate->moduleSettings('sales');
+
+            return IndustryRegistry::industryForProfile(
+                (string) $organization?->deployment_profile,
+            ) === 'commerce'
+                && filter_var(
+                    $salesSettings['sales_rep_stock_enabled'] ?? false,
+                    FILTER_VALIDATE_BOOLEAN,
+                );
+        }
 
         $erpKeys = self::erpModuleMap()[$registryModule] ?? [$registryModule];
 

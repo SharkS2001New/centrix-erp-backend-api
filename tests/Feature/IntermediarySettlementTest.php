@@ -116,6 +116,10 @@ class IntermediarySettlementTest extends TestCase
         $summary = $this->getJson("/api/v1/sales/rep-stock-allocations/settlement-summary?{$query}")
             ->assertOk()
             ->assertJsonPath('data.0.user_id', $this->intermediary->id)
+            ->assertJsonPath('totals.retail_sales_total', 100)
+            ->assertJsonPath('totals.intermediary_earnings', 40)
+            ->assertJsonPath('totals.wholesaler_gross_profit', 40)
+            ->assertJsonPath('totals.amount_due', 60)
             ->json('data.0');
 
         $this->assertSame(100.0, (float) $summary['retail_sales_total']);
@@ -139,6 +143,61 @@ class IntermediarySettlementTest extends TestCase
             ->assertJsonPath('data.0.lifetime_remittances', 25)
             ->assertJsonPath('data.0.amount_due', 35);
 
+        $allocationId = DB::table('sales_rep_stock_allocations')->insertGetId([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'user_id' => $this->intermediary->id,
+            'remaining_quantity' => 3,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('sales_rep_stock_allocation_movements')->insert([
+            'allocation_id' => $allocationId,
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'user_id' => $this->intermediary->id,
+            'movement_type' => 'allocation',
+            'quantity_change' => 3,
+            'created_by' => $this->admin->id,
+            'created_at' => now(),
+        ]);
+
+        $statement = $this->getJson(
+            '/api/v1/sales/rep-stock-allocations/statement?'.http_build_query([
+                'branch_id' => $this->branchId,
+                'user_id' => $this->intermediary->id,
+                'from_date' => now()->toDateString(),
+                'to_date' => now()->toDateString(),
+            ]),
+        )->assertOk()
+            ->assertJsonPath('summary.transfer_value_total', 60)
+            ->assertJsonPath('summary.remittances_total', 25)
+            ->assertJsonPath('summary.closing_balance', 35);
+        $this->assertCount(3, $statement->json('lines'));
+        $this->assertSame(
+            ['remittance', 'sale', 'stock_issue'],
+            collect($statement->json('lines'))
+                ->pluck('activity_type')
+                ->sort()
+                ->values()
+                ->all(),
+        );
+        $futureFrom = now()->addDay()->toDateString();
+        $this->getJson('/api/v1/sales/rep-stock-allocations/statement?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'user_id' => $this->intermediary->id,
+            'from_date' => $futureFrom,
+            'to_date' => now()->addDays(2)->toDateString(),
+        ]))
+            ->assertOk()
+            ->assertJsonPath('summary.opening_balance', 35)
+            ->assertJsonPath('summary.closing_balance', 35)
+            ->assertJsonCount(0, 'lines');
+
         $this->postJson('/api/v1/sales/rep-stock-allocations/remittances', [
             'branch_id' => $this->branchId,
             'user_id' => $this->intermediary->id,
@@ -156,6 +215,9 @@ class IntermediarySettlementTest extends TestCase
             ->assertJsonPath('data.0.user_id', $this->intermediary->id);
 
         $this->getJson('/api/v1/sales/rep-stock-allocations/settlement-summary?user_id='.$this->admin->id)
+            ->assertForbidden();
+
+        $this->getJson('/api/v1/sales/rep-stock-allocations/statement?user_id='.$this->admin->id)
             ->assertForbidden();
 
         $this->postJson('/api/v1/sales/rep-stock-allocations/remittances', [

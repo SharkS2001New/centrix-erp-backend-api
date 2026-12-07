@@ -727,6 +727,7 @@ class OrganizationPlatformConfigService
             'require_product_images' => false,
             'as_mobile_ask_quantity_on_add' => false,
             'as_mobile_legacy_pos_mode' => false,
+            'as_mobile_show_order_items_by_line' => true,
             'as_mobile_post_login_screen' => 'module_home',
             'mobile_enable_field_attendance' => false,
             'mobile_enable_driver_app' => in_array($deploymentProfile, ['distribution', 'wholesale_retail'], true),
@@ -879,6 +880,7 @@ class OrganizationPlatformConfigService
             'require_product_images' => (bool) ($sales['require_product_images'] ?? false),
             'as_mobile_ask_quantity_on_add' => (bool) ($sales['as_mobile_ask_quantity_on_add'] ?? false),
             'as_mobile_legacy_pos_mode' => (bool) ($sales['as_mobile_legacy_pos_mode'] ?? false),
+            'as_mobile_show_order_items_by_line' => (bool) ($sales['as_mobile_show_order_items_by_line'] ?? true),
             'as_mobile_post_login_screen' => in_array(
                 (string) ($sales['as_mobile_post_login_screen'] ?? 'module_home'),
                 ['module_home', 'operations_dashboard'],

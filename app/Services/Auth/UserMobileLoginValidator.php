@@ -73,13 +73,14 @@ class UserMobileLoginValidator
         if (
             app(UserPermissionService::class)->hasPermission($user, 'centrix_as_mobile.app.access', $gate)
             || $gate->enabled('spa')
+            || $this->mobileApp->hasAccessibleHomeCard($user, $gate)
         ) {
             return;
         }
 
         throw ValidationException::withMessages([
             'login_channel' => [
-                'This account is not allowed to sign in via Centrix AS Mobile. Grant Centrix AS Mobile access in Roles & permissions for this user\'s role.',
+                'This account is not allowed to sign in via Centrix AS Mobile. Grant Centrix AS Mobile access or view permission for an enabled card in Roles & permissions.',
             ],
         ]);
     }
