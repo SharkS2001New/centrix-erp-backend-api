@@ -962,9 +962,30 @@ trait HandlesInventory
         $this->runInventoryDeadlockSafe(function () use ($cartId): void {
             $this->lockStockForCartReservations($cartId);
 
-            StockReservation::where('cart_id', $cartId)
+            // Release each reservation by unique primary key instead of a single
+            // `UPDATE ... WHERE cart_id = ?`. The bulk form takes a next-key/gap
+            // lock on the non-unique idx_cart_id (incl. the supremum gap), which
+            // was one edge of a recurring cart_lines <-> stock_reservations
+            // deadlock between concurrent carts (MySQL 1213). A PK-equality update
+            // locks only the record, removing that edge. Every live caller already
+            // holds TemporaryCart::lockForUpdate across this call, so the id set is
+            // stable between the read and the loop. stock_reservations has no
+            // updated_at column ($timestamps = false), so only released_at is set;
+            // it is pinned once so all rows share one release instant.
+            $reservationIds = StockReservation::query()
+                ->where('cart_id', $cartId)
                 ->whereNull('released_at')
-                ->update(['released_at' => now()]);
+                ->orderBy('id')
+                ->pluck('id');
+
+            $releasedAt = now();
+
+            foreach ($reservationIds as $reservationId) {
+                StockReservation::query()
+                    ->whereKey($reservationId)
+                    ->whereNull('released_at')
+                    ->update(['released_at' => $releasedAt]);
+            }
         });
     }
 

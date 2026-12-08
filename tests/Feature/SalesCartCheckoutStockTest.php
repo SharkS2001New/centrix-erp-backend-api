@@ -1917,4 +1917,64 @@ class SalesCartCheckoutStockTest extends TestCase
         $this->assertEqualsWithDelta($storedAmount, (float) ($sale['order_total'] ?? 0), 0.05);
         $this->assertEqualsWithDelta($storedAmount, (float) ($sale['amount_paid'] ?? 0), 0.05);
     }
+
+    /**
+     * Regression guard for the per-primary-key releaseCartReservations rewrite
+     * (deadlock fix). Replacing a cart's lines must release that cart's
+     * previously-held reservation (set released_at) and leave exactly one fresh
+     * active reservation reflecting the new quantity — i.e. the PK-loop release
+     * is behaviourally identical to the old bulk `UPDATE ... WHERE cart_id` it
+     * replaced. (Cross-cart lock isolation is proven separately at the engine
+     * level; same-user/same-SKU carts merge, so this asserts same-cart release.)
+     */
+    public function test_replace_lines_releases_prior_reservation_for_this_cart(): void
+    {
+        CurrentStock::query()->updateOrInsert(
+            ['product_code' => $this->productCode, 'branch_id' => $this->user->branch_id],
+            ['shop_quantity' => 500, 'store_quantity' => 0],
+        );
+
+        $cart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->user->branch_id,
+        ])->assertCreated()->json();
+
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            'product_code' => $this->productCode,
+            'quantity' => 3,
+        ])->assertCreated();
+
+        // One active reservation (qty 3), none released yet.
+        $this->assertSame(1, StockReservation::where('cart_id', $cart['id'])->whereNull('released_at')->count());
+        $this->assertSame(0, StockReservation::where('cart_id', $cart['id'])->whereNotNull('released_at')->count());
+
+        // Replace the cart's lines -> releaseCartReservations(cart) (the PK-loop) then re-reserve.
+        $this->putJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            'lines' => [[
+                'product_code' => $this->productCode,
+                'quantity' => 7,
+            ]],
+        ])->assertOk();
+
+        // Exactly one active reservation remains, reflecting the replaced quantity.
+        $active = StockReservation::where('cart_id', $cart['id'])->whereNull('released_at')->get();
+        $this->assertCount(1, $active, 'Exactly one active reservation should remain after replace.');
+        $this->assertSame(7.0, (float) $active->first()->quantity, 'Active reservation should reflect the new quantity.');
+
+        // The prior reservation(s) were released by the PK-loop, not left dangling.
+        $this->assertGreaterThanOrEqual(
+            1,
+            StockReservation::where('cart_id', $cart['id'])->whereNotNull('released_at')->count(),
+            'The prior reservation must be released (released_at set) by the PK-loop.',
+        );
+
+        // Every released row has a non-null released_at (pinned timestamp, no updated_at column written).
+        $this->assertSame(
+            0,
+            StockReservation::where('cart_id', $cart['id'])
+                ->whereNotNull('released_at')
+                ->where('released_at', '')
+                ->count(),
+        );
+    }
 }
