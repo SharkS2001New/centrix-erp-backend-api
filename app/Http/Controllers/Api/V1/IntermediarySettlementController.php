@@ -250,6 +250,7 @@ class IntermediarySettlementController extends Controller
                 'retail_sales_total' => round($retail, 2),
                 'transfer_value' => round($transfer, 2),
                 'intermediary_profit' => round($retail - $transfer, 2),
+                'wholesaler_gross_profit' => round($transfer - (float) $sale->cost_total, 2),
                 'debit' => round($transfer, 2),
                 'credit' => 0.0,
                 'is_estimated' => $sale->snapshot_sale_id === null,

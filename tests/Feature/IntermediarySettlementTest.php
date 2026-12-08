@@ -191,6 +191,9 @@ class IntermediarySettlementTest extends TestCase
             ->assertJsonPath('summary.remittances_total', 25)
             ->assertJsonPath('summary.closing_balance', 35);
         $this->assertCount(3, $statement->json('lines'));
+        $saleLine = collect($statement->json('lines'))->firstWhere('activity_type', 'sale');
+        $this->assertSame(40.0, (float) $saleLine['intermediary_profit']);
+        $this->assertSame(40.0, (float) $saleLine['wholesaler_gross_profit']);
         $this->assertSame(
             ['remittance', 'sale', 'stock_issue'],
             collect($statement->json('lines'))

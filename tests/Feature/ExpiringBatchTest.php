@@ -190,6 +190,52 @@ class ExpiringBatchTest extends TestCase
             ->assertJsonValidationErrors(['within_months']);
     }
 
+    public function test_deleted_products_are_excluded_before_expiring_batch_pagination(): void
+    {
+        $this->setBatchTracking(true);
+        $active = Product::query()->where('organization_id', $this->user->organization_id)->firstOrFail();
+        $deleted = $active->replicate(['id']);
+        $deleted->product_code = 'EXPIRY-DELETED-TEST';
+        $deleted->save();
+
+        foreach ([$active, $deleted] as $index => $product) {
+            $receipt = StockReceipt::create([
+                'product_code' => $product->product_code,
+                'branch_id' => $this->user->branch_id,
+                'organization_id' => $this->user->organization_id,
+                'units_received' => 1,
+                'stock_location' => 'store',
+                'invoice_number' => "EXPIRY-DELETE-TEST-{$index}",
+                'batch_no' => "EXPIRY-DELETE-TEST-{$index}",
+                'expiry_date' => Carbon::today()->addDays($index + 1)->toDateString(),
+                'cost_price' => 10,
+                'received_by' => $this->user->id,
+            ]);
+            StockReceiptLotBalance::create([
+                'stock_receipt_id' => $receipt->id,
+                'organization_id' => $this->user->organization_id,
+                'product_code' => $product->product_code,
+                'branch_id' => $this->user->branch_id,
+                'stock_location' => 'store',
+                'quantity_on_hand' => 1,
+            ]);
+        }
+        $deleted->delete();
+
+        foreach (['open', 'all'] as $status) {
+            $this->getJson("/api/v1/inventory/expiring-batches?status={$status}&q=EXPIRY-DELETE-TEST&per_page=1")
+                ->assertOk()
+                ->assertJsonPath('total', 1)
+                ->assertJsonPath('last_page', 1)
+                ->assertJsonPath('data.0.batch_no', 'EXPIRY-DELETE-TEST-0');
+        }
+        $deleted->restore();
+        $this->getJson('/api/v1/inventory/expiring-batches?status=open&q=EXPIRY-DELETE-TEST&per_page=1')
+            ->assertOk()
+            ->assertJsonPath('total', 2)
+            ->assertJsonPath('last_page', 2);
+    }
+
     public function test_lot_balances_follow_stock_transfers_and_stock_outflows(): void
     {
         $this->setBatchTracking(true);

@@ -76,7 +76,7 @@ class ExpiringBatchService
                 $products->selectRaw('1')
                     ->from('products')
                     ->whereColumn('products.organization_id', 'stock_receipt_lot_balances.organization_id')
-                    ->whereColumn('products.product_code', 'stock_receipt_lot_balances.product_code')
+                    ->whereRaw('products.product_code COLLATE utf8mb4_unicode_ci = stock_receipt_lot_balances.product_code COLLATE utf8mb4_unicode_ci')
                     ->whereNull('products.deleted_at');
             })
             ->with('receipt')

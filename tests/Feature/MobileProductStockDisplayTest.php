@@ -3,9 +3,11 @@
 namespace Tests\Feature;
 
 use App\Models\CurrentStock;
+use App\Models\Category;
 use App\Models\Organization;
 use App\Models\PlatformSubscription;
 use App\Models\Product;
+use App\Models\SubCategory;
 use App\Models\User;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
@@ -183,6 +185,54 @@ class MobileProductStockDisplayTest extends TestCase
             $product->product_code,
             collect($suffixRows)->pluck('product_code')->all(),
         );
+    }
+
+    public function test_parent_category_filter_combines_with_search_and_pagination_without_changing_subcategory_filter(): void
+    {
+        $this->setMobileProductListMode('all_products');
+        $user = $this->makeMobileUser();
+        $token = $this->loginMobile($user);
+        $user->forceFill(['must_change_pin' => false])->save();
+        $categories = collect(['Category A', 'Category B'])->map(fn ($name) => Category::create([
+            'category_name' => $name,
+            'organization_id' => $user->organization_id,
+            'created_by' => $user->id,
+        ]));
+        $subcategories = $categories->map(fn ($category) => SubCategory::create([
+            'category_id' => $category->id,
+            'subcategory_name' => 'Filter Test '.$category->id,
+            'organization_id' => $user->organization_id,
+            'created_by' => $user->id,
+        ]));
+        $products = Product::query()->where('organization_id', $user->organization_id)->limit(2)->get();
+        $this->assertCount(2, $products);
+        $additional = $products[0]->replicate(['id', 'product_code']);
+        $additional->product_code = 'CATEGORY-TEST-ADDITIONAL';
+        $additional->save();
+        $products->push($additional);
+        foreach ($products as $index => $product) {
+            $product->update([
+                'subcategory_id' => $subcategories[$index < 2 ? 0 : 1]->id,
+                'product_name' => 'UniqueCategorySearch '.$index,
+            ]);
+        }
+        $params = 'q=UniqueCategorySearch&include_out_of_stock=1&fields=lean&per_page=1&parent_category_id='.$categories[0]->id;
+        $response = $this->withToken($token)->getJson('/api/v1/products?'.$params.'&page=1');
+        $this->assertSame(200, $response->status(), $response->getContent());
+        $first = $response->json();
+        $second = $this->withToken($token)->getJson('/api/v1/products?'.$params.'&page=2')->assertOk()->json();
+        $this->assertSame(2, $first['meta']['last_page']);
+        $this->assertEqualsCanonicalizing(
+            [$products[0]->product_code, $products[1]->product_code],
+            [$first['data'][0]['product_code'], $second['data'][0]['product_code']],
+        );
+        $this->assertEquals($categories[0]->id, $first['data'][0]['sub_category']['category_id']);
+
+        $legacy = $this->withToken($token)->getJson(
+            '/api/v1/products?q=UniqueCategorySearch&include_out_of_stock=1&filter[category_id]='.$subcategories[1]->id,
+        )->assertOk()->json('data');
+        $this->assertEquals([$products[2]->product_code], collect($legacy)->pluck('product_code')->all());
+        $this->withToken($token)->getJson('/api/v1/products?parent_category_id=invalid')->assertUnprocessable();
     }
 
     public function test_mobile_product_list_includes_out_of_stock_when_configured(): void
