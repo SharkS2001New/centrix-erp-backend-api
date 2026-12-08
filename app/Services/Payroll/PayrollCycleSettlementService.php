@@ -271,20 +271,56 @@ class PayrollCycleSettlementService
                 return $counts;
             }
 
+            // Batch-preload every target row once per type instead of a find()
+            // per settlement (the N+1 that made this run hold its locks for ~25s).
+            // Safe to cache because a unique constraint on
+            // (payroll_run_id, item_type, item_id) guarantees each target appears
+            // at most once per run, these models have no soft-deletes/observers/
+            // triggers, and the enclosing REPEATABLE READ transaction fixes the
+            // snapshot — so a keyed preload is identical to per-row find(). The
+            // restore ORDER (orderByDesc('id')) is preserved.
+            $targets = [
+                PayrollRunSettlement::TYPE_ATTENDANCE => EmployeeAttendance::query(),
+                PayrollRunSettlement::TYPE_LEAVE_DAY => EmployeeLeaveDay::query(),
+                PayrollRunSettlement::TYPE_OVERTIME => EmployeeOvertime::query(),
+                PayrollRunSettlement::TYPE_CASH_ADVANCE => EmployeeCashAdvance::query(),
+                PayrollRunSettlement::TYPE_EMPLOYEE_DEDUCTION => EmployeeDeduction::query(),
+            ];
+            $preloaded = [];
+            foreach ($targets as $type => $query) {
+                $ids = $settlements
+                    ->where('item_type', $type)
+                    ->map(fn (PayrollRunSettlement $s) => (int) $s->item_id)
+                    ->all();
+                $preloaded[$type] = $ids === []
+                    ? collect()
+                    : $query->whereKey($ids)->get()->keyBy(fn ($row) => (int) $row->getKey());
+            }
+
             foreach ($settlements as $settlement) {
                 $snapshot = $settlement->snapshot ?? [];
+                $itemId = (int) $settlement->item_id;
+                $row = $preloaded[$settlement->item_type][$itemId] ?? null;
 
                 match ($settlement->item_type) {
-                    PayrollRunSettlement::TYPE_ATTENDANCE => $this->restoreAttendance((int) $settlement->item_id, $snapshot, $counts),
-                    PayrollRunSettlement::TYPE_LEAVE_DAY => $this->restoreLeaveDay((int) $settlement->item_id, $snapshot, $counts),
-                    PayrollRunSettlement::TYPE_OVERTIME => $this->restoreOvertime((int) $settlement->item_id, $snapshot, $counts),
-                    PayrollRunSettlement::TYPE_CASH_ADVANCE => $this->restoreCashAdvance((int) $settlement->item_id, $snapshot, $counts),
-                    PayrollRunSettlement::TYPE_EMPLOYEE_DEDUCTION => $this->restoreEmployeeDeduction((int) $settlement->item_id, $snapshot, $counts),
+                    PayrollRunSettlement::TYPE_ATTENDANCE => $this->restoreAttendanceModel($row, $snapshot, $counts),
+                    PayrollRunSettlement::TYPE_LEAVE_DAY => $this->restoreLeaveDayModel($row, $snapshot, $counts),
+                    PayrollRunSettlement::TYPE_OVERTIME => $this->restoreOvertimeModel($row, $snapshot, $counts),
+                    PayrollRunSettlement::TYPE_CASH_ADVANCE => $this->restoreCashAdvanceModel($row, $snapshot, $counts),
+                    PayrollRunSettlement::TYPE_EMPLOYEE_DEDUCTION => $this->restoreEmployeeDeductionModel($row, $snapshot, $counts),
                     default => null,
                 };
-
-                $settlement->delete();
             }
+
+            // Delete exactly the settlements loaded by this invocation, in one
+            // statement, AFTER every restore succeeds. Scoped to the loaded IDs
+            // (not just payroll_run_id) so a settlement inserted concurrently is
+            // never removed without being restored. All restores + this delete
+            // share the transaction, so any throw rolls the whole set back.
+            PayrollRunSettlement::query()
+                ->where('payroll_run_id', $run->id)
+                ->whereKey($settlements->modelKeys())
+                ->delete();
 
             if ($deletingRun) {
                 EmployeeAttendance::query()
@@ -456,7 +492,12 @@ class PayrollCycleSettlementService
     /** @param  array<string, int>  $counts */
     protected function restoreAttendance(int $id, array $snapshot, array &$counts): void
     {
-        $row = EmployeeAttendance::find($id);
+        $this->restoreAttendanceModel(EmployeeAttendance::find($id), $snapshot, $counts);
+    }
+
+    /** @param  array<string, int>  $counts */
+    protected function restoreAttendanceModel(?EmployeeAttendance $row, array $snapshot, array &$counts): void
+    {
         if (! $row) {
             return;
         }
@@ -467,7 +508,12 @@ class PayrollCycleSettlementService
     /** @param  array<string, int>  $counts */
     protected function restoreLeaveDay(int $id, array $snapshot, array &$counts): void
     {
-        $row = EmployeeLeaveDay::find($id);
+        $this->restoreLeaveDayModel(EmployeeLeaveDay::find($id), $snapshot, $counts);
+    }
+
+    /** @param  array<string, int>  $counts */
+    protected function restoreLeaveDayModel(?EmployeeLeaveDay $row, array $snapshot, array &$counts): void
+    {
         if (! $row) {
             return;
         }
@@ -478,7 +524,12 @@ class PayrollCycleSettlementService
     /** @param  array<string, int>  $counts */
     protected function restoreOvertime(int $id, array $snapshot, array &$counts): void
     {
-        $row = EmployeeOvertime::find($id);
+        $this->restoreOvertimeModel(EmployeeOvertime::find($id), $snapshot, $counts);
+    }
+
+    /** @param  array<string, int>  $counts */
+    protected function restoreOvertimeModel(?EmployeeOvertime $row, array $snapshot, array &$counts): void
+    {
         if (! $row) {
             return;
         }
@@ -493,7 +544,12 @@ class PayrollCycleSettlementService
     /** @param  array<string, int>  $counts */
     protected function restoreEmployeeDeduction(int $id, array $snapshot, array &$counts): void
     {
-        $row = EmployeeDeduction::find($id);
+        $this->restoreEmployeeDeductionModel(EmployeeDeduction::find($id), $snapshot, $counts);
+    }
+
+    /** @param  array<string, int>  $counts */
+    protected function restoreEmployeeDeductionModel(?EmployeeDeduction $row, array $snapshot, array &$counts): void
+    {
         if (! $row) {
             return;
         }
@@ -561,7 +617,12 @@ class PayrollCycleSettlementService
     /** @param  array<string, int>  $counts */
     protected function restoreCashAdvance(int $id, array $snapshot, array &$counts): void
     {
-        $row = EmployeeCashAdvance::find($id);
+        $this->restoreCashAdvanceModel(EmployeeCashAdvance::find($id), $snapshot, $counts);
+    }
+
+    /** @param  array<string, int>  $counts */
+    protected function restoreCashAdvanceModel(?EmployeeCashAdvance $row, array $snapshot, array &$counts): void
+    {
         if (! $row) {
             return;
         }

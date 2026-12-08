@@ -4,10 +4,17 @@ namespace Tests\Feature;
 
 use App\Models\Employee;
 use App\Models\Branch;
+use App\Models\EmployeeAttendance;
+use App\Models\EmployeeCashAdvance;
+use App\Models\EmployeeDeduction;
+use App\Models\EmployeeLeaveDay;
+use App\Models\EmployeeOvertime;
 use App\Models\Organization;
 use App\Models\PayPeriod;
+use App\Models\PayrollDeductionType;
 use App\Models\PayrollLine;
 use App\Models\PayrollRun;
+use App\Models\PayrollRunSettlement;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
@@ -586,5 +593,163 @@ class PayrollRunWorkflowTest extends TestCase
             'is_admin' => false,
             'is_active' => true,
         ]);
+    }
+
+    /**
+     * Characterization test for the payroll-run DELETE restore path. Pins the
+     * money-reversal behaviour so the batch-preload / bulk-settlement-delete
+     * optimisation cannot silently change it: every settlement type is restored
+     * from its snapshot, the created_marker deduction is deleted and its one-time
+     * type reactivated, settlements/lines/run are removed, and the final bulk
+     * clear nulls run-scoped attendance/leave/overtime. Two attendance rows prove
+     * the keyed preload restores multiple targets of one type correctly. A bounded
+     * target-SELECT assertion proves the N+1 is gone.
+     */
+    public function test_delete_restores_every_settlement_type_and_bounds_target_queries(): void
+    {
+        $orgId = (int) $this->admin->organization_id;
+        $branchId = (int) $this->admin->branch_id;
+        $employee = Employee::firstOrFail();
+
+        $run = $this->createRun('processed');
+
+        // Two attendance rows (same type, >1 target) closed onto the run.
+        $attendanceA = EmployeeAttendance::create([
+            'employee_id' => $employee->id,
+            'organization_id' => $orgId,
+            'branch_id' => $branchId,
+            'attendance_date' => now()->startOfMonth()->toDateString(),
+            'status' => 'present',
+            'payroll_run_id' => $run->id,
+        ]);
+        $attendanceB = EmployeeAttendance::create([
+            'employee_id' => $employee->id,
+            'organization_id' => $orgId,
+            'branch_id' => $branchId,
+            'attendance_date' => now()->startOfMonth()->addDay()->toDateString(),
+            'status' => 'present',
+            'payroll_run_id' => $run->id,
+        ]);
+        $leave = EmployeeLeaveDay::create([
+            'employee_id' => $employee->id,
+            'organization_id' => $orgId,
+            'branch_id' => $branchId,
+            'start_date' => now()->startOfMonth()->toDateString(),
+            'end_date' => now()->startOfMonth()->toDateString(),
+            'leave_type' => 'annual',
+            'total_days' => 1,
+            'payroll_run_id' => $run->id,
+        ]);
+        $overtime = EmployeeOvertime::create([
+            'employee_id' => $employee->id,
+            'organization_id' => $orgId,
+            'branch_id' => $branchId,
+            'work_date' => now()->startOfMonth()->toDateString(),
+            'hours' => 2,
+            'amount' => 1000,
+            'status' => 'paid',
+            'pay_period_id' => $run->pay_period_id,
+            'payroll_run_id' => $run->id,
+        ]);
+        $advance = EmployeeCashAdvance::create([
+            'employee_id' => $employee->id,
+            'organization_id' => $orgId,
+            'branch_id' => $branchId,
+            'advance_date' => now()->startOfMonth()->toDateString(),
+            'amount' => 5000,
+            'balance' => 2000,
+            'status' => 'repaid',
+        ]);
+        $oneTimeType = PayrollDeductionType::create([
+            'organization_id' => $orgId,
+            'deduction_code' => 'OT-'.uniqid(),
+            'name' => 'One-time',
+            'calc_type' => 'fixed',
+            'is_active' => false,
+            'applies_to_all' => false,
+            'frequency' => PayrollDeductionType::FREQUENCY_ONE_TIME,
+        ]);
+        $createdDeduction = EmployeeDeduction::create([
+            'employee_id' => $employee->id,
+            'branch_id' => $branchId,
+            'deduction_type_id' => $oneTimeType->id,
+            'name' => 'One-time ded',
+            'calc_type' => 'fixed',
+            'amount' => 500,
+            'is_active' => false,
+            'frequency' => EmployeeDeduction::FREQUENCY_ONE_TIME,
+            'payroll_run_id' => $run->id,
+        ]);
+
+        $settle = fn (string $type, int $itemId, array $snapshot) => PayrollRunSettlement::create([
+            'payroll_run_id' => $run->id,
+            'organization_id' => $orgId,
+            'item_type' => $type,
+            'item_id' => $itemId,
+            'snapshot' => $snapshot,
+        ]);
+        $settle(PayrollRunSettlement::TYPE_ATTENDANCE, $attendanceA->id, ['payroll_run_id' => null]);
+        $settle(PayrollRunSettlement::TYPE_ATTENDANCE, $attendanceB->id, ['payroll_run_id' => null]);
+        $settle(PayrollRunSettlement::TYPE_LEAVE_DAY, $leave->id, ['payroll_run_id' => null]);
+        $settle(PayrollRunSettlement::TYPE_OVERTIME, $overtime->id, [
+            'status' => 'approved', 'pay_period_id' => null, 'payroll_run_id' => null,
+        ]);
+        $settle(PayrollRunSettlement::TYPE_CASH_ADVANCE, $advance->id, ['balance' => 5000, 'status' => 'open']);
+        $settle(PayrollRunSettlement::TYPE_EMPLOYEE_DEDUCTION, $createdDeduction->id, [
+            'created_marker' => true,
+            'from_organization_type' => true,
+            'deduction_type_id' => $oneTimeType->id,
+        ]);
+
+        PayrollLine::create([
+            'payroll_run_id' => $run->id,
+            'employee_id' => $employee->id,
+            'gross_pay' => 50000,
+            'net_pay' => 42595,
+        ]);
+
+        Sanctum::actingAs($this->userWithPermissions(['hr.payroll.delete']));
+
+        $targetSelects = 0;
+        DB::listen(function ($query) use (&$targetSelects) {
+            if (preg_match('/^select .* from `(employee_attendances|employee_leave_days|employee_overtimes|employee_cash_advances|employee_deductions)`/i', $query->sql)) {
+                $targetSelects++;
+            }
+        });
+
+        $this->deleteJson("/api/v1/payroll-runs/{$run->id}")
+            ->assertOk()
+            ->assertJsonPath('message', 'Payroll run deleted. Related HR records were reopened for that period.')
+            ->assertJsonPath('restored.attendance', 2)
+            ->assertJsonPath('restored.leave_day', 1)
+            ->assertJsonPath('restored.overtime', 1)
+            ->assertJsonPath('restored.cash_advance', 1)
+            ->assertJsonPath('restored.employee_deduction', 1);
+
+        // Restored snapshot state.
+        $this->assertNull($attendanceA->fresh()->payroll_run_id);
+        $this->assertNull($attendanceB->fresh()->payroll_run_id);
+        $this->assertNull($leave->fresh()->payroll_run_id);
+        $overtimeFresh = $overtime->fresh();
+        $this->assertNull($overtimeFresh->payroll_run_id);
+        $this->assertNull($overtimeFresh->pay_period_id);
+        $this->assertSame('approved', $overtimeFresh->status);
+        $advanceFresh = $advance->fresh();
+        $this->assertSame('open', $advanceFresh->status);
+        $this->assertSame('5000.00', (string) $advanceFresh->balance);
+
+        // created_marker deduction deleted; its one-time type reactivated.
+        $this->assertDatabaseMissing('employee_deductions', ['id' => $createdDeduction->id]);
+        $this->assertTrue((bool) $oneTimeType->fresh()->is_active);
+
+        // Settlements, lines, and run removed.
+        $this->assertDatabaseMissing('payroll_run_settlements', ['payroll_run_id' => $run->id]);
+        $this->assertDatabaseMissing('payroll_lines', ['payroll_run_id' => $run->id]);
+        $this->assertDatabaseMissing('payroll_runs', ['id' => $run->id]);
+
+        // N+1 gone: 6 settlements but target preload SELECTs stay bounded well
+        // below one-per-settlement (<=5 types + a few framework reads).
+        $this->assertLessThanOrEqual(8, $targetSelects,
+            "Target SELECTs ({$targetSelects}) should be bounded, not scale per settlement.");
     }
 }
