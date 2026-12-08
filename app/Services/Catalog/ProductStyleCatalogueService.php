@@ -6,6 +6,7 @@ use App\Models\Organization;
 use App\Models\Product;
 use App\Models\ProductSize;
 use App\Models\User;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -242,7 +243,10 @@ class ProductStyleCatalogueService
                     $row->save();
                     $kept[] = $row->fresh();
                 } else {
-                    if (Product::query()->where('organization_id', $org->id)->where('product_code', $code)->exists()) {
+                    if (Product::withTrashed()
+                        ->where('organization_id', $org->id)
+                        ->where('product_code', $code)
+                        ->exists()) {
                         $code = $this->uniqueSku($org->id, $styleCode, $size);
                         $payload['product_code'] = $code;
                     }
@@ -252,12 +256,15 @@ class ProductStyleCatalogueService
             }
 
             $keepKeys = array_map('strtoupper', $cleanSizes);
-            foreach ($existing as $sizeKey => $row) {
-                if (! in_array($sizeKey, $keepKeys, true)) {
-                    $row->deleted_by = $user->id;
-                    $row->save();
-                    $row->delete();
-                }
+            $removedRows = $existing->filter(
+                fn (Product $row, string $sizeKey) => ! in_array($sizeKey, $keepKeys, true),
+            );
+            $this->assertNoOnHandStock($removedRows->pluck('product_code')->all());
+
+            foreach ($removedRows as $row) {
+                $row->deleted_by = $user->id;
+                $row->save();
+                $row->delete();
             }
 
             return array_values(array_merge($kept, $created));
@@ -298,18 +305,45 @@ class ProductStyleCatalogueService
 
     public function softDeleteStyle(Organization $org, string $styleCode, User $user): int
     {
-        $rows = Product::query()
-            ->where('organization_id', $org->id)
-            ->where('style_code', $styleCode)
-            ->get();
+        return DB::transaction(function () use ($org, $styleCode, $user): int {
+            $rows = Product::query()
+                ->where('organization_id', $org->id)
+                ->where('style_code', $styleCode)
+                ->get();
 
-        foreach ($rows as $row) {
-            $row->deleted_by = $user->id;
-            $row->save();
-            $row->delete();
+            $this->assertNoOnHandStock($rows->pluck('product_code')->all());
+
+            foreach ($rows as $row) {
+                $row->deleted_by = $user->id;
+                $row->save();
+                $row->delete();
+            }
+
+            return $rows->count();
+        });
+    }
+
+    /**
+     * @param  list<string>  $productCodes
+     */
+    protected function assertNoOnHandStock(array $productCodes): void
+    {
+        if ($productCodes === []) {
+            return;
         }
 
-        return $rows->count();
+        $hasStock = DB::table('current_stock')
+            ->whereIn('product_code', $productCodes)
+            ->where(fn ($query) => $query
+                ->where('shop_quantity', '>', 0)
+                ->orWhere('store_quantity', '>', 0))
+            ->exists();
+
+        if ($hasStock) {
+            throw ValidationException::withMessages([
+                'sizes' => ['Adjust all on-hand stock to zero before removing a size or deleting this style.'],
+            ]);
+        }
     }
 
     /** @var list<string> */
@@ -380,10 +414,10 @@ class ProductStyleCatalogueService
     }
 
     /**
-     * @param  \Illuminate\Support\Collection<int, Product>|iterable<Product>  $products
+     * @param  Collection<int, Product>|iterable<Product>  $products
      * @return list<array<string, mixed>>
      */
-    protected function groupStyleProducts(iterable $products): array
+    public function groupStyleProducts(iterable $products): array
     {
         $grouped = [];
         foreach ($products as $product) {
@@ -460,7 +494,7 @@ class ProductStyleCatalogueService
         $candidate = $base;
         $n = 1;
         while (
-            Product::query()
+            Product::withTrashed()
                 ->where('organization_id', $org->id)
                 ->where('style_code', $candidate)
                 ->exists()
@@ -485,7 +519,7 @@ class ProductStyleCatalogueService
         $candidate = $base;
         $n = 1;
         while (
-            Product::query()
+            Product::withTrashed()
                 ->where('organization_id', $organizationId)
                 ->where('product_code', $candidate)
                 ->exists()

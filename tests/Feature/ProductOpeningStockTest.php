@@ -121,6 +121,38 @@ class ProductOpeningStockTest extends TestCase
         $this->assertNull(Product::withTrashed()->where('product_code', $code)->first());
     }
 
+    public function test_product_can_disable_batch_tracking_for_opening_stock(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $this->enableBatchTracking($user);
+        $code = 'OPEN-NO-BATCH-'.uniqid();
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => $code,
+            'product_name' => 'Opening stock without expiry',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 50,
+            'vat_id' => 1,
+            'track_batch_expiry' => false,
+            'opening_stock' => [
+                'branch_id' => $user->branch_id,
+                'shop_quantity' => 12,
+            ],
+        ])->assertCreated()->assertJsonPath('track_batch_expiry', false);
+
+        $this->assertDatabaseHas('products', [
+            'product_code' => $code,
+            'track_batch_expiry' => false,
+        ]);
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $code,
+            'reference_type' => 'opening_balance',
+            'quantity_change' => 12,
+        ]);
+    }
+
     public function test_create_product_opening_stock_records_batch_and_expiry(): void
     {
         $user = User::where('username', 'admin')->firstOrFail();

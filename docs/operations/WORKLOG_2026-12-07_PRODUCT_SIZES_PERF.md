@@ -47,3 +47,39 @@ Real gaps found and addressed (additive):
 
 - Oracle-validate then commit when asked.
 - After deploy, optional: EXPLAIN destroy/size lookups on a large Size-setup org.
+
+## End-to-end catalogue validation (2026-12-08)
+
+- Completed the size-SKU flow review across backend, web, and mobile. A style
+  stores one product row per size, so existing stock and sale lines remain
+  keyed to the selected SKU; web already selected a size, and mobile now uses
+  the same branch-aware size endpoint before adding the SKU to its cart.
+- Style list/detail/size reads now honor the user's organization and selected
+  branch. Updates and deletes reject styles that include rows outside that
+  branch, avoiding a partial-scope mutation of a style shared across branches.
+- Removing a size or deleting a style with positive on-hand shop/store stock is
+  rejected; deleted SKU codes remain reserved so recreating a style does not
+  collide with soft-deleted product records.
+- The style registration form no longer offers organization-wide scope because
+  the backend requires branch-assigned products. Web size lookups include the
+  active branch.
+- Unrelated in-progress worktree changes (including batch-tracking work and
+  existing POS changes) were preserved; no commits were made.
+
+### Validation
+
+- `APP_ENV=testing DB_DATABASE=pos_erp_test php artisan test tests/Feature/ProductSizeCatalogueTest.php` —
+  10 tests, 53 assertions passed. The test trait runs `migrate:fresh`; the
+  explicitly selected `pos_erp_test` database is the dedicated test database.
+- `php -l` passed for the changed controller, catalogue service, and feature
+  test; `vendor/bin/pint --test` passed for those files.
+- Mobile `flutter test test/product_item_catalog_test.dart test/style_size_picker_dialog_test.dart` —
+  all tests passed; targeted `flutter analyze` reported no issues.
+- Web tests previously passed (2 files, 8 tests); ESLint reported no errors
+  (33 warnings).
+
+### Remaining
+
+- No implementation or validation blocker remains. Oracle validation and
+  commit are deferred until explicitly requested, as required by repository
+  workflow.

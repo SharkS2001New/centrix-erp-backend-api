@@ -429,6 +429,47 @@ class ExpiringBatchTest extends TestCase
         $this->assertEqualsWithDelta(4, (float) $balance->fresh()->quantity_on_hand, 0.001);
     }
 
+    public function test_sales_can_use_untracked_stock_without_consuming_expired_batches(): void
+    {
+        $product = Product::query()->whereNull('deleted_at')->firstOrFail();
+        $orgId = (int) $this->user->organization_id;
+        $branchId = (int) $this->user->branch_id;
+        $receipt = StockReceipt::create([
+            'product_code' => $product->product_code,
+            'branch_id' => $branchId,
+            'organization_id' => $orgId,
+            'units_received' => 2,
+            'stock_location' => 'shop',
+            'batch_no' => 'EXPIRED',
+            'expiry_date' => Carbon::today()->subDay()->toDateString(),
+            'received_by' => $this->user->id,
+        ]);
+        $balance = StockReceiptLotBalance::create([
+            'stock_receipt_id' => $receipt->id,
+            'organization_id' => $orgId,
+            'product_code' => $product->product_code,
+            'branch_id' => $branchId,
+            'stock_location' => 'shop',
+            'quantity_on_hand' => 2,
+        ]);
+        $sale = InventoryTransaction::create([
+            'organization_id' => $orgId,
+            'branch_id' => $branchId,
+            'product_code' => $product->product_code,
+            'stock_location' => 'shop',
+            'transaction_type' => 'MOBILE_SALE',
+            'reference_type' => 'sale',
+            'quantity_change' => -3,
+            'quantity_before' => 5,
+            'quantity_after' => 2,
+            'created_by' => $this->user->id,
+        ]);
+
+        app(StockReceiptLotService::class)->apply($sale, []);
+        $this->assertEqualsWithDelta(2, (float) $balance->fresh()->quantity_on_hand, 0.001);
+        $this->assertFalse(InventoryTransactionLotAllocation::where('inventory_transaction_id', $sale->id)->exists());
+    }
+
     public function test_sales_use_unexpired_batches_and_block_when_only_expired_stock_could_cover_them(): void
     {
         $product = Product::query()->whereNull('deleted_at')->firstOrFail();

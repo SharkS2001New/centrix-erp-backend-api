@@ -446,8 +446,12 @@ class StockReceiptLotService
             $expiredQuantity = $expired->sum(
                 fn (StockReceiptLotBalance $balance) => max(0, (float) $balance->quantity_on_hand),
             );
+            $untrackedQuantity = max(
+                0,
+                (float) $transaction->quantity_before - $eligibleQuantity - $expiredQuantity,
+            );
 
-            if ($expiredQuantity > 0 && $quantity > $eligibleQuantity + 0.0001) {
+            if ($expiredQuantity > 0 && $quantity > $eligibleQuantity + $untrackedQuantity + 0.0001) {
                 throw $this->expiredBatchSaleException();
             }
 

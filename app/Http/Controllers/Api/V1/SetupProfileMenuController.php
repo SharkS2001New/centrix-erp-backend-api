@@ -65,6 +65,7 @@ class SetupProfileMenuController extends Controller
             'sales_platform.require_product_images' => 'sometimes|boolean',
             'sales_platform.show_load_tonnage' => 'sometimes|boolean',
             'sales_platform.as_mobile_legacy_pos_mode' => 'sometimes|boolean',
+            'sales_platform.as_mobile_pos_mode' => 'sometimes|in:modern,legacy,line_items',
             'sales_platform.as_mobile_show_order_items_by_line' => 'sometimes|boolean',
             'sales_platform.as_mobile_post_login_screen' => 'sometimes|in:module_home,operations_dashboard',
             'sales_platform.append_same_day_customer_orders' => 'sometimes|boolean',

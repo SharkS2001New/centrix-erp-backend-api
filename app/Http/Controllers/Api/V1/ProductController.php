@@ -443,6 +443,7 @@ class ProductController extends BaseResourceController
                 'products.sell_by_amount_price',
                 'products.manage_stock',
                 'products.track_imei',
+                'products.track_batch_expiry',
                 'products.sell_on_bar',
                 'products.sell_on_hotel',
                 'products.discount_type',
@@ -881,6 +882,7 @@ class ProductController extends BaseResourceController
         $rules['sell_by_amount'] = 'sometimes|boolean';
         $rules['manage_stock'] = 'sometimes|boolean';
         $rules['track_imei'] = 'sometimes|boolean';
+        $rules['track_batch_expiry'] = 'sometimes|boolean';
         $rules['sell_by_amount_quantity'] = 'sometimes|nullable|numeric|min:0.0001';
         $rules['sell_by_amount_price'] = 'sometimes|nullable|numeric|min:0.01';
         $rules['opening_stock'] = 'nullable|array';
@@ -909,7 +911,7 @@ class ProductController extends BaseResourceController
             $inventorySettings['enable_receive_batch_tracking'] ?? false,
             FILTER_VALIDATE_BOOLEAN,
         );
-        if ($tracksBatches) {
+        if ($tracksBatches && $request->boolean('track_batch_expiry', true)) {
             $rules['opening_stock.batch_no'] = $hasOpeningQuantity
                 ? 'required|string|max:100'
                 : 'sometimes|nullable|string|max:100';
@@ -1058,6 +1060,7 @@ class ProductController extends BaseResourceController
         $rules['sell_by_amount'] = 'sometimes|boolean';
         $rules['manage_stock'] = 'sometimes|boolean';
         $rules['track_imei'] = 'sometimes|boolean';
+        $rules['track_batch_expiry'] = 'sometimes|boolean';
         $rules['sell_by_amount_quantity'] = 'sometimes|nullable|numeric|min:0.0001';
         $rules['sell_by_amount_price'] = 'sometimes|nullable|numeric|min:0.01';
         $rules['shelf_location'] = 'nullable|string|max:50';

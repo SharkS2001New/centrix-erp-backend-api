@@ -10,9 +10,30 @@ use App\Services\Catalog\ProductCatalogScopeService;
 use App\Services\Catalog\ProductStyleCatalogueService;
 use App\Services\Erp\ErpContext;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
+use Illuminate\Validation\ValidationException;
 
 class ProductStyleController extends Controller
 {
+    /** @var list<string> */
+    private const STYLE_PRODUCT_COLUMNS = [
+        'organization_id',
+        'product_code',
+        'product_name',
+        'style_code',
+        'size_label',
+        'unit_price',
+        'last_cost_price',
+        'subcategory_id',
+        'unit_id',
+        'vat_id',
+        'supplier_id',
+        'branch_id',
+        'stock_in_shop',
+        'stock_in_store',
+        'manage_stock',
+    ];
+
     public function __construct(
         protected ProductStyleCatalogueService $styles,
         protected ProductCatalogScopeService $catalogScope,
@@ -40,10 +61,11 @@ class ProductStyleController extends Controller
     {
         $org = $this->organization($request);
         $this->styles->assertStyleSizeEnabled($org);
-        $branchId = $request->filled('branch_id') ? (int) $request->input('branch_id') : null;
 
         return response()->json([
-            'data' => $this->styles->listStyles($org, $branchId),
+            'data' => $this->styles->groupStyleProducts(
+                $this->visibleStyleProducts($request, $org),
+            ),
         ]);
     }
 
@@ -51,7 +73,8 @@ class ProductStyleController extends Controller
     {
         $org = $this->organization($request);
         $this->styles->assertStyleSizeEnabled($org);
-        $match = $this->styles->findStyle($org, $styleCode);
+        $rows = $this->visibleStyleProducts($request, $org, $styleCode);
+        $match = $this->styles->groupStyleProducts($rows)[0] ?? null;
         abort_unless($match, 404, 'Style not found.');
 
         return response()->json(['data' => $match]);
@@ -60,21 +83,10 @@ class ProductStyleController extends Controller
     public function sizes(Request $request, string $styleCode)
     {
         $org = $this->organization($request);
-        $query = Product::query()
-            ->where('organization_id', $org->id)
-            ->where('style_code', strtoupper(trim($styleCode)))
-            ->orderBy('size_label');
+        $this->styles->assertStyleSizeEnabled($org);
+        $rows = $this->visibleStyleProducts($request, $org, $styleCode);
 
-        $rows = $query->get([
-            'product_code',
-            'product_name',
-            'style_code',
-            'size_label',
-            'unit_price',
-            'stock_in_shop',
-            'stock_in_store',
-            'manage_stock',
-        ])->map(fn (Product $product) => [
+        $rows = $rows->map(fn (Product $product) => [
             'product_code' => $product->product_code,
             'product_name' => $product->product_name,
             'display_name' => $this->styles->displayName($product),
@@ -116,6 +128,27 @@ class ProductStyleController extends Controller
         ]);
 
         $write = $this->catalogScope->normalizeWriteData($user, $data, request: $request);
+        $styleCode = preg_replace(
+            '/[^A-Z0-9\-_]/',
+            '',
+            strtoupper(trim((string) ($data['style_code'] ?? ''))),
+        ) ?? '';
+        if ($styleCode !== '') {
+            $branchId = (int) $write['branch_id'];
+            $belongsToAnotherBranch = Product::query()
+                ->where('organization_id', $org->id)
+                ->where('style_code', $styleCode)
+                ->where(fn ($query) => $query
+                    ->whereNull('branch_id')
+                    ->orWhere('branch_id', '!=', $branchId))
+                ->exists();
+            if ($belongsToAnotherBranch) {
+                throw ValidationException::withMessages([
+                    'style_code' => ['This style code is already assigned to another branch.'],
+                ]);
+            }
+        }
+
         $products = $this->styles->upsertStyle(
             $org,
             $user,
@@ -133,10 +166,9 @@ class ProductStyleController extends Controller
         );
 
         $styleCode = (string) ($products[0]->style_code ?? '');
-        $styles = $this->styles->listStyles($org);
-        $match = collect($styles)->first(
-            fn (array $row) => strcasecmp((string) $row['style_code'], $styleCode) === 0
-        );
+        $match = $this->styles->groupStyleProducts(
+            $this->visibleStyleProducts($request, $org, $styleCode),
+        )[0] ?? null;
 
         return response()->json(['data' => $match, 'products' => $products], 201);
     }
@@ -148,11 +180,10 @@ class ProductStyleController extends Controller
         /** @var User $user */
         $user = $request->user();
 
-        $exists = Product::query()
-            ->where('organization_id', $org->id)
-            ->where('style_code', $styleCode)
-            ->exists();
-        abort_unless($exists, 404, 'Style not found.');
+        $visibleRows = $this->visibleStyleProducts($request, $org, $styleCode);
+        abort_unless($visibleRows->isNotEmpty(), 404, 'Style not found.');
+        $this->assertStyleFullyVisible($org, $styleCode, $visibleRows->count());
+        $template = $visibleRows->first();
 
         $data = $request->validate([
             'product_name' => 'sometimes|string|max:200',
@@ -171,10 +202,6 @@ class ProductStyleController extends Controller
         ]);
 
         if (isset($data['sizes'])) {
-            $template = Product::query()
-                ->where('organization_id', $org->id)
-                ->where('style_code', $styleCode)
-                ->firstOrFail();
             $shared = [
                 'subcategory_id' => $data['subcategory_id'] ?? $template->subcategory_id,
                 'unit_id' => $data['unit_id'] ?? $template->unit_id,
@@ -187,6 +214,12 @@ class ProductStyleController extends Controller
                 'sell_on_retail' => array_key_exists('sell_on_retail', $data) ? (bool) $data['sell_on_retail'] : (bool) $template->sell_on_retail,
                 'reorder_point' => $data['reorder_point'] ?? $template->reorder_point,
             ];
+            $shared = $this->catalogScope->normalizeWriteData(
+                $user,
+                array_merge($shared, ['catalog_scope' => 'branch']),
+                $template,
+                $request,
+            );
             $this->styles->upsertStyle(
                 $org,
                 $user,
@@ -196,13 +229,18 @@ class ProductStyleController extends Controller
                 $styleCode,
             );
         } else {
-            $this->styles->syncSharedFields($org, $styleCode, $data, $user);
+            $shared = $this->catalogScope->normalizeWriteData(
+                $user,
+                array_merge($data, ['catalog_scope' => 'branch']),
+                $template,
+                $request,
+            );
+            $this->styles->syncSharedFields($org, $styleCode, $shared, $user);
         }
 
-        $styles = $this->styles->listStyles($org);
-        $match = collect($styles)->first(
-            fn (array $row) => strcasecmp((string) $row['style_code'], $styleCode) === 0
-        );
+        $match = $this->styles->groupStyleProducts(
+            $this->visibleStyleProducts($request, $org, $styleCode),
+        )[0] ?? null;
 
         return response()->json(['data' => $match]);
     }
@@ -213,10 +251,50 @@ class ProductStyleController extends Controller
         $this->styles->assertStyleSizeEnabled($org);
         /** @var User $user */
         $user = $request->user();
+        $visibleRows = $this->visibleStyleProducts($request, $org, $styleCode);
+        abort_unless($visibleRows->isNotEmpty(), 404, 'Style not found.');
+        $this->assertStyleFullyVisible($org, $styleCode, $visibleRows->count());
         $count = $this->styles->softDeleteStyle($org, $styleCode, $user);
         abort_unless($count > 0, 404, 'Style not found.');
 
         return response()->json(['deleted' => $count]);
+    }
+
+    /**
+     * @return Collection<int, Product>
+     */
+    private function visibleStyleProducts(
+        Request $request,
+        Organization $org,
+        ?string $styleCode = null,
+    ): Collection {
+        $query = Product::query()
+            ->where('organization_id', $org->id)
+            ->whereNotNull('style_code')
+            ->where('style_code', '!=', '');
+        if ($styleCode !== null) {
+            $query->where('style_code', strtoupper(trim($styleCode)));
+        }
+        $this->catalogScope->scopeForUser($query, $request->user(), $request);
+
+        return $query
+            ->orderBy('style_code')
+            ->orderBy('size_label')
+            ->get(self::STYLE_PRODUCT_COLUMNS);
+    }
+
+    private function assertStyleFullyVisible(Organization $org, string $styleCode, int $visibleCount): void
+    {
+        $totalCount = Product::query()
+            ->where('organization_id', $org->id)
+            ->where('style_code', strtoupper(trim($styleCode)))
+            ->count();
+
+        abort_if(
+            $visibleCount !== $totalCount,
+            403,
+            'This style contains products outside your selected branch scope.',
+        );
     }
 
     protected function organization(Request $request): Organization

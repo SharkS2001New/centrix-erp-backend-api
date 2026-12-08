@@ -26,7 +26,7 @@ class Product extends Model
         'last_selling_price', 'last_cost_price', 'discount_type', 'discount_percentage',
         'discount_value', 'product_weight', 'product_volume_m3', 'stock_in_shop', 'stock_in_store',
         'shelf_location', 'image_path', 'supplier_id', 'sell_on_retail', 'sell_by_amount',
-        'sell_by_amount_quantity', 'sell_by_amount_price', 'manage_stock', 'track_imei', 'sell_on_bar', 'sell_on_hotel', 'vat_id', 'organization_id', 'branch_id',
+        'sell_by_amount_quantity', 'sell_by_amount_price', 'manage_stock', 'track_imei', 'track_batch_expiry', 'sell_on_bar', 'sell_on_hotel', 'vat_id', 'organization_id', 'branch_id',
         'reorder_point', 'low_stock_alert_enabled', 'created_by', 'updated_by',
         'deleted_at', 'deleted_by',
     ];
@@ -135,6 +135,7 @@ class Product extends Model
         'sell_on_bar' => 'boolean',
         'sell_on_hotel' => 'boolean',
         'track_imei' => 'boolean',
+        'track_batch_expiry' => 'boolean',
         'deleted_at' => 'datetime',
     ];
 

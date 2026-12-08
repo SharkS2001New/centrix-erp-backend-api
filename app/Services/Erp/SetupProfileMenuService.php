@@ -25,6 +25,7 @@ class SetupProfileMenuService
         'enable_centrix_as_mobile',
         'as_mobile_home_cards',
         'as_mobile_auto_generate_product_code',
+        'as_mobile_pos_mode',
         'as_mobile_show_images',
         'require_product_images',
         'as_mobile_post_login_screen',

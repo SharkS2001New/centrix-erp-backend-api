@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Inventory;
 
 use App\Services\Erp\ErpContext;
+use App\Services\Inventory\ProductBatchTracking;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Schema;
 
@@ -41,7 +42,7 @@ class StockAdjustRequest extends FormRequest
             'expiry_date' => 'prohibited',
         ];
 
-        if ($this->batchTrackingEnabled()) {
+        if ($this->batchTrackingEnabled() && app(ProductBatchTracking::class)->requiredForRequest($this)) {
             $rules['batch_no'] = 'required|string|max:100';
             $rules['expiry_date'] = 'required|date_format:Y-m-d';
         }

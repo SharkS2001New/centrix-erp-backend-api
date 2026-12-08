@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Models\Branch;
+use App\Models\CurrentStock;
 use App\Models\Organization;
 use App\Models\PlatformSubscription;
 use App\Models\Product;
@@ -160,5 +162,210 @@ class ProductSizeCatalogueTest extends TestCase
             ->assertNoContent();
 
         $this->assertSoftDeleted('product_sizes', ['id' => $size->id]);
+    }
+
+    public function test_style_store_creates_one_stock_sku_per_selected_size(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureActiveSubscription($admin);
+        $this->enableStyleSize($admin);
+        Sanctum::actingAs($admin);
+
+        $payload = $this->postJson('/api/v1/product-styles', [
+            'product_name' => 'Fleece Jacket',
+            'style_code' => 'FLEECE-AUDIT',
+            'sizes' => ['24', '25', '26', '28', '30'],
+            'unit_price' => 1500,
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'vat_id' => 1,
+            'catalog_scope' => 'branch',
+            'branch_id' => (int) $admin->branch_id,
+        ])->assertCreated();
+
+        $this->assertCount(5, $payload->json('products'));
+        $this->assertSame(
+            ['24', '25', '26', '28', '30'],
+            Product::query()
+                ->where('organization_id', $admin->organization_id)
+                ->where('style_code', 'FLEECE-AUDIT')
+                ->orderBy('size_label')
+                ->pluck('size_label')
+                ->all(),
+        );
+        $this->assertSame(
+            5,
+            Product::query()
+                ->where('organization_id', $admin->organization_id)
+                ->where('style_code', 'FLEECE-AUDIT')
+                ->where('manage_stock', true)
+                ->count(),
+        );
+    }
+
+    public function test_style_size_read_endpoints_respect_requested_branch_scope(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureActiveSubscription($admin);
+        $org = $this->enableStyleSize($admin);
+        $otherBranch = Branch::query()->create([
+            'organization_id' => $org->id,
+            'branch_code' => 'SIZE-'.strtoupper(substr(uniqid(), -6)),
+            'branch_name' => 'Other size branch',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $this->createStyleProduct($admin, 'SIZE-SCOPE-24', '24', (int) $admin->branch_id, 'SIZE-SCOPE');
+        $this->createStyleProduct($admin, 'SIZE-SCOPE-26', '26', (int) $otherBranch->id, 'SIZE-SCOPE');
+        Sanctum::actingAs($admin);
+
+        $this->getJson('/api/v1/product-styles?branch_id='.$admin->branch_id)
+            ->assertOk()
+            ->assertJsonCount(1, 'data.0.sizes')
+            ->assertJsonPath('data.0.sizes.0.product_code', 'SIZE-SCOPE-24');
+        $this->getJson('/api/v1/product-styles/SIZE-SCOPE?branch_id='.$otherBranch->id)
+            ->assertOk()
+            ->assertJsonPath('data.branch_id', $otherBranch->id)
+            ->assertJsonCount(1, 'data.sizes');
+        $this->getJson('/api/v1/product-styles/SIZE-SCOPE/sizes?branch_id='.$admin->branch_id)
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.product_code', 'SIZE-SCOPE-24');
+    }
+
+    public function test_style_size_lookup_rejects_a_branch_limited_user_requesting_another_branch(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureActiveSubscription($admin);
+        $org = $this->enableStyleSize($admin);
+        $otherBranch = Branch::query()->create([
+            'organization_id' => $org->id,
+            'branch_code' => 'SIZE-'.strtoupper(substr(uniqid(), -6)),
+            'branch_name' => 'Other size branch',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $this->createStyleProduct($admin, 'SIZE-LIMIT-24', '24', (int) $admin->branch_id, 'SIZE-LIMIT');
+        $this->createStyleProduct($admin, 'SIZE-LIMIT-26', '26', (int) $otherBranch->id, 'SIZE-LIMIT');
+        $admin->forceFill(['is_admin' => false, 'access_scope' => 'branch'])->save();
+        Sanctum::actingAs($admin->fresh());
+
+        $this->getJson('/api/v1/product-styles/SIZE-LIMIT/sizes')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.product_code', 'SIZE-LIMIT-24');
+        $this->getJson('/api/v1/product-styles/SIZE-LIMIT/sizes?branch_id='.$otherBranch->id)
+            ->assertForbidden();
+        $this->putJson('/api/v1/product-styles/SIZE-LIMIT', [
+            'product_name' => 'Must not update another branch',
+        ])->assertForbidden();
+        $this->deleteJson('/api/v1/product-styles/SIZE-LIMIT')
+            ->assertForbidden();
+    }
+
+    public function test_style_update_cannot_remove_a_size_with_on_hand_stock(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureActiveSubscription($admin);
+        $org = $this->enableStyleSize($admin);
+        Sanctum::actingAs($admin);
+
+        $this->postJson('/api/v1/product-styles', [
+            'product_name' => 'Stocked Fleece',
+            'style_code' => 'FLEECE-STOCKED',
+            'sizes' => ['24', '26'],
+            'unit_price' => 1500,
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'vat_id' => 1,
+            'catalog_scope' => 'branch',
+            'branch_id' => (int) $admin->branch_id,
+        ])->assertCreated();
+        CurrentStock::query()->create([
+            'product_code' => 'FLEECE-STOCKED-24',
+            'branch_id' => (int) $admin->branch_id,
+            'shop_quantity' => 2,
+            'store_quantity' => 0,
+        ]);
+
+        $this->putJson('/api/v1/product-styles/FLEECE-STOCKED', [
+            'sizes' => ['26'],
+        ])->assertUnprocessable()->assertJsonValidationErrors(['sizes']);
+
+        $this->assertDatabaseHas('products', [
+            'product_code' => 'FLEECE-STOCKED-24',
+            'deleted_at' => null,
+        ]);
+        $this->deleteJson('/api/v1/product-styles/FLEECE-STOCKED')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['sizes']);
+
+        $this->putJson('/api/v1/product-styles/FLEECE-STOCKED', [
+            'product_name' => 'Stocked Fleece Updated',
+            'unit_price' => 1600,
+        ])->assertOk();
+        $this->assertDatabaseHas('current_stock', [
+            'product_code' => 'FLEECE-STOCKED-24',
+            'branch_id' => (int) $admin->branch_id,
+            'shop_quantity' => 2,
+            'store_quantity' => 0,
+        ]);
+    }
+
+    public function test_deleted_style_can_be_recreated_without_reusing_reserved_sku_codes(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureActiveSubscription($admin);
+        $this->enableStyleSize($admin);
+        Sanctum::actingAs($admin);
+        $body = [
+            'product_name' => 'Recreated Jacket',
+            'style_code' => 'RECREATE-STYLE',
+            'sizes' => ['24'],
+            'unit_price' => 1500,
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'vat_id' => 1,
+            'catalog_scope' => 'branch',
+            'branch_id' => (int) $admin->branch_id,
+        ];
+
+        $this->postJson('/api/v1/product-styles', $body)->assertCreated();
+        $this->deleteJson('/api/v1/product-styles/RECREATE-STYLE')->assertOk();
+        $this->postJson('/api/v1/product-styles', $body)->assertCreated();
+
+        $this->assertSame(
+            2,
+            Product::withTrashed()
+                ->where('organization_id', $admin->organization_id)
+                ->where('style_code', 'RECREATE-STYLE')
+                ->count(),
+        );
+        $this->assertDatabaseHas('products', [
+            'product_code' => 'RECREATE-STYLE-24-2',
+            'deleted_at' => null,
+        ]);
+    }
+
+    private function createStyleProduct(
+        User $user,
+        string $productCode,
+        string $size,
+        int $branchId,
+        string $styleCode,
+    ): Product {
+        return Product::query()->create([
+            'product_code' => $productCode,
+            'product_name' => 'Scoped size product',
+            'style_code' => $styleCode,
+            'size_label' => $size,
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 100,
+            'vat_id' => 1,
+            'organization_id' => (int) $user->organization_id,
+            'branch_id' => $branchId,
+            'created_by' => $user->id,
+        ]);
     }
 }

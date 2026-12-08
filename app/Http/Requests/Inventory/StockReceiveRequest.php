@@ -6,6 +6,7 @@ use App\Models\Branch;
 use App\Models\LpoMst;
 use App\Services\Auth\UserAccessService;
 use App\Services\Erp\ErpContext;
+use App\Services\Inventory\ProductBatchTracking;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Validator;
@@ -58,9 +59,12 @@ class StockReceiveRequest extends FormRequest
             'serial_units.*.imei_2' => 'nullable|string|max:32',
         ];
 
-        if ($this->batchTrackingEnabled()) {
+        if ($this->batchTrackingEnabled() && app(ProductBatchTracking::class)->requiredForRequest($this)) {
             $rules['batch_no'] = 'required|string|max:100';
             $rules['expiry_date'] = 'required|date';
+        } elseif ($this->batchTrackingEnabled()) {
+            $rules['batch_no'] = 'prohibited';
+            $rules['expiry_date'] = 'prohibited';
         }
 
         return $rules;

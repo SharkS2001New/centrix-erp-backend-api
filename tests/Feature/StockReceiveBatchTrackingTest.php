@@ -97,6 +97,38 @@ class StockReceiveBatchTrackingTest extends TestCase
         ])->assertUnprocessable()->assertJsonValidationErrors(['batch_no']);
     }
 
+    public function test_product_can_opt_out_of_batch_and_expiry_for_receipts_and_adjustments(): void
+    {
+        $this->setBatchTracking(true);
+        $product = Product::query()->where('organization_id', $this->user->organization_id)
+            ->whereNull('deleted_at')->where('track_imei', false)->firstOrFail();
+        $product->update(['track_batch_expiry' => false]);
+
+        $receipt = $this->postJson('/api/v1/inventory/receive', [
+            'product_code' => $product->product_code,
+            'branch_id' => $this->user->branch_id,
+            'units_received' => 2,
+            'stock_location' => 'store',
+        ])->assertCreated();
+        $this->assertNull(StockReceipt::findOrFail($receipt->json('id'))->batch_no);
+        $this->assertNull(StockReceipt::findOrFail($receipt->json('id'))->expiry_date);
+
+        $this->postJson('/api/v1/inventory/adjust', [
+            'product_code' => $product->product_code,
+            'branch_id' => $this->user->branch_id,
+            'quantity_change' => 1,
+            'stock_location' => 'store',
+        ])->assertSuccessful();
+
+        $product->update(['track_batch_expiry' => true]);
+        $this->postJson('/api/v1/inventory/receive', [
+            'product_code' => $product->product_code,
+            'branch_id' => $this->user->branch_id,
+            'units_received' => 1,
+            'stock_location' => 'store',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['batch_no', 'expiry_date']);
+    }
+
     public function test_receipts_searchable_by_batch_number(): void
     {
         $this->setBatchTracking(true);

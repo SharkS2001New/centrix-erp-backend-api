@@ -121,6 +121,10 @@ class OrganizationPlatformConfigService
             }
         }
 
+        if (array_key_exists('as_mobile_pos_mode', $salesPlatform)) {
+            $nextSales['as_mobile_legacy_pos_mode'] = $salesPlatform['as_mobile_pos_mode'] === 'legacy';
+        }
+
         if (array_key_exists('stock_deduct_on', $salesPlatform)) {
             $nextSales['stock_deduct_on'] = $this->normalizeStockDeductOn(
                 $salesPlatform['stock_deduct_on'],
@@ -726,6 +730,7 @@ class OrganizationPlatformConfigService
             'as_mobile_show_images' => $deploymentProfile === 'hotel_bar',
             'require_product_images' => false,
             'as_mobile_ask_quantity_on_add' => false,
+            'as_mobile_pos_mode' => 'modern',
             'as_mobile_legacy_pos_mode' => false,
             'as_mobile_show_order_items_by_line' => true,
             'as_mobile_post_login_screen' => 'module_home',
@@ -879,6 +884,10 @@ class OrganizationPlatformConfigService
                 : $gate->asMobileShowImages(),
             'require_product_images' => (bool) ($sales['require_product_images'] ?? false),
             'as_mobile_ask_quantity_on_add' => (bool) ($sales['as_mobile_ask_quantity_on_add'] ?? false),
+            'as_mobile_pos_mode' => $sales['as_mobile_pos_mode']
+                ?? ((bool) ($sales['as_mobile_legacy_pos_mode'] ?? false)
+                    ? 'legacy'
+                    : ((bool) ($sales['as_mobile_show_order_items_by_line'] ?? true) ? 'line_items' : 'modern')),
             'as_mobile_legacy_pos_mode' => (bool) ($sales['as_mobile_legacy_pos_mode'] ?? false),
             'as_mobile_show_order_items_by_line' => (bool) ($sales['as_mobile_show_order_items_by_line'] ?? true),
             'as_mobile_post_login_screen' => in_array(
