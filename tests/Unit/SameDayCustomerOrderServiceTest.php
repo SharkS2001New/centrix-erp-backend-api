@@ -177,4 +177,30 @@ class SameDayCustomerOrderServiceTest extends TestCase
         $this->assertNotNull($rice);
         $this->assertSame(1.0, (float) $rice->quantity);
     }
+
+    public function test_checkout_folding_preserves_price_basis_and_mixtures(): void
+    {
+        $service = new SameDayCustomerOrderService;
+        $item = new SaleItem([
+            'product_code' => 'SUGAR',
+            'quantity' => 1,
+            'amount' => 60,
+            'price_basis' => 'intermediary',
+        ]);
+        $sale = new Sale;
+        $sale->setRelation('items', collect([$item]));
+        $prior = $service->priorItemsAsCheckoutLines($sale)->sole();
+        $this->assertSame('intermediary', $prior->price_basis);
+
+        $folded = $service->foldCheckoutLinesBySku(collect([
+            (object) ['product_code' => 'SUGAR', 'quantity' => 1, 'amount' => 100],
+            $prior,
+            (object) ['product_code' => 'SUGAR', 'quantity' => 2, 'amount' => 120, 'price_basis' => 'intermediary'],
+            (object) ['product_code' => 'SUGAR', 'quantity' => 1, 'amount' => 30, 'price_basis' => 'intermediary', 'mixture_group_id' => 'MIX-1'],
+        ]));
+        $this->assertCount(3, $folded);
+        $this->assertSame(180.0, $folded[1]->amount);
+        $this->assertSame('intermediary', $folded[1]->price_basis);
+        $this->assertSame('MIX-1', $folded[2]->mixture_group_id);
+    }
 }

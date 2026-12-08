@@ -83,3 +83,22 @@ Real gaps found and addressed (additive):
 - No implementation or validation blocker remains. Oracle validation and
   commit are deferred until explicitly requested, as required by repository
   workflow.
+
+## Catalogue parity follow-up (2026-12-08)
+
+- Lean product lists omitted `style_code` and `size_label`, preventing mobile
+  and web catalogue consumers from consistently identifying size SKUs. Added
+  both fields to the existing lean projection without changing filtering or
+  authorization. Deploy this backend change with the client updates.
+- The size pickers now resolve the selected branch's catalogue rows before
+  use, preserving sales pricing, unit and available-stock information. Mobile
+  also provides branch-scoped style creation and editing through existing APIs.
+- The focused feature test against the dedicated `pos_erp_test` database passed
+  with four assertions. A later full feature-suite run passed 10 tests but one
+  failed during `migrate:fresh` with a MySQL foreign-key migration deadlock
+  (52 assertions); that run did not complete successfully.
+- Mobile focused tests passed (36 tests), including a 320 px form and picker;
+  targeted analysis reported three existing POS informational notices. Web
+  focused tests passed (10 tests) and targeted ESLint passed.
+- No commit or push was requested; oracle validation is required before any
+  later backend commit or push.

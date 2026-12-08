@@ -24,6 +24,7 @@ class UpdateCartLineRequest extends FormRequest
             'on_wholesale_retail' => 'sometimes|boolean',
             'retail_measure_level' => 'sometimes|nullable|in:full,middle',
             'retail_quantity_unit' => 'sometimes|nullable|in:small,middle,full',
+            'price_basis' => 'sometimes|nullable|in:intermediary',
             'product_vat' => 'sometimes|nullable|numeric|min:0',
             'discount_given' => 'sometimes|numeric|min:0',
             'update_no' => 'sometimes|integer|min:0',

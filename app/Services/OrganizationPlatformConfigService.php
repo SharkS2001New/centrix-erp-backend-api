@@ -14,6 +14,21 @@ use Illuminate\Validation\ValidationException;
 
 class OrganizationPlatformConfigService
 {
+    public static function resolveAsMobilePosMode(array $sales): string
+    {
+        $mode = $sales['as_mobile_pos_mode'] ?? null;
+        if (in_array($mode, ['modern', 'legacy', 'line_items'], true)) {
+            return $mode;
+        }
+        if ((bool) ($sales['as_mobile_legacy_pos_mode'] ?? false)) {
+            return 'legacy';
+        }
+
+        return (bool) ($sales['as_mobile_show_order_items_by_line'] ?? true)
+            ? 'line_items'
+            : 'modern';
+    }
+
     /** @return list<string> */
     public function platformControlledSalesKeys(): array
     {
@@ -884,10 +899,7 @@ class OrganizationPlatformConfigService
                 : $gate->asMobileShowImages(),
             'require_product_images' => (bool) ($sales['require_product_images'] ?? false),
             'as_mobile_ask_quantity_on_add' => (bool) ($sales['as_mobile_ask_quantity_on_add'] ?? false),
-            'as_mobile_pos_mode' => $sales['as_mobile_pos_mode']
-                ?? ((bool) ($sales['as_mobile_legacy_pos_mode'] ?? false)
-                    ? 'legacy'
-                    : ((bool) ($sales['as_mobile_show_order_items_by_line'] ?? true) ? 'line_items' : 'modern')),
+            'as_mobile_pos_mode' => self::resolveAsMobilePosMode($sales),
             'as_mobile_legacy_pos_mode' => (bool) ($sales['as_mobile_legacy_pos_mode'] ?? false),
             'as_mobile_show_order_items_by_line' => (bool) ($sales['as_mobile_show_order_items_by_line'] ?? true),
             'as_mobile_post_login_screen' => in_array(

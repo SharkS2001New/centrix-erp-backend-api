@@ -72,6 +72,13 @@ class ExpiringBatchService
 
         $query = StockReceiptLotBalance::query()
             ->where('organization_id', $organizationId)
+            ->whereExists(function ($products) {
+                $products->selectRaw('1')
+                    ->from('products')
+                    ->whereColumn('products.organization_id', 'stock_receipt_lot_balances.organization_id')
+                    ->whereColumn('products.product_code', 'stock_receipt_lot_balances.product_code')
+                    ->whereNull('products.deleted_at');
+            })
             ->with('receipt')
             ->whereHas('receipt', fn ($receipt) => $receipt->whereNotNull('expiry_date'))
             ->orderByRaw('(SELECT expiry_date FROM stock_receipts WHERE stock_receipts.id = stock_receipt_lot_balances.stock_receipt_id)')

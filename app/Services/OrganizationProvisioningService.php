@@ -190,7 +190,15 @@ class OrganizationProvisioningService
             app(RoleTemplateService::class)->ensureAllRoles();
 
             if (! empty($data['sales_platform']) && is_array($data['sales_platform'])) {
-                $org = app(OrganizationPlatformConfigService::class)->applySalesPlatformConfig($org, $data['sales_platform']);
+                $salesPlatform = $data['sales_platform'];
+                if (! array_key_exists('as_mobile_pos_mode', $salesPlatform)) {
+                    $salesPlatform['as_mobile_pos_mode'] = (bool) ($salesPlatform['as_mobile_legacy_pos_mode'] ?? false)
+                        || array_key_exists('as_mobile_show_order_items_by_line', $salesPlatform)
+                        ? OrganizationPlatformConfigService::resolveAsMobilePosMode($salesPlatform)
+                        : app(OrganizationPlatformConfigService::class)
+                            ->defaultSalesPlatformConfig((string) ($data['deployment_profile'] ?? 'wholesale_retail'))['as_mobile_pos_mode'];
+                }
+                $org = app(OrganizationPlatformConfigService::class)->applySalesPlatformConfig($org, $salesPlatform);
             } else {
                 $org = app(OrganizationPlatformConfigService::class)->applySalesPlatformConfig(
                     $org,

@@ -122,6 +122,46 @@ class StockValuationSummaryTest extends TestCase
         $this->assertSame(33.0, (float) $row['effective_unit_cost']);
     }
 
+    public function test_stock_on_hand_summary_returns_cost_intermediary_and_retail_values(): void
+    {
+        $product = Product::query()->with('unit')->firstOrFail();
+        $branchId = (int) $this->user->branch_id;
+        $this->isolateBranchStock($branchId);
+
+        $product->unit?->update(['conversion_factor' => 2]);
+        $product->update([
+            'last_cost_price' => 80,
+            'intermediary_wholesale_price' => 100,
+            'unit_price' => 120,
+        ]);
+        CurrentStock::query()->updateOrCreate(
+            ['product_code' => $product->product_code, 'branch_id' => $branchId],
+            ['shop_quantity' => 20, 'store_quantity' => 10],
+        );
+
+        $summary = $this->getJson(
+            '/api/v1/reports/stock-on-hand?branch_id='.$branchId.'&summary_only=1',
+        )->assertOk()->json('summary');
+
+        $this->assertSame(1200.0, (float) $summary['total_cost_value']);
+        $this->assertSame(1500.0, (float) $summary['total_intermediary_value']);
+        $this->assertSame(1800.0, (float) $summary['total_retail_value']);
+
+        $shopSummary = $this->getJson(
+            '/api/v1/reports/stock-on-hand?branch_id='.$branchId.'&location=shop&summary_only=1',
+        )->assertOk()->json('summary');
+        $this->assertSame(800.0, (float) $shopSummary['total_cost_value']);
+        $this->assertSame(1000.0, (float) $shopSummary['total_intermediary_value']);
+        $this->assertSame(1200.0, (float) $shopSummary['total_retail_value']);
+
+        $storeSummary = $this->getJson(
+            '/api/v1/reports/stock-on-hand?branch_id='.$branchId.'&location=store&summary_only=1',
+        )->assertOk()->json('summary');
+        $this->assertSame(400.0, (float) $storeSummary['total_cost_value']);
+        $this->assertSame(500.0, (float) $storeSummary['total_intermediary_value']);
+        $this->assertSame(600.0, (float) $storeSummary['total_retail_value']);
+    }
+
     public function test_inventory_valuation_summary_falls_back_to_latest_receipt_cost(): void
     {
         $product = Product::query()->firstOrFail();

@@ -102,6 +102,8 @@ class PosLinePricingService
         ?int $organizationId = null,
         bool $allowBelowMinimumAmount = false,
         ?string $retailMeasureLevel = null,
+        ?string $priceBasis = null,
+        ?float $enteredAmount = null,
     ): array {
         $product->loadMissing('unit');
         if ($product->sell_by_amount) {
@@ -119,6 +121,62 @@ class PosLinePricingService
             $product,
             $retailMeasureLevel,
         ) ?? ($factor > 1 && ! $isRetailLine ? $baseQty / $factor : $baseQty);
+
+        if ($priceBasis === 'intermediary') {
+            $perBase = $this->intermediaryPricePerBase($product);
+            $fullUnits = ! $isRetailLine && ! $product->sell_by_amount
+                && ($product->unit?->uses_small_packaging ?? true) === false;
+            if ($fullUnits && $perBase !== null) {
+                $perBase = (float) $product->intermediary_wholesale_price;
+                $entryQty = $baseQty;
+            }
+            if ($perBase === null) {
+                throw ValidationException::withMessages([
+                    'price_basis' => ['The intermediary price is no longer available. Refresh the product and try again.'],
+                ]);
+            }
+            if ($product->sell_by_amount && $perBase <= 0) {
+                throw ValidationException::withMessages([
+                    'price_basis' => ['A positive intermediary price is required for an amount-based sale.'],
+                ]);
+            }
+            if ($product->sell_by_amount && ((float) $product->sell_by_amount_quantity <= 0
+                || (float) $product->sell_by_amount_price <= 0)) {
+                throw ValidationException::withMessages([
+                    'sell_by_amount' => ['Set a valid liquid quantity and minimum sale amount before selling.'],
+                ]);
+            }
+            $gross = round($baseQty * $perBase, 2);
+            if ($product->sell_by_amount && $enteredAmount !== null) {
+                $enteredAmount = round($enteredAmount, 2);
+                $expectedQty = round($enteredAmount / $perBase, 4);
+                if ($enteredAmount <= 0 || abs($expectedQty - $baseQty) > 0.00005) {
+                    throw ValidationException::withMessages([
+                        'amount' => ['The intermediary price or quantity changed. Refresh the product and try again.'],
+                    ]);
+                }
+                $gross = $enteredAmount;
+            }
+            if ($product->sell_by_amount && ! $allowBelowMinimumAmount
+                && $gross + 0.0001 < (float) $product->sell_by_amount_price) {
+                throw ValidationException::withMessages([
+                    'quantity' => ['The entered amount is below this product’s minimum sale amount.'],
+                ]);
+            }
+            if (! $product->sell_by_amount) {
+                $gross = round($this->applyRouteMarkup(
+                    $gross,
+                    $baseQty,
+                    $fullUnits ? $baseQty : ($factor > 1 ? $baseQty / $factor : $baseQty),
+                    $isRetailLine,
+                    $routeId,
+                    $organizationId,
+                ), 2);
+            }
+            $amount = round(max(0, $gross - max(0, $discountGiven)), 2);
+
+            return [$entryQty > 0 ? round($gross / $entryQty, 4) : 0.0, $amount];
+        }
 
         // Retail lines always price from retail_package_settings (aggregate wholesale
         // + tier markup). Never trust client unit×qty — that folds markup into the
@@ -149,6 +207,17 @@ class PosLinePricingService
         $unitPrice = $entryQty > 0 ? round($beforeDiscount / $entryQty, 4) : 0.0;
 
         return [$unitPrice, $amount];
+    }
+
+    public function intermediaryPricePerBase(Product $product): ?float
+    {
+        if ($product->intermediary_wholesale_price === null) {
+            return null;
+        }
+        $product->loadMissing('unit');
+
+        return (float) $product->intermediary_wholesale_price
+            / max(1.0, (float) ($product->unit?->conversion_factor ?? 1));
     }
 
     protected function retailPackageForProduct(Product $product): ?RetailPackageSetting

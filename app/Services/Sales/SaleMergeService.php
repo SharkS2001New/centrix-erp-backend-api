@@ -228,11 +228,11 @@ class SaleMergeService
     {
         $target->loadMissing('items');
         $itemsByKey = $target->items->keyBy(
-            fn (SaleItem $item) => $item->product_code.'|'.(int) ($item->on_wholesale_retail ?? 0).'|'.($item->retail_measure_level ?? ''),
+            fn (SaleItem $item) => $this->saleItemMergeKey($item),
         );
 
         foreach ($source->items as $sourceItem) {
-            $key = $sourceItem->product_code.'|'.(int) ($sourceItem->on_wholesale_retail ?? 0).'|'.($sourceItem->retail_measure_level ?? '');
+            $key = $this->saleItemMergeKey($sourceItem);
             /** @var SaleItem|null $existing */
             $existing = $itemsByKey->get($key);
 
@@ -272,7 +272,7 @@ class SaleMergeService
                 $target->unsetRelation('items');
                 $target->load('items');
                 $itemsByKey = $target->items->keyBy(
-                    fn (SaleItem $item) => $item->product_code.'|'.(int) ($item->on_wholesale_retail ?? 0).'|'.($item->retail_measure_level ?? ''),
+                    fn (SaleItem $item) => $this->saleItemMergeKey($item),
                 );
             }
         }
@@ -294,6 +294,13 @@ class SaleMergeService
             'delivery_date' => $target->delivery_date ?? $source->delivery_date,
             'required_date' => $target->required_date ?? $source->required_date,
         ]);
+    }
+
+    protected function saleItemMergeKey(SaleItem $item): string
+    {
+        return $item->product_code.'|'.(int) ($item->on_wholesale_retail ?? 0)
+            .'|'.($item->retail_measure_level ?? '').'|'.($item->price_basis ?? '')
+            .'|'.($item->mixture_group_id ?? '').'|'.($item->serial_unit_id ?? '');
     }
 
     protected function recalculateTargetTotals(Sale $target): void

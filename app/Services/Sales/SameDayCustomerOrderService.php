@@ -133,6 +133,7 @@ class SameDayCustomerOrderService
                 'amount' => (float) $item->amount,
                 'on_wholesale_retail' => (int) ($item->on_wholesale_retail ?? 0),
                 'retail_measure_level' => $item->retail_measure_level ?? null,
+                'price_basis' => $item->price_basis ?? null,
                 'mixture_group_id' => $item->mixture_group_id ?? null,
                 'mixture_group_label' => $item->mixture_group_label ?? null,
                 'serial_unit_id' => $item->serial_unit_id ?? null,
@@ -154,14 +155,15 @@ class SameDayCustomerOrderService
 
         foreach ($lines as $line) {
             $code = trim((string) ($line->product_code ?? ''));
-            if ($code === '') {
+            if ($code === '' || ! empty($line->mixture_group_id) || ! empty($line->serial_unit_id)) {
                 $folded[] = $line;
 
                 continue;
             }
 
             $retail = (int) ($line->on_wholesale_retail ?? 0) ? 1 : 0;
-            $key = $code.'|'.$retail;
+            $key = $code.'|'.$retail.'|'.($line->price_basis ?? '')
+                .'|'.($line->retail_measure_level ?? '');
 
             if (! isset($folded[$key])) {
                 $folded[$key] = (object) [
@@ -176,6 +178,8 @@ class SameDayCustomerOrderService
                     'product_vat' => (float) ($line->product_vat ?? 0),
                     'amount' => (float) ($line->amount ?? 0),
                     'on_wholesale_retail' => $retail,
+                    'retail_measure_level' => $line->retail_measure_level ?? null,
+                    'price_basis' => $line->price_basis ?? null,
                 ];
 
                 continue;

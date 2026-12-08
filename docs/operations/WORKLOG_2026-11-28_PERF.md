@@ -112,3 +112,27 @@ could have flipped a grant to a deny) and fixed before merge.
   Tests ran against the configured test DB only. No production data was queried or
   changed, and no commit or deployment was made.
 - Open: before committing any code, follow the repository's oracle-validation gate.
+
+## 2026-12-08 — Intermediary stock values
+
+- Added additive stock-on-hand summary values for intermediary-price and retail-price
+  valuation, alongside the existing purchasing-cost totals. Valuation uses the report's
+  existing available-quantity and UOM conversion rules; intermediary-held stock remains
+  included and active reservations remain excluded.
+- Added lifetime retail sales to the intermediary settlement response without changing
+  existing period fields. The mobile Stocks screen now shows three organization totals,
+  or only held-stock value and lifetime sales value for an intermediary/selected account.
+  The Intermediaries screen also displays current held-stock value per account and branch.
+- Reviewed existing own-account scopes: product lists apply the assigned-products filter,
+  mobile sales lists scope to the signed-in cashier, and non-manager delivery lists scope
+  to the signed-in cashier. No access-control behavior was changed.
+- PHP syntax checks and targeted Flutter analysis passed. An initial backend run overlapped
+  a concurrent `ProductSizeCatalogueTest` process on `pos_erp_test` and was invalidated
+  when the shared schema changed during seeding. After that process completed,
+  `StockValuationSummaryTest` (11 tests) and `SalesRepStockAllocationTest` (10 tests)
+  passed. The settlement file's only initial failure was an integer-vs-float JSON assertion
+  on the existing held-stock value; it now compares numeric values with a small tolerance,
+  and `IntermediarySettlementTest` passed (3 tests, 50 assertions) on rerun. A focused
+  rerun of the stock-summary test also passed (12 assertions), including shop/store split
+  values and UOM conversion.
+- No production data was queried or changed. No commit or deployment was made.

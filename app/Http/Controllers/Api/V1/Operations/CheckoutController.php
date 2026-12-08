@@ -1318,6 +1318,7 @@ class CheckoutController extends Controller
                     'quantity' => $line->quantity,
                     'uom' => $line->uom,
                     'retail_measure_level' => $line->retail_measure_level ?? null,
+                    'price_basis' => $line->price_basis ?? null,
                     'selling_price' => $line->unit_price,
                     'display_unit_price' => $line->display_unit_price !== null
                         ? (float) $line->display_unit_price

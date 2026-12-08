@@ -431,6 +431,8 @@ class ProductController extends BaseResourceController
             ? [
                 'products.product_code',
                 'products.product_name',
+                'products.style_code',
+                'products.size_label',
                 'products.unit_id',
                 'products.vat_id',
                 'products.unit_price',

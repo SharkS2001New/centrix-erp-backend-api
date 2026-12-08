@@ -97,7 +97,9 @@ class CartOperationsController extends Controller
             if ($line->mixture_group_id !== null || $line->serial_unit_id !== null) {
                 continue;
             }
-            $key = (string) $line->product_code.'|'.((int) ($line->on_wholesale_retail ?? 0));
+            $key = (string) $line->product_code.'|'.((int) ($line->on_wholesale_retail ?? 0))
+                .'|'.($line->price_basis ?? '')
+                .($line->price_basis === 'intermediary' ? '|'.($line->retail_measure_level ?? '') : '');
             $groups[$key][] = $line;
         }
 
@@ -114,9 +116,11 @@ class CartOperationsController extends Controller
             $keep = array_shift($siblings);
             $qty = (float) $keep->quantity;
             $discount = (float) ($keep->discount_given ?? 0);
+            $totalAmount = (float) $keep->amount;
             foreach ($siblings as $dup) {
                 $qty = round($qty + (float) $dup->quantity, 4);
                 $discount = round($discount + (float) ($dup->discount_given ?? 0), 2);
+                $totalAmount = round($totalAmount + (float) $dup->amount, 2);
                 $this->releaseLineReservation((int) $dup->id);
                 $dup->delete();
                 $changed = true;
@@ -128,7 +132,9 @@ class CartOperationsController extends Controller
                 $keep->update([
                     'quantity' => $qty,
                     'discount_given' => $discount,
-                    'amount' => round(max(0, ((float) $keep->unit_price * $qty) - $discount), 2),
+                    'amount' => $keep->price_basis === 'intermediary'
+                        ? $totalAmount
+                        : round(max(0, ((float) $keep->unit_price * $qty) - $discount), 2),
                 ]);
                 $changed = true;
             }
@@ -305,6 +311,8 @@ class CartOperationsController extends Controller
             'components' => 'required|array|min:2',
             'components.*.product_code' => 'required|string|max:200|distinct',
             'components.*.amount' => 'required|numeric|min:0.01',
+            'components.*.price_basis' => 'nullable|in:intermediary',
+            'components.*.expected_quantity' => 'nullable|numeric|gt:0',
             'mixture_group_id' => 'nullable|string|max:36',
         ]);
         $gate = $this->erp->gateForUser($user);
@@ -339,12 +347,27 @@ class CartOperationsController extends Controller
                     throw new InvalidArgumentException("Product {$product->product_name} has invalid amount pricing.");
                 }
 
+                $priceBasis = $this->resolveIntermediaryPriceBasis($input, $product, $gate->moduleSettings('sales'));
+                $perBase = $priceBasis === 'intermediary'
+                    ? app(PosLinePricingService::class)->intermediaryPricePerBase($product)
+                    : $referencePrice / $referenceQuantity;
+                if ($perBase === null || $perBase <= 0) {
+                    throw ValidationException::withMessages([
+                        'price_basis' => ['A positive intermediary price is required for an amount-based sale.'],
+                    ]);
+                }
                 $amount = round((float) $input['amount'], 2);
-                $quantity = round(($amount / $referencePrice) * $referenceQuantity, 4);
+                $quantity = round($amount / $perBase, 4);
+                if ($priceBasis === 'intermediary' && isset($input['expected_quantity'])
+                    && abs((float) $input['expected_quantity'] - $quantity) > 0.00005) {
+                    throw ValidationException::withMessages([
+                        'components' => ['The intermediary price changed. Refresh the product and try again.'],
+                    ]);
+                }
                 if ($quantity <= 0) {
                     throw new InvalidArgumentException('Each mixture component amount must produce a positive quantity.');
                 }
-                $components[] = compact('product', 'amount', 'quantity');
+                $components[] = compact('product', 'amount', 'quantity', 'priceBasis');
                 $total += $amount;
                 $minimum ??= $referencePrice;
             }
@@ -374,6 +397,7 @@ class CartOperationsController extends Controller
                         ! $existing
                         || abs((float) $existing->quantity - $component['quantity']) > 0.0001
                         || abs((float) $existing->amount - $component['amount']) >= 0.01
+                        || $existing->price_basis !== $component['priceBasis']
                     ) {
                         throw new InvalidArgumentException('This mixture ID already belongs to different components.');
                     }
@@ -409,6 +433,7 @@ class CartOperationsController extends Controller
                     'product_name' => $product->product_name,
                     'unit_price' => round($amount / $quantity, 4),
                     'quantity' => $quantity,
+                    'price_basis' => $component['priceBasis'],
                     'uom' => $product->unit?->uom_type,
                     'product_vat' => $this->resolveLineProductVat(
                         $salesSettings,
@@ -593,6 +618,7 @@ class CartOperationsController extends Controller
             'lines.*.on_wholesale_retail' => 'nullable|boolean',
             'lines.*.retail_measure_level' => 'nullable|in:full,middle',
             'lines.*.retail_quantity_unit' => 'nullable|in:small,middle,full',
+            'lines.*.price_basis' => 'nullable|in:intermediary',
             'lines.*.amount' => 'nullable|numeric|min:0',
             'lines.*.mixture_group_id' => 'nullable|string|max:36',
             'lines.*.mixture_group_label' => 'nullable|string|max:500',
@@ -1740,12 +1766,15 @@ class CartOperationsController extends Controller
                 'quantity' => $qty,
                 'uom' => $item->uom ?? $product->unit?->uom_type,
                 'retail_measure_level' => $retailMeasureLevel,
+                'price_basis' => $item->price_basis,
                 'product_vat' => $productVat,
                 'amount' => $amount,
                 'discount_given' => $discountGiven,
                 'on_wholesale_retail' => $onWholesaleRetailFlag ? 1 : 0,
                 'line_no' => $lineNo,
                 'update_code' => $updateCode,
+                'mixture_group_id' => $item->mixture_group_id,
+                'mixture_group_label' => $item->mixture_group_label,
             ];
 
             if ($reserveOnCart) {
@@ -1922,6 +1951,7 @@ class CartOperationsController extends Controller
                 ]);
             }
             $retailMeasureLevel = $quantityInput['retail_measure_level'];
+            $priceBasis = $this->resolveIntermediaryPriceBasis($line, $product, $salesSettings);
             app(PosLinePricingService::class)->assertRetailPackageMeasure(
                 $product,
                 $qty,
@@ -1957,9 +1987,12 @@ class CartOperationsController extends Controller
                     $salesSettings,
                     $this->discountOrderSourceForCart($cart),
                 ),
-                null,
+                $priceBasis === null ? null : (int) $product->organization_id,
                 ! empty($line['mixture_group_id']),
                 $retailMeasureLevel,
+                $priceBasis,
+                $priceBasis === 'intermediary' && $product->sell_by_amount && isset($line['amount'])
+                    ? (float) $line['amount'] : null,
             );
 
             [$unitPrice, $amount] = $this->applyAuthoritativeClientLineAmount(
@@ -1969,9 +2002,12 @@ class CartOperationsController extends Controller
                 $isRetail,
                 $unitPrice,
                 $amount,
-                ! $this->isMobileChannelCart($cart),
+                $priceBasis === null && ! $this->isMobileChannelCart($cart),
             );
-            $amount = $this->applyCashRoundingIfNeeded($cart, $gate, $salesSettings, $line, $amount);
+            if ($priceBasis !== 'intermediary' || ! $product->sell_by_amount) {
+                $amount = $this->applyCashRoundingIfNeeded($cart, $gate, $salesSettings, $line, $amount);
+            }
+            $this->assertIntermediaryAmountMatches($line, $priceBasis, $amount);
             if (empty($line['mixture_group_id'])) {
                 $this->assertAmountSaleMinimum($product, $isRetail, $amount);
             }
@@ -1982,7 +2018,7 @@ class CartOperationsController extends Controller
                 $product,
                 $grossForVat,
                 $line,
-                ! $this->isMobileChannelCart($cart),
+                $priceBasis === null && ! $this->isMobileChannelCart($cart),
             );
 
             $lineNo++;
@@ -1998,6 +2034,7 @@ class CartOperationsController extends Controller
                 'quantity' => $qty,
                 'uom' => $quantityInput['uom'],
                 'retail_measure_level' => $retailMeasureLevel,
+                'price_basis' => $priceBasis,
                 'product_vat' => $productVat,
                 'amount' => $amount,
                 'discount_given' => $discountGiven,
@@ -2125,13 +2162,35 @@ class CartOperationsController extends Controller
                     );
                 }
 
-                $amount = round(($quantity / $referenceQuantity) * $referencePrice, 2);
+                $priceBasis = $this->resolveIntermediaryPriceBasis(
+                    $line,
+                    $product,
+                    $this->erp->gateForUser($user)->moduleSettings('sales'),
+                );
+                $perBase = $priceBasis === 'intermediary'
+                    ? app(PosLinePricingService::class)->intermediaryPricePerBase($product)
+                    : $referencePrice / $referenceQuantity;
+                if ($perBase === null || $perBase <= 0) {
+                    throw ValidationException::withMessages([
+                        'price_basis' => ['A positive intermediary price is required for an amount-based sale.'],
+                    ]);
+                }
+                $amount = round($quantity * $perBase, 2);
+                if ($priceBasis === 'intermediary' && isset($line['amount'])) {
+                    [, $amount] = app(PosLinePricingService::class)->resolveLineAmounts(
+                        $product, $quantity, true, 0, null, null, false,
+                        allowBelowMinimumAmount: true,
+                        priceBasis: $priceBasis,
+                        enteredAmount: (float) $line['amount'],
+                    );
+                }
+                $this->assertIntermediaryAmountMatches($line, $priceBasis, $amount);
                 if ($amount <= 0) {
                     throw new InvalidArgumentException('Each mixture component must have a positive amount.');
                 }
                 $total += $amount;
                 $minimum ??= $referencePrice;
-                $products[$index] = [$product, $amount, $referencePrice / $referenceQuantity];
+                $products[$index] = [$product, $amount, $perBase];
             }
 
             if (round($total, 2) + 0.0001 < $minimum) {
@@ -2248,6 +2307,7 @@ class CartOperationsController extends Controller
             $retailMeasureLevel,
         );
         $salesSettings = $gate->moduleSettings('sales');
+        $priceBasis = $this->resolveIntermediaryPriceBasis($line, $product, $salesSettings);
         $settings = $gate->moduleSettings('inventory');
         $location = $this->resolveSaleLineStockLocation(
             $cart->channel,
@@ -2303,9 +2363,12 @@ class CartOperationsController extends Controller
             app(MobileRouteMarkupCheckoutService::class)->routeIdForCartPricing($cart, $salesSettings),
             array_key_exists('unit_price', $line) ? (float) $line['unit_price'] : null,
             SalesCheckoutSettings::allowsEditableUnitPrice($salesSettings, $discountSource),
-            null,
+            $priceBasis === null ? null : (int) $product->organization_id,
             false,
             $retailMeasureLevel,
+            $priceBasis,
+            $priceBasis === 'intermediary' && $product->sell_by_amount && isset($line['amount'])
+                ? (float) $line['amount'] : null,
         );
 
         [$unitPrice, $amount] = $this->applyAuthoritativeClientLineAmount(
@@ -2315,9 +2378,12 @@ class CartOperationsController extends Controller
             $isRetail,
             $unitPrice,
             $amount,
-            ! $this->isMobileChannelCart($cart),
+            $priceBasis === null && ! $this->isMobileChannelCart($cart),
         );
-        $amount = $this->applyCashRoundingIfNeeded($cart, $gate, $salesSettings, $line, $amount);
+        if ($priceBasis !== 'intermediary' || ! $product->sell_by_amount) {
+            $amount = $this->applyCashRoundingIfNeeded($cart, $gate, $salesSettings, $line, $amount);
+        }
+        $this->assertIntermediaryAmountMatches($line, $priceBasis, $amount);
         $this->assertAmountSaleMinimum($product, $isRetail, $amount);
 
         // Combine identical SKUs server-side for mobile, POS, and backoffice so
@@ -2335,6 +2401,8 @@ class CartOperationsController extends Controller
                 ->where('product_code', $product->product_code)
                 ->where('on_wholesale_retail', $onWholesaleRetailFlag ? 1 : 0)
                 ->where('retail_measure_level', $retailMeasureLevel)
+                ->where('price_basis', $priceBasis)
+                ->whereNull('mixture_group_id')
                 ->orderBy('line_no')
                 ->first();
             if ($existing) {
@@ -2346,6 +2414,7 @@ class CartOperationsController extends Controller
                     'discount_given' => $mergedDiscount,
                     'uom' => $quantityInput['uom'] ?: $existing->uom,
                     'retail_measure_level' => $retailMeasureLevel,
+                    'price_basis' => $priceBasis,
                 ];
                 if (array_key_exists('unit_price', $line)) {
                     $mergedInput['unit_price'] = (float) $line['unit_price'];
@@ -2377,7 +2446,7 @@ class CartOperationsController extends Controller
             $product,
             $grossForVat,
             $line,
-            ! $this->isMobileChannelCart($cart),
+            $priceBasis === null && ! $this->isMobileChannelCart($cart),
         );
 
         $lineNo = (int) CartLine::where('cart_id', $cart->id)->max('line_no') + 1;
@@ -2393,6 +2462,7 @@ class CartOperationsController extends Controller
             'quantity' => $qty,
             'uom' => $quantityInput['uom'],
             'retail_measure_level' => $retailMeasureLevel,
+            'price_basis' => $priceBasis,
             'product_vat' => $productVat,
             'amount' => $amount,
             'discount_given' => $discountGiven,
@@ -2490,12 +2560,18 @@ class CartOperationsController extends Controller
         }
 
         $salesSettings = $gate->moduleSettings('sales');
+        $priceBasis = $this->resolveIntermediaryPriceBasis(
+            ['price_basis' => array_key_exists('price_basis', $input) ? $input['price_basis'] : $row->price_basis],
+            $product,
+            $salesSettings,
+        );
         $combineIdentical = ($salesSettings['pos_combine_identical_lines'] ?? true) !== false;
 
         // Collapse same-SKU same-mode siblings only when combine-identical is on.
         // When off, cashiers may keep Sugar 1 bag and Sugar 1 bag as separate lines —
         // never delete those siblings on qty edit or F12 mode flip.
-        $modeChanged = ((bool) $row->on_wholesale_retail) !== $onWholesaleRetailFlag;
+        $modeChanged = ((bool) $row->on_wholesale_retail) !== $onWholesaleRetailFlag
+            || $row->price_basis !== $priceBasis;
         $discountGivenSeed = array_key_exists('discount_given', $input)
             ? (float) $input['discount_given']
             : (float) $row->discount_given;
@@ -2505,6 +2581,8 @@ class CartOperationsController extends Controller
                 ->where('product_code', $product->product_code)
                 ->where('on_wholesale_retail', $onWholesaleRetailFlag ? 1 : 0)
                 ->where('retail_measure_level', $retailMeasureLevel)
+                ->where('price_basis', $priceBasis)
+                ->whereNull('mixture_group_id')
                 ->whereNull('serial_unit_id')
                 ->where('id', '!=', $row->id)
                 ->orderBy('line_no')
@@ -2560,9 +2638,12 @@ class CartOperationsController extends Controller
             app(MobileRouteMarkupCheckoutService::class)->routeIdForCartPricing($cart, $salesSettings),
             array_key_exists('unit_price', $input) ? (float) $input['unit_price'] : (float) $row->unit_price,
             SalesCheckoutSettings::allowsEditableUnitPrice($salesSettings, $discountSource),
-            null,
+            $priceBasis === null ? null : (int) $product->organization_id,
             false,
             $retailMeasureLevel,
+            $priceBasis,
+            $priceBasis === 'intermediary' && $product->sell_by_amount && isset($input['amount'])
+                ? (float) $input['amount'] : null,
         );
 
         [$unitPrice, $amount] = $this->applyAuthoritativeClientLineAmount(
@@ -2572,9 +2653,12 @@ class CartOperationsController extends Controller
             $isRetail,
             $unitPrice,
             $amount,
-            ! $this->isMobileChannelCart($cart),
+            $priceBasis === null && ! $this->isMobileChannelCart($cart),
         );
-        $amount = $this->applyCashRoundingIfNeeded($cart, $gate, $salesSettings, $input, $amount);
+        if ($priceBasis !== 'intermediary' || ! $product->sell_by_amount) {
+            $amount = $this->applyCashRoundingIfNeeded($cart, $gate, $salesSettings, $input, $amount);
+        }
+        $this->assertIntermediaryAmountMatches($input, $priceBasis, $amount);
         $this->assertAmountSaleMinimum($product, $isRetail, $amount);
 
         $settings = $gate->moduleSettings('inventory');
@@ -2639,7 +2723,7 @@ class CartOperationsController extends Controller
             $product,
             $grossForVat,
             $input,
-            ! $this->isMobileChannelCart($cart),
+            $priceBasis === null && ! $this->isMobileChannelCart($cart),
         );
 
         $row->update([
@@ -2652,6 +2736,7 @@ class CartOperationsController extends Controller
             'quantity' => $qty,
             'uom' => $quantityInput['uom'],
             'retail_measure_level' => $retailMeasureLevel,
+            'price_basis' => $priceBasis,
             'product_vat' => $productVat,
             'amount' => $amount,
             'discount_given' => $discountGiven,
@@ -3134,6 +3219,31 @@ class CartOperationsController extends Controller
     protected function isMobileChannelCart(TemporaryCart $cart): bool
     {
         return strtolower(trim((string) ($cart->channel ?? ''))) === 'mobile';
+    }
+
+    protected function resolveIntermediaryPriceBasis(array $line, Product $product, array $salesSettings): ?string
+    {
+        if (($line['price_basis'] ?? null) !== 'intermediary') {
+            return null;
+        }
+        if (! filter_var($salesSettings['sales_rep_stock_enabled'] ?? false, FILTER_VALIDATE_BOOLEAN)
+            || $product->intermediary_wholesale_price === null) {
+            throw ValidationException::withMessages([
+                'price_basis' => ['The intermediary price is unavailable. Refresh the product and try again.'],
+            ]);
+        }
+
+        return 'intermediary';
+    }
+
+    protected function assertIntermediaryAmountMatches(array $line, ?string $priceBasis, float $amount): void
+    {
+        if ($priceBasis === 'intermediary' && isset($line['amount'])
+            && abs((float) $line['amount'] - $amount) >= 0.009) {
+            throw ValidationException::withMessages([
+                'amount' => ['The intermediary price or total changed. Refresh the product and try again.'],
+            ]);
+        }
     }
 
     /**

@@ -15,7 +15,7 @@ class SaleItem extends Model
         'sale_id', 'product_code', 'product_name', 'line_no', 'item_code', 'quantity', 'uom',
         'selling_price', 'display_unit_price', 'discount_given', 'product_vat', 'amount', 'on_wholesale_retail',
         'mixture_group_id', 'mixture_group_label', 'serial_unit_id',
-        'retail_measure_level',
+        'retail_measure_level', 'price_basis',
     ];
 
     public function product()

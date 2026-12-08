@@ -86,6 +86,7 @@ class IntermediarySettlementController extends Controller
             $retail = (float) ($period->retail_sales_total ?? 0);
             $wholesale = (float) ($period->wholesale_total ?? 0);
             $cost = (float) ($period->cost_total ?? 0);
+            $lifetimeRetail = (float) ($lifetime->retail_sales_total ?? 0);
             $lifetimeWholesale = (float) ($lifetime->wholesale_total ?? 0);
             $lifetimePaid = (float) ($paid->lifetime_amount ?? 0);
 
@@ -101,6 +102,7 @@ class IntermediarySettlementController extends Controller
                 'intermediary_earnings' => round($retail - $wholesale, 2),
                 'wholesaler_cost_total' => round($cost, 2),
                 'wholesaler_gross_profit' => round($wholesale - $cost, 2),
+                'lifetime_retail_sales_total' => round($lifetimeRetail, 2),
                 'period_remittances' => round((float) ($paid->period_amount ?? 0), 2),
                 'lifetime_wholesale_total' => round($lifetimeWholesale, 2),
                 'lifetime_remittances' => round($lifetimePaid, 2),
@@ -125,6 +127,7 @@ class IntermediarySettlementController extends Controller
                 'intermediary_earnings' => round((float) $rows->sum('intermediary_earnings'), 2),
                 'wholesaler_cost_total' => round((float) $rows->sum('wholesaler_cost_total'), 2),
                 'wholesaler_gross_profit' => round((float) $rows->sum('wholesaler_gross_profit'), 2),
+                'lifetime_retail_sales_total' => round((float) $rows->sum('lifetime_retail_sales_total'), 2),
                 'period_remittances' => round((float) $rows->sum('period_remittances'), 2),
                 'amount_due' => round((float) $rows->sum('amount_due'), 2),
                 'held_quantity' => round((float) $rows->sum('held_quantity'), 4),

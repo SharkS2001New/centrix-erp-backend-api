@@ -119,6 +119,132 @@ class ProductMixturesCartTest extends TestCase
         )));
     }
 
+    public function test_mixture_intermediary_components_use_package_price(): void
+    {
+        $this->setMixturesEnabled(true);
+        $organization = Organization::findOrFail($this->user->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['sales_rep_stock_enabled'] = true;
+        $settings['sales']['enable_pos_order_edit'] = true;
+        $organization->update(['module_settings' => $settings]);
+        $first = $this->createAmountProduct('Intermediary mixture first', 100);
+        $second = $this->createAmountProduct('Retail mixture second', 100);
+        $first->update(['intermediary_wholesale_price' => 120]);
+        $cartId = $this->createCart();
+
+        $cart = $this->postJson("/api/v1/sales/carts/{$cartId}/mixtures", [
+            'components' => [
+                ['product_code' => $first->product_code, 'amount' => 100, 'price_basis' => 'intermediary', 'expected_quantity' => 2.5],
+                ['product_code' => $second->product_code, 'amount' => 50],
+            ],
+        ])->assertCreated()->json();
+
+        $this->assertEquals(2.5, (float) $cart['lines'][0]['quantity']);
+        $this->assertEquals(1.5, (float) $cart['lines'][1]['quantity']);
+        $this->assertSame('intermediary', $cart['lines'][0]['price_basis']);
+        $this->assertNull($cart['lines'][1]['price_basis']);
+        $this->postJson("/api/v1/sales/carts/{$cartId}/mixtures", [
+            'components' => [
+                ['product_code' => $first->product_code, 'amount' => 100, 'price_basis' => 'intermediary', 'expected_quantity' => 3],
+                ['product_code' => $second->product_code, 'amount' => 50],
+            ],
+        ])->assertUnprocessable();
+        $sale = $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()->json();
+        $restored = $this->postJson("/api/v1/sales/orders/{$sale['id']}/restore-to-cart", [
+            'replace' => true,
+        ])->assertOk()->json();
+        $this->assertSame('intermediary', $restored['lines'][0]['price_basis']);
+        $this->assertNotEmpty($restored['lines'][0]['mixture_group_id']);
+        $this->assertSame($restored['lines'][0]['mixture_group_id'], $restored['lines'][1]['mixture_group_id']);
+    }
+
+    public function test_intermediary_price_is_authoritative_and_separate_through_checkout(): void
+    {
+        $organization = Organization::findOrFail($this->user->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['sales_rep_stock_enabled'] = true;
+        $settings['sales']['enable_pos_order_edit'] = true;
+        $settings['inventory']['reserve_stock_on_cart'] = false;
+        $organization->update(['module_settings' => $settings]);
+        $template = Product::firstOrFail();
+        $uom = Uom::query()->create([
+            'uom_type' => 'carton',
+            'full_name' => 'carton',
+            'conversion_factor' => 12,
+            'small_packaging_label' => 'piece',
+            'uses_small_packaging' => true,
+            'organization_id' => $this->user->organization_id,
+            'created_by' => $this->user->id,
+        ]);
+        $product = Product::query()->create([
+            'product_code' => 'PRICE-'.uniqid(),
+            'product_name' => 'Price selection test',
+            'subcategory_id' => $template->subcategory_id,
+            'unit_id' => $uom->id,
+            'vat_id' => $template->vat_id,
+            'unit_price' => 100,
+            'intermediary_wholesale_price' => 60,
+            'manage_stock' => false,
+            'organization_id' => $this->user->organization_id,
+            'created_by' => $this->user->id,
+        ]);
+        $factor = 12;
+
+        $cart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'order_source' => 'mobile',
+            'branch_id' => $this->user->branch_id,
+            'lines' => [
+                ['product_code' => $product->product_code, 'quantity' => $factor, 'amount' => 100],
+                ['product_code' => $product->product_code, 'quantity' => $factor, 'amount' => 60, 'price_basis' => 'intermediary'],
+            ],
+        ])->assertCreated()->assertJsonCount(2, 'lines')->json();
+        $this->assertSame('intermediary', $cart['lines'][1]['price_basis']);
+        $this->assertEquals(60, $cart['lines'][1]['amount']);
+
+        $this->patchJson("/api/v1/sales/carts/{$cart['id']}/lines/{$cart['lines'][1]['update_code']}", [
+            'quantity' => 2 * $factor,
+            'amount' => 1,
+        ])->assertUnprocessable();
+        $updated = $this->patchJson("/api/v1/sales/carts/{$cart['id']}/lines/{$cart['lines'][1]['update_code']}", [
+            'quantity' => 2 * $factor,
+            'amount' => 120,
+        ])->assertOk()->assertJsonCount(2, 'lines')->json();
+        $this->assertEquals(120, $updated['lines'][1]['amount']);
+        $sale = $this->postJson("/api/v1/sales/carts/{$cart['id']}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()->json();
+        $this->assertDatabaseHas('sale_items', [
+            'sale_id' => $sale['id'],
+            'product_code' => $product->product_code,
+            'price_basis' => 'intermediary',
+            'amount' => 120,
+        ]);
+        $restored = $this->postJson("/api/v1/sales/orders/{$sale['id']}/restore-to-cart", [
+            'replace' => true,
+        ])->assertOk()->json();
+        $this->assertSame('intermediary', $restored['lines'][1]['price_basis']);
+
+        $product->update(['intermediary_wholesale_price' => null]);
+        $this->putJson("/api/v1/sales/carts/{$restored['id']}/lines", [
+            'lines' => [
+                ['product_code' => $product->product_code, 'quantity' => $factor, 'price_basis' => 'intermediary'],
+            ],
+        ])->assertUnprocessable();
+        $product->update(['intermediary_wholesale_price' => 60]);
+        $settings['sales']['sales_rep_stock_enabled'] = false;
+        $organization->update(['module_settings' => $settings]);
+        $this->putJson("/api/v1/sales/carts/{$restored['id']}/lines", [
+            'lines' => [
+                ['product_code' => $product->product_code, 'quantity' => $factor, 'price_basis' => 'intermediary'],
+            ],
+        ])->assertUnprocessable();
+    }
+
     public function test_mixture_checkout_deducts_stock_for_each_component_quantity(): void
     {
         $this->setMixturesEnabled(true);

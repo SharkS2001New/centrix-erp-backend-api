@@ -84,6 +84,25 @@ class StockOnHandReportService
         $shopCostValueSql = $this->valuation->stockCostValueSql($shopValuationQtySql, 'p', 'br', 'u', 'lrc');
         $storeCostValueSql = $this->valuation->stockCostValueSql($storeValuationQtySql, 'p', 'br', 'u', 'lrc');
         $totalCostValueSql = $this->valuation->stockCostValueSql($totalValuationQtySql, 'p', 'br', 'u', 'lrc');
+        $intermediaryUnitPriceSql = 'COALESCE(NULLIF(p.intermediary_wholesale_price, 0), p.unit_price, 0)';
+        $shopIntermediaryValueSql = StockCostCalculation::costValueSqlExpression(
+            $shopValuationQtySql,
+            $intermediaryUnitPriceSql,
+            'u',
+        );
+        $storeIntermediaryValueSql = StockCostCalculation::costValueSqlExpression(
+            $storeValuationQtySql,
+            $intermediaryUnitPriceSql,
+            'u',
+        );
+        $totalIntermediaryValueSql = StockCostCalculation::costValueSqlExpression(
+            $totalValuationQtySql,
+            $intermediaryUnitPriceSql,
+            'u',
+        );
+        $shopRetailValueSql = $this->valuation->stockRetailValueSql($shopValuationQtySql, 'p', 'u');
+        $storeRetailValueSql = $this->valuation->stockRetailValueSql($storeValuationQtySql, 'p', 'u');
+        $totalRetailValueSql = $this->valuation->stockRetailValueSql($totalValuationQtySql, 'p', 'u');
 
         $reservedSub = DB::table('stock_reservations as sr')
             ->whereNull('sr.released_at')
@@ -257,21 +276,41 @@ class StockOnHandReportService
                     DB::raw("COALESCE(SUM({$shopCostValueSql}), 0) as shop_cost_value"),
                     DB::raw("COALESCE(SUM({$storeCostValueSql}), 0) as store_cost_value"),
                     DB::raw("COALESCE(SUM({$totalCostValueSql}), 0) as total_cost_value"),
+                    DB::raw("COALESCE(SUM({$shopIntermediaryValueSql}), 0) as shop_intermediary_value"),
+                    DB::raw("COALESCE(SUM({$storeIntermediaryValueSql}), 0) as store_intermediary_value"),
+                    DB::raw("COALESCE(SUM({$totalIntermediaryValueSql}), 0) as total_intermediary_value"),
+                    DB::raw("COALESCE(SUM({$shopRetailValueSql}), 0) as shop_retail_value"),
+                    DB::raw("COALESCE(SUM({$storeRetailValueSql}), 0) as store_retail_value"),
+                    DB::raw("COALESCE(SUM({$totalRetailValueSql}), 0) as total_retail_value"),
                 ])
                 ->first();
 
             $shopCostValue = round((float) ($summaryRaw->shop_cost_value ?? 0), 2);
             $storeCostValue = round((float) ($summaryRaw->store_cost_value ?? 0), 2);
             $totalCostValue = round((float) ($summaryRaw->total_cost_value ?? 0), 2);
+            $shopIntermediaryValue = round((float) ($summaryRaw->shop_intermediary_value ?? 0), 2);
+            $storeIntermediaryValue = round((float) ($summaryRaw->store_intermediary_value ?? 0), 2);
+            $totalIntermediaryValue = round((float) ($summaryRaw->total_intermediary_value ?? 0), 2);
+            $shopRetailValue = round((float) ($summaryRaw->shop_retail_value ?? 0), 2);
+            $storeRetailValue = round((float) ($summaryRaw->store_retail_value ?? 0), 2);
+            $totalRetailValue = round((float) ($summaryRaw->total_retail_value ?? 0), 2);
             // When a single location is requested, keep total aligned to that
             // location only (shop-only / store-only orgs must not pick up the other side).
             $location = (string) $request->input('location', '');
             if ($location === 'shop') {
                 $storeCostValue = 0.0;
                 $totalCostValue = $shopCostValue;
+                $storeIntermediaryValue = 0.0;
+                $totalIntermediaryValue = $shopIntermediaryValue;
+                $storeRetailValue = 0.0;
+                $totalRetailValue = $shopRetailValue;
             } elseif ($location === 'store') {
                 $shopCostValue = 0.0;
                 $totalCostValue = $storeCostValue;
+                $shopIntermediaryValue = 0.0;
+                $totalIntermediaryValue = $storeIntermediaryValue;
+                $shopRetailValue = 0.0;
+                $totalRetailValue = $storeRetailValue;
             }
 
             $summary = [
@@ -286,6 +325,14 @@ class StockOnHandReportService
                 'store_cost_value' => $storeCostValue,
                 'total_cost_value' => $totalCostValue,
                 'cost_value' => $totalCostValue,
+                'shop_intermediary_value' => $shopIntermediaryValue,
+                'store_intermediary_value' => $storeIntermediaryValue,
+                'total_intermediary_value' => $totalIntermediaryValue,
+                'intermediary_value' => $totalIntermediaryValue,
+                'shop_retail_value' => $shopRetailValue,
+                'store_retail_value' => $storeRetailValue,
+                'total_retail_value' => $totalRetailValue,
+                'retail_value' => $totalRetailValue,
             ];
 
             if ($summaryOnly) {

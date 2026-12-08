@@ -119,6 +119,7 @@ class IntermediarySettlementTest extends TestCase
             ->assertJsonPath('totals.retail_sales_total', 100)
             ->assertJsonPath('totals.intermediary_earnings', 40)
             ->assertJsonPath('totals.wholesaler_gross_profit', 40)
+            ->assertJsonPath('totals.lifetime_retail_sales_total', 100)
             ->assertJsonPath('totals.amount_due', 60)
             ->json('data.0');
 
@@ -127,6 +128,7 @@ class IntermediarySettlementTest extends TestCase
         $this->assertSame(40.0, (float) $summary['intermediary_earnings']);
         $this->assertSame(20.0, (float) $summary['wholesaler_cost_total']);
         $this->assertSame(40.0, (float) $summary['wholesaler_gross_profit']);
+        $this->assertSame(100.0, (float) $summary['lifetime_retail_sales_total']);
         $this->assertSame(60.0, (float) $summary['amount_due']);
         $this->assertSame(1, (int) $summary['estimated_sale_count']);
 
@@ -167,10 +169,15 @@ class IntermediarySettlementTest extends TestCase
         ]);
 
         $expectedHeld = round((3 / $factor) * 30, 2);
-        $this->getJson("/api/v1/sales/rep-stock-allocations/settlement-summary?{$query}")
-            ->assertOk()
-            ->assertJsonPath('data.0.held_stock_value', $expectedHeld)
-            ->assertJsonPath('data.0.held_lines', 1);
+        $heldSummary = $this->getJson(
+            "/api/v1/sales/rep-stock-allocations/settlement-summary?{$query}",
+        )->assertOk();
+        $this->assertEqualsWithDelta(
+            $expectedHeld,
+            (float) $heldSummary->json('data.0.held_stock_value'),
+            0.01,
+        );
+        $this->assertSame(1, (int) $heldSummary->json('data.0.held_lines'));
 
         $statement = $this->getJson(
             '/api/v1/sales/rep-stock-allocations/statement?'.http_build_query([

@@ -203,6 +203,21 @@ class ProductSizeCatalogueTest extends TestCase
         );
     }
 
+    public function test_lean_product_catalogue_includes_style_and_size_metadata(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureActiveSubscription($admin);
+        $this->enableStyleSize($admin);
+        $this->createStyleProduct($admin, 'LEAN-STYLE-24', '24', (int) $admin->branch_id, 'LEAN-STYLE');
+        Sanctum::actingAs($admin);
+
+        $this->getJson('/api/v1/products?fields=lean&product_codes=LEAN-STYLE-24&branch_id='.$admin->branch_id)
+            ->assertOk()
+            ->assertJsonPath('data.0.product_code', 'LEAN-STYLE-24')
+            ->assertJsonPath('data.0.style_code', 'LEAN-STYLE')
+            ->assertJsonPath('data.0.size_label', '24');
+    }
+
     public function test_style_size_read_endpoints_respect_requested_branch_scope(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
