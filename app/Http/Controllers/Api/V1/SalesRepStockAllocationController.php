@@ -130,6 +130,41 @@ class SalesRepStockAllocationController extends Controller
             ]));
     }
 
+    public function posBalances(Request $request)
+    {
+        $actor = $request->user();
+        $this->allocations->assertEnabled($actor);
+        $organizationId = $this->access->organizationId($actor, $request);
+        $filters = $request->validate([
+            'branch_id' => ['required', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
+        ]);
+        $branchId = (int) $filters['branch_id'];
+        $this->access->assertBranchInOrganization($actor, $branchId, $request);
+        $this->assertBranchScope($actor, $branchId);
+
+        $query = DB::table('sales_rep_stock_allocations')
+            ->where('organization_id', $organizationId)
+            ->where('branch_id', $branchId)
+            ->where('remaining_quantity', '>', 0);
+        if (! $this->allocations->canManageAllocations($actor)) {
+            $query->where('user_id', $actor->id);
+        }
+
+        return response()->json($query
+            ->select(['product_code', 'stock_location'])
+            ->selectRaw('SUM(remaining_quantity) as remaining_quantity')
+            ->groupBy('product_code', 'stock_location')
+            ->orderBy('product_code')
+            ->orderBy('stock_location')
+            ->paginate((int) ($filters['per_page'] ?? 200))
+            ->through(fn ($balance) => [
+                'product_code' => $balance->product_code,
+                'stock_location' => $balance->stock_location,
+                'remaining_quantity' => (float) $balance->remaining_quantity,
+            ]));
+    }
+
     public function balances(Request $request)
     {
         $actor = $request->user();

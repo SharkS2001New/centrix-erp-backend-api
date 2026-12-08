@@ -19,6 +19,7 @@ class EnforceMobileSalesWritePolicy
         'intermediaries' => 'intermediary_stock.intermediaries_card.view',
         'my_intermediary_sales' => 'intermediary_stock.my_intermediary_sales_card.view',
         'expiring_products' => 'centrix_as_mobile.expiring_products_card.view',
+        'deliveries' => 'centrix_as_mobile.deliveries_card.view',
     ];
 
     public function __construct(
@@ -162,6 +163,7 @@ class EnforceMobileSalesWritePolicy
         if (
             preg_match('#^inventory/stock-take/[^/]+/(?:initialize|save-counts|serial-variances|resolve-missing-serials|complete)$#', $path) === 1
             || preg_match('#^sales/rep-stock-allocations/(?:[^/]+/release|serialized-release)$#', $path) === 1
+            || preg_match('#^sales/delivery-orders/[^/]+/process$#', $path) === 1
             || $path === 'inventory/adjust'
             || preg_match('#^pos/sessions/[^/]+/(?:add-float|close)$#', $path) === 1
             || preg_match('#^hospitality/pos/checks/[^/]+/(?:guest|table|hold|resume|settle)(?:/|$)#', $path) === 1
@@ -190,6 +192,14 @@ class EnforceMobileSalesWritePolicy
 
     protected function cardForPath(string $path, Request $request, User $user): ?array
     {
+        if (preg_match('#^sales/delivery-orders(?:/|$)#', $path) === 1) {
+            return ['deliveries', 'reprint'];
+        }
+
+        if ($path === 'sales/rep-stock-allocations/pos-balances' && $this->isSafeMethod($request)) {
+            return ['sales'];
+        }
+
         if (preg_match('#^sales/rep-stock-allocations(?:/|$)#', $path) === 1) {
             $isOwnStatement = $this->isSafeMethod($request)
                 && in_array($path, [

@@ -70,7 +70,7 @@ class RoleTemplateTest extends TestCase
             ->where('module', 'centrix_as_mobile')
             ->where('permission_code', 'like', 'centrix_as_mobile.%_card.view')
             ->pluck('id');
-        $this->assertCount(20, $cardPermissionIds);
+        $this->assertCount(22, $cardPermissionIds);
         foreach (['Centrix AS Mobile Operator', 'Hotel Manager', 'Branch Manager'] as $roleName) {
             $template = Role::query()->where('role_name', $roleName)->firstOrFail();
             $this->assertSame(

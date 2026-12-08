@@ -2,9 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Models\Branch;
 use App\Models\Organization;
 use App\Models\Permission;
+use App\Models\Product;
 use App\Models\Role;
+use App\Models\SalesRepStockAllocation;
 use App\Models\User;
 use App\Services\Erp\BackofficeSections;
 use App\Services\Erp\CapabilityGate;
@@ -21,6 +24,125 @@ use Tests\TestCase;
 class MobileAppModuleAccessTest extends TestCase
 {
     use RefreshesErpDatabase;
+
+    public function test_pos_stock_balances_use_sales_permission_and_keep_allocation_scope(): void
+    {
+        PermissionMatrixService::ensure();
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $org = $admin->organization;
+        $settings = $org->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_centrix_as_mobile' => true,
+            'sales_rep_stock_enabled' => true,
+        ]);
+        $modules = config('erp.profiles.small_shop.modules');
+        $modules['sales.mobile'] = true;
+        $org->forceFill([
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => $modules,
+            'module_settings' => $settings,
+        ])->save();
+        app(OrganizationLicenseService::class)->forgetResolvedLicense((int) $org->id);
+
+        $permissions = Permission::query()->whereIn('permission_code', [
+            'centrix_as_mobile.app.access',
+            'centrix_as_mobile.sales_card.view',
+            'centrix_as_mobile.products_card.view',
+            'inventory.manage',
+        ])->pluck('id', 'permission_code');
+        $this->assertCount(4, $permissions);
+        $makeUser = function (string $name, array $codes) use ($admin, $org, $permissions): User {
+            $role = Role::create(['role_name' => $name, 'scope' => 'branch', 'is_active' => true]);
+            foreach ($codes as $code) {
+                DB::table('role_permissions')->insert([
+                    'role_id' => $role->id,
+                    'permission_id' => $permissions[$code],
+                ]);
+            }
+
+            return User::create([
+                'organization_id' => $org->id,
+                'branch_id' => $admin->branch_id,
+                'role_id' => $role->id,
+                'username' => $name.'_'.uniqid(),
+                'password' => $admin->password,
+                'full_name' => $name,
+                'is_admin' => false,
+                'is_active' => true,
+                'login_channels' => ['centrix_as_mobile'],
+            ]);
+        };
+        $rep = $makeUser('POS rep', [
+            'centrix_as_mobile.app.access',
+            'centrix_as_mobile.sales_card.view',
+            'centrix_as_mobile.products_card.view',
+        ]);
+        $other = $makeUser('Other rep', ['centrix_as_mobile.app.access']);
+        $manager = $makeUser('POS manager', [
+            'centrix_as_mobile.app.access',
+            'centrix_as_mobile.sales_card.view',
+            'inventory.manage',
+        ]);
+        $products = Product::query()->where('organization_id', $org->id)->limit(2)->get();
+        $this->assertCount(2, $products);
+        foreach ([[$rep, $products[0], 3], [$other, $products[0], 5], [$other, $products[1], 7]] as [$owner, $product, $quantity]) {
+            SalesRepStockAllocation::create([
+                'organization_id' => $org->id,
+                'branch_id' => $admin->branch_id,
+                'product_code' => $product->product_code,
+                'stock_location' => 'shop',
+                'user_id' => $owner->id,
+                'remaining_quantity' => $quantity,
+            ]);
+        }
+        $tokenFor = function (User $user) use ($org): string {
+            $token = $user->createToken('pos stock test', ['*']);
+            $token->accessToken->forceFill([
+                'organization_id' => $org->id,
+                'login_channel' => 'centrix_as_mobile',
+            ])->save();
+
+            return $token->plainTextToken;
+        };
+        $repToken = $tokenFor($rep);
+        $url = '/api/v1/sales/rep-stock-allocations/pos-balances?'.http_build_query([
+            'branch_id' => $admin->branch_id,
+            'user_id' => $other->id,
+        ]);
+        $rows = $this->withToken($repToken)->getJson($url)->assertOk()->json('data');
+        $this->assertCount(1, $rows);
+        $this->assertSame($products[0]->product_code, $rows[0]['product_code']);
+        $this->assertEquals(3, $rows[0]['remaining_quantity']);
+        $this->assertArrayNotHasKey('user_id', $rows[0]);
+        $otherBranch = Branch::create([
+            'organization_id' => $org->id,
+            'branch_code' => 'POS-OTHER',
+            'branch_name' => 'Other POS branch',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $this->withToken($repToken)
+            ->getJson('/api/v1/sales/rep-stock-allocations/pos-balances?branch_id='.$otherBranch->id)
+            ->assertForbidden();
+        $this->withToken($repToken)->getJson('/api/v1/sales/rep-stock-allocations/pos-balances')
+            ->assertUnprocessable();
+        $this->withToken($repToken)->getJson('/api/v1/sales/rep-stock-allocations/statement?user_id='.$rep->id)
+            ->assertForbidden();
+        $this->withToken($repToken)->getJson('/api/v1/sales/rep-stock-allocations/balances?user_id='.$rep->id)
+            ->assertForbidden();
+        $catalog = $this->withToken($repToken)->getJson('/api/v1/products?include_out_of_stock=1&per_page=50')
+            ->assertOk()->json('data');
+        $this->assertContains($products[0]->product_code, collect($catalog)->pluck('product_code')->all());
+        $this->assertNotContains($products[1]->product_code, collect($catalog)->pluck('product_code')->all());
+
+        app('auth')->forgetGuards();
+        $managerRows = $this->withToken($tokenFor($manager))->getJson($url)->assertOk()->json('data');
+        $this->assertCount(2, $managerRows);
+        $this->assertEquals(8, collect($managerRows)->firstWhere('product_code', $products[0]->product_code)['remaining_quantity']);
+        $this->assertArrayNotHasKey('user_id', $managerRows[0]);
+        app('auth')->forgetGuards();
+        $this->withToken($tokenFor($other))->getJson($url)->assertForbidden();
+    }
 
     public function test_capabilities_include_mobile_app_modules_for_admin(): void
     {
@@ -126,9 +248,77 @@ class MobileAppModuleAccessTest extends TestCase
             'login_channel' => 'centrix_as_mobile',
         ])->assertOk();
 
-        $this->withToken($login->json('token'))
-            ->getJson('/api/v1/products')
-            ->assertOk();
+        $productResponse = $this->withToken($login->json('token'))
+            ->getJson('/api/v1/products');
+        $this->assertSame(200, $productResponse->status(), $productResponse->getContent());
+    }
+
+    public function test_settings_and_deliveries_cards_use_role_permissions(): void
+    {
+        PermissionMatrixService::ensure();
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $org = Organization::findOrFail($admin->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_mobile_orders' => true,
+            'enable_centrix_as_mobile' => true,
+            'sales_rep_stock_enabled' => true,
+        ]);
+        $modules = config('erp.profiles.small_shop.modules');
+        $modules['sales.mobile'] = true;
+        $org->forceFill([
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => $modules,
+            'module_settings' => $settings,
+        ])->save();
+        app(OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+
+        $role = Role::query()->create([
+            'role_name' => 'Settings and Deliveries '.uniqid(),
+            'scope' => 'branch',
+            'is_active' => true,
+        ]);
+        $permissionIds = Permission::query()
+            ->whereIn('permission_code', [
+                'centrix_as_mobile.app.access',
+                'centrix_as_mobile.deliveries_card.view',
+                'centrix_as_mobile.deliveries_card.edit',
+                'centrix_as_mobile.settings_card.view',
+                'centrix_as_mobile.settings_card.edit',
+            ])
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $this->assertCount(5, $permissionIds);
+        foreach ($permissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
+
+        $user = User::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $role->id,
+            'username' => 'settings_deliveries_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Settings and Deliveries User',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+
+        $gate = app(ErpContext::class)->gateForUser($user);
+        $payload = app(MobileAppModuleAccessService::class)->capabilitiesForUser($user, $gate);
+
+        foreach (['deliveries', 'settings'] as $card) {
+            $this->assertTrue($payload['home_cards'][$card]['accessible']);
+            $this->assertTrue($payload['home_cards'][$card]['permissions']['read']);
+            $this->assertTrue($payload['home_cards'][$card]['permissions']['update']);
+        }
     }
 
     public function test_intermediary_cards_are_role_controlled_and_commerce_only(): void

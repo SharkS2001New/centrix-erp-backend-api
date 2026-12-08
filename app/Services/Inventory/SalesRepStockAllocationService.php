@@ -39,11 +39,13 @@ class SalesRepStockAllocationService
 
     public function canManageAllocations(User $user): bool
     {
+        // A mobile card grants route access, not authority to manage others' stock.
         return $this->isOrganizationAdmin($user)
             || app(UserPermissionService::class)->hasPermission(
                 $user,
                 'inventory.manage',
                 $this->erp->gateForUser($user),
+                allowMobileCardOverride: false,
             );
     }
 

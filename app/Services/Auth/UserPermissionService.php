@@ -155,7 +155,12 @@ class UserPermissionService
         return $this->catalog()->byCode($permissionCode);
     }
 
-    public function hasPermission(User $user, string $permissionCode, ?CapabilityGate $gate = null): bool
+    public function hasPermission(
+        User $user,
+        string $permissionCode,
+        ?CapabilityGate $gate = null,
+        bool $allowMobileCardOverride = true,
+    ): bool
     {
         if ($user->is_super_admin) {
             return true;
@@ -167,7 +172,7 @@ class UserPermissionService
             return true;
         }
 
-        if ($this->hasCentrixMobileCardPermissionOverride($user)) {
+        if ($allowMobileCardOverride && $this->hasCentrixMobileCardPermissionOverride($user)) {
             return $this->permissionAllowedByGate($user, $permissionCode, $gate);
         }
 

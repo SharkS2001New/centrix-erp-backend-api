@@ -38,6 +38,8 @@ class MobileAppModuleAccessService
         'intermediaries' => 'intermediary_stock.intermediaries_card.view',
         'my_intermediary_sales' => 'intermediary_stock.my_intermediary_sales_card.view',
         'expiring_products' => 'centrix_as_mobile.expiring_products_card.view',
+        'deliveries' => 'centrix_as_mobile.deliveries_card.view',
+        'settings' => 'centrix_as_mobile.settings_card.view',
     ];
 
     /** @var array<string, string> */
@@ -199,8 +201,23 @@ class MobileAppModuleAccessService
             orgDisabledMessage: 'Spa services are disabled for this organization.',
             userDisabledMessage: 'Your account is not authorized for CentrixAsMobile modules.',
         );
-        $intermediaryEnabled = $isCommerce
-            && filter_var($salesSettings['sales_rep_stock_enabled'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $salesRepStockEnabled = filter_var(
+            $salesSettings['sales_rep_stock_enabled'] ?? false,
+            FILTER_VALIDATE_BOOLEAN,
+        );
+        $intermediaryEnabled = $isCommerce && $salesRepStockEnabled;
+        $deliveriesModule = $this->modulePayload(
+            orgEnabled: $salesRepStockEnabled && (bool) ($sales['org_enabled'] ?? false),
+            userAllowed: (bool) ($sales['user_allowed'] ?? false),
+            orgDisabledMessage: 'Deliveries are disabled for this organization.',
+            userDisabledMessage: 'Your account is not authorized to view deliveries.',
+        );
+        $settingsModule = $this->modulePayload(
+            orgEnabled: true,
+            userAllowed: true,
+            orgDisabledMessage: 'Settings are disabled for this organization.',
+            userDisabledMessage: 'Your account is not authorized to view settings.',
+        );
         $inventorySettings = $gate->moduleSettings('inventory');
         $expiringProductsEnabled = filter_var(
             $inventorySettings['enable_receive_batch_tracking'] ?? false,
@@ -244,6 +261,8 @@ class MobileAppModuleAccessService
             'repayment' => [$repayment, 'Repayments'],
             'intermediaries' => [$intermediariesModule, 'Intermediaries'],
             'my_intermediary_sales' => [$myIntermediarySalesModule, 'My intermediary sales'],
+            'deliveries' => [$deliveriesModule, 'Deliveries'],
+            'settings' => [$settingsModule, 'Settings'],
             'expiring_products' => [
                 $expiringProductsEnabled
                     ? ($homeModules['kitchen_stock'] ?? [])
@@ -271,9 +290,25 @@ class MobileAppModuleAccessService
             $cardPermissions = [];
             foreach (self::HOME_CARD_ACTIONS as $action => $permissionAction) {
                 $code = str_replace('.view', ".{$permissionAction}", $permissionCode);
+                $legacyPermission = match ($key) {
+                    'deliveries' => (bool) ($permissionMap[
+                        "centrix_as_mobile.reprint_card.{$permissionAction}"
+                    ] ?? false),
+                    'settings' => match ($action) {
+                        'read' => $this->permissions->hasPermission($user, 'admin.settings.view', $gate)
+                            || $this->permissions->hasPermission($user, 'admin.settings.edit', $gate)
+                            || $this->permissions->hasPermission($user, 'admin.view', $gate)
+                            || $this->permissions->hasPermission($user, 'admin.manage', $gate),
+                        'update' => $this->permissions->hasPermission($user, 'admin.settings.edit', $gate)
+                            || $this->permissions->hasPermission($user, 'admin.manage', $gate),
+                        default => false,
+                    },
+                    default => false,
+                };
                 $cardPermissions[$action] = $user->is_admin
                     || $user->is_super_admin
-                    || ($permissionMap[$code] ?? false);
+                    || ($permissionMap[$code] ?? false)
+                    || $legacyPermission;
             }
 
             $cards[$key] = [

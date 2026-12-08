@@ -196,8 +196,6 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('carts/{cartId}/payment/mpesa/skip', [MpesaPaymentController::class, 'skipIncomingPayment']);
         Route::delete('carts/{cartId}/payment', [CartOperationsController::class, 'clearCartPayments']);
         Route::post('carts/{cartId}/checkout', [CheckoutController::class, 'fromCart']);
-        Route::get('delivery-orders', [\App\Http\Controllers\Api\V1\Operations\DeliveryOrderController::class, 'index']);
-        Route::post('delivery-orders/{saleId}/process', [\App\Http\Controllers\Api\V1\Operations\DeliveryOrderController::class, 'process']);
         Route::post('carts/{cartId}/checkout-quote', [CheckoutController::class, 'quoteFromCart']);
         Route::post('order-numbers/reserve', [\App\Http\Controllers\Api\V1\Operations\OrderNumberReserveController::class, 'reserve']);
         Route::post('orders/{saleId}/restore-to-cart', [CartOperationsController::class, 'restoreHeldOrder']);

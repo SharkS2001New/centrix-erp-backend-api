@@ -90,6 +90,8 @@ return [
                 'reports_card' => ['label' => 'Reports card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'repayment_card' => ['label' => 'Repayments card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'expiring_products_card' => ['label' => 'Expiring products card', 'actions' => ['view']],
+                'deliveries_card' => ['label' => 'Deliveries card', 'actions' => ['view', 'edit']],
+                'settings_card' => ['label' => 'Settings card', 'actions' => ['view', 'edit']],
             ],
         ],
         'intermediary_stock' => [

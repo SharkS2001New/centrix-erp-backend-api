@@ -1873,6 +1873,7 @@ Route::prefix('v1')->group(function () {
             Route::post('remittances', [IntermediarySettlementController::class, 'recordRemittance'])
                 ->middleware('erp.permission:inventory.manage');
             Route::get('balances', [SalesRepStockAllocationController::class, 'balances']);
+            Route::get('pos-balances', [SalesRepStockAllocationController::class, 'posBalances']);
             Route::get('movements', [SalesRepStockAllocationController::class, 'movements']);
             Route::get('serialized-movements', [SalesRepStockAllocationController::class, 'serializedMovements']);
             Route::get('serialized-export', [SerializedInventoryController::class, 'exportAllocatedToRep']);
@@ -1887,6 +1888,11 @@ Route::prefix('v1')->group(function () {
             Route::post('{allocationId}/release', [SalesRepStockAllocationController::class, 'release'])
                 ->middleware('erp.permission:inventory.manage');
         });
+
+        Route::get('sales/delivery-orders', [\App\Http\Controllers\Api\V1\Operations\DeliveryOrderController::class, 'index'])
+            ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.deliveries_card.view');
+        Route::post('sales/delivery-orders/{saleId}/process', [\App\Http\Controllers\Api\V1\Operations\DeliveryOrderController::class, 'process'])
+            ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.deliveries_card.edit');
 
         Route::middleware(['erp.module:sales.backend,sales.pos,hospitality.bar_pos'])->group(function () {
             Route::apiResource('sales', SaleController::class)
