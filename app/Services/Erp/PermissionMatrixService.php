@@ -7,6 +7,7 @@ use App\Models\Role;
 use App\Services\Auth\PermissionCatalog;
 use App\Services\Platform\PackageFeatureCatalog;
 use App\Support\ShopDebtorsPermissions;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
@@ -73,11 +74,45 @@ class PermissionMatrixService
     public static function ensureCached(): void
     {
         $key = 'erp:permission_matrix:ensure_done:'.self::registryCacheVersion();
-        Cache::remember($key, 86400 * 7, function () {
-            self::ensure();
 
-            return true;
-        });
+        // Fast path: the heavy grant/permission build has already run for this
+        // registry version. Avoids taking a lock on every warm request.
+        if (Cache::get($key)) {
+            return;
+        }
+
+        // Single-flight: ensure() runs ~15 sequential grant/permission mutations
+        // and is expensive on a cold registry version. With multiple app replicas
+        // sharing one cache store, concurrent first-requests would otherwise all
+        // run ensure() at once (remote insert storms). Serialize so exactly one
+        // process builds while the rest wait for it.
+        //
+        // $lock lease (300s) must exceed the worst observed ensure() runtime;
+        // Laravel locks do not auto-renew. block() waits up to 30s for the holder.
+        $lock = Cache::lock($key.':lock', 300);
+
+        try {
+            $lock->block(30, function () use ($key) {
+                // Re-check inside the lock: the holder that just released it may
+                // have completed the build, so waiters must not rebuild.
+                Cache::remember($key, 86400 * 7, function () {
+                    self::ensure();
+
+                    return true;
+                });
+            });
+        } catch (LockTimeoutException $e) {
+            // Could not acquire the lock within the wait window. If another
+            // process finished the build meanwhile, we are done. Otherwise do
+            // NOT build or cache a partial/incomplete result here — surface the
+            // contention so the caller retries rather than serving half-applied
+            // grants.
+            if (Cache::get($key)) {
+                return;
+            }
+
+            throw $e;
+        }
     }
 
     /**
@@ -138,15 +173,19 @@ class PermissionMatrixService
             // Without this, hotel tenants only see Administration after the is_admin
             // least-privilege change (operational access comes from the role matrix).
             self::ensureAdministratorIndustryCatalogPermissions();
-        } finally {
-            self::$ensuring = false;
+
             // Mark ensureCached() satisfied so read paths (matrix / role sync payload)
             // do not re-run role-grant migrations and undo an intentional sync.
+            // Written ONLY on full success: if any helper above throws, the marker
+            // stays absent so the next caller retries instead of caching a
+            // partially-applied grant build as done.
             Cache::put(
                 'erp:permission_matrix:ensure_done:'.self::registryCacheVersion(),
                 true,
                 86400 * 7,
             );
+        } finally {
+            self::$ensuring = false;
             // ensure() mutates `permissions` and `role_permissions`. Flush the
             // request-scoped catalog so later reads in the same request/process
             // see the new rows. In a finally so a partial failure can't leave
