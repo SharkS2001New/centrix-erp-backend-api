@@ -232,4 +232,104 @@ class IntermediarySettlementTest extends TestCase
             'amount' => 1,
         ])->assertForbidden();
     }
+
+    public function test_statement_uses_historical_dates_for_sales_and_held_stock(): void
+    {
+        $issueDate = now()->subDays(12)->setTime(8, 0);
+        $saleDate = now()->subDays(11)->setTime(9, 0);
+        $returnDate = now()->subDays(2)->setTime(10, 0);
+        $allocationId = DB::table('sales_rep_stock_allocations')->insertGetId([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'user_id' => $this->intermediary->id,
+            'remaining_quantity' => 3,
+            'created_at' => $issueDate,
+            'updated_at' => $returnDate,
+        ]);
+        $saleId = DB::table('sales')->insertGetId([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'order_num' => random_int(800000, 899999),
+            'channel' => 'pos',
+            'status' => 'completed',
+            'order_total' => 60,
+            'amount_paid' => 60,
+            'total_vat' => 0,
+            'cashier_id' => $this->intermediary->id,
+            'archived' => 0,
+            'effective_sale_date' => $saleDate->toDateString(),
+            'completed_at' => $saleDate,
+            'created_at' => $saleDate,
+        ]);
+        $factor = (float) DB::table('uoms')
+            ->where('id', $this->product->unit_id)
+            ->value('conversion_factor');
+        $factor = $factor > 0 ? $factor : 1;
+        DB::table('sale_items')->insert([
+            'sale_id' => $saleId,
+            'product_code' => $this->product->product_code,
+            'line_no' => 1,
+            'quantity' => $factor * 3,
+            'selling_price' => 20,
+            'discount_given' => 0,
+            'product_vat' => 0,
+            'amount' => 60,
+        ]);
+
+        foreach ([
+            ['allocation', 8, $issueDate, null],
+            ['sale_debit', -3, $saleDate, $saleId],
+            ['release', -2, $returnDate, null],
+        ] as [$type, $quantity, $date, $movementSaleId]) {
+            DB::table('sales_rep_stock_allocation_movements')->insert([
+                'allocation_id' => $allocationId,
+                'organization_id' => $this->admin->organization_id,
+                'branch_id' => $this->branchId,
+                'product_code' => $this->product->product_code,
+                'stock_location' => 'shop',
+                'user_id' => $this->intermediary->id,
+                'movement_type' => $type,
+                'quantity_change' => $quantity,
+                'sale_id' => $movementSaleId,
+                'created_by' => $this->admin->id,
+                'created_at' => $date,
+            ]);
+        }
+
+        $statement = $this->getJson(
+            '/api/v1/sales/rep-stock-allocations/statement?'.http_build_query([
+                'branch_id' => $this->branchId,
+                'user_id' => $this->intermediary->id,
+                'from_date' => $issueDate->toDateString(),
+                'to_date' => $saleDate->toDateString(),
+            ]),
+        )->assertOk()
+            ->assertJsonPath('summary.retail_sales_total', 60)
+            ->assertJsonPath('summary.held_quantity_at_period_end', 5)
+            ->assertJsonPath('held_stock_as_of.0.product_code', $this->product->product_code)
+            ->assertJsonPath('held_stock_as_of.0.quantity', 5);
+
+        $this->assertSame(
+            ['sale', 'stock_issue'],
+            collect($statement->json('lines'))
+                ->pluck('activity_type')
+                ->sort()
+                ->values()
+                ->all(),
+        );
+
+        $returnStatement = $this->getJson(
+            '/api/v1/sales/rep-stock-allocations/statement?'.http_build_query([
+                'branch_id' => $this->branchId,
+                'user_id' => $this->intermediary->id,
+                'from_date' => $returnDate->toDateString(),
+                'to_date' => $returnDate->toDateString(),
+            ]),
+        )->assertOk()
+            ->assertJsonPath('summary.held_quantity_at_period_end', 3)
+            ->assertJsonPath('held_stock_as_of.0.quantity', 3)
+            ->assertJsonPath('lines.0.activity_type', 'stock_return');
+    }
 }

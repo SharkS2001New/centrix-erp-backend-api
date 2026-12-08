@@ -82,6 +82,59 @@ class ProductStyleCatalogueService
     }
 
     /**
+     * Add imported labels to the organization's active size options.
+     *
+     * @param  list<string>  $labels
+     */
+    public function ensureSizeOptions(Organization $org, array $labels, ?User $actor = null): void
+    {
+        if (! $this->isStyleSizeMode($org)) {
+            return;
+        }
+
+        $labelsByKey = [];
+        foreach ($labels as $label) {
+            $label = trim($label);
+            if ($label === '' || mb_strlen($label) > 40) {
+                continue;
+            }
+
+            $labelsByKey[mb_strtolower($label)] ??= $label;
+        }
+        if ($labelsByKey === []) {
+            return;
+        }
+
+        DB::transaction(function () use ($org, $labelsByKey, $actor): void {
+            $sizes = ProductSize::query()
+                ->where('organization_id', $org->id)
+                ->lockForUpdate()
+                ->get(['size_label', 'sort_order']);
+            $existingLabels = [];
+            foreach ($sizes as $size) {
+                $existingLabels[mb_strtolower(trim($size->size_label))] = true;
+            }
+            $sortOrder = (int) $sizes->max('sort_order');
+
+            foreach ($labelsByKey as $key => $label) {
+                if (isset($existingLabels[$key])) {
+                    continue;
+                }
+
+                $sortOrder += 10;
+                ProductSize::query()->create([
+                    'organization_id' => $org->id,
+                    'size_label' => $label,
+                    'sort_order' => $sortOrder,
+                    'is_active' => true,
+                    'created_by' => $actor?->id,
+                ]);
+                $existingLabels[$key] = true;
+            }
+        });
+    }
+
+    /**
      * Active org size labels ordered for style form chips.
      *
      * Steady-state path is one indexed SELECT. Seed only when the org has zero size rows.

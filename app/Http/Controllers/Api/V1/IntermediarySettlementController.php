@@ -307,7 +307,13 @@ class IntermediarySettlementController extends Controller
             })
             ->where('m.organization_id', $organizationId)
             ->where('m.user_id', $userId)
-            ->whereIn('m.movement_type', ['allocation', 'release', 'sale_reversal'])
+            ->whereIn('m.movement_type', [
+                'allocation',
+                'release',
+                'sale_reversal',
+                'transfer_in',
+                'transfer_out',
+            ])
             ->when($branchId !== null, fn ($query) => $query->where('m.branch_id', $branchId))
             ->whereDate('m.created_at', '>=', $from)
             ->whereDate('m.created_at', '<=', $to)
@@ -330,13 +336,17 @@ class IntermediarySettlementController extends Controller
             $type = match ($movement->movement_type) {
                 'allocation' => 'stock_issue',
                 'release' => 'stock_return',
-                default => 'sale_stock_reversal',
+                'sale_reversal' => 'sale_stock_reversal',
+                'transfer_in' => 'stock_transfer_in',
+                default => 'stock_transfer_out',
             };
             $product = $movement->product_name ?: $movement->product_code;
             $description = match ($type) {
                 'stock_issue' => 'Stock issued: '.$product,
                 'stock_return' => 'Stock returned: '.$product,
-                default => 'Sale stock restored: '.$product,
+                'sale_stock_reversal' => 'Sale stock restored: '.$product,
+                'stock_transfer_in' => 'Stock received from another intermediary: '.$product,
+                default => 'Stock transferred to another intermediary: '.$product,
             };
             $reasonLabel = match ($movement->return_reason) {
                 'wrong_item' => 'Wrong item',
@@ -409,6 +419,13 @@ class IntermediarySettlementController extends Controller
         }
         unset($line);
 
+        $heldStockAsOf = $this->heldStockAsOfDate(
+            $organizationId,
+            $userId,
+            $branchId,
+            $to,
+        );
+
         return response()->json([
             'intermediary' => [
                 'user_id' => (int) $intermediary->id,
@@ -430,9 +447,63 @@ class IntermediarySettlementController extends Controller
                 'remittances_total' => round($remittedTotal, 2),
                 'closing_balance' => round($openingBalance + $transferTotal - $remittedTotal, 2),
                 'estimated_sale_count' => $estimatedSales,
+                'held_quantity_at_period_end' => round(
+                    (float) collect($heldStockAsOf)->sum('quantity'),
+                    4,
+                ),
             ],
+            'held_stock_as_of' => $heldStockAsOf,
             'lines' => $lines,
         ]);
+    }
+
+    /**
+     * Reconstruct the intermediary's unsold holdings at the selected period end.
+     *
+     * @return list<array{product_code: string, product_name: ?string, stock_location: string, quantity: float}>
+     */
+    private function heldStockAsOfDate(
+        int $organizationId,
+        int $userId,
+        ?int $branchId,
+        string $toDate,
+    ): array {
+        return DB::table('sales_rep_stock_allocation_movements as m')
+            ->leftJoin('products as p', function ($join) {
+                $join->on('p.organization_id', '=', 'm.organization_id')
+                    ->whereRaw('BINARY p.product_code = BINARY m.product_code');
+            })
+            ->where('m.organization_id', $organizationId)
+            ->where('m.user_id', $userId)
+            ->when($branchId !== null, fn ($query) => $query->where('m.branch_id', $branchId))
+            ->whereIn('m.movement_type', [
+                'allocation',
+                'release',
+                'sale_debit',
+                'sale_reversal',
+                'transfer_in',
+                'transfer_out',
+            ])
+            ->whereDate('m.created_at', '<=', $toDate)
+            ->groupBy('m.product_code', 'm.stock_location', 'p.product_name')
+            ->select([
+                'm.product_code',
+                'm.stock_location',
+                'p.product_name',
+            ])
+            ->selectRaw('COALESCE(SUM(m.quantity_change), 0) as quantity')
+            ->havingRaw('SUM(m.quantity_change) > 0.0001')
+            ->orderBy('p.product_name')
+            ->orderBy('m.product_code')
+            ->get()
+            ->map(static fn ($row) => [
+                'product_code' => (string) $row->product_code,
+                'product_name' => $row->product_name,
+                'stock_location' => (string) $row->stock_location,
+                'quantity' => round((float) $row->quantity, 4),
+            ])
+            ->values()
+            ->all();
     }
 
     public function remittances(Request $request)

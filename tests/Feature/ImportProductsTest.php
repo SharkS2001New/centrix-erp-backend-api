@@ -6,8 +6,10 @@ use App\Jobs\ImportProductsJob;
 use App\Models\BackgroundTask;
 use App\Models\Branch;
 use App\Models\Category;
+use App\Models\CurrentStock;
 use App\Models\Organization;
 use App\Models\Product;
+use App\Models\ProductSize;
 use App\Models\SubCategory;
 use App\Models\Uom;
 use App\Models\User;
@@ -282,6 +284,14 @@ class ImportProductsTest extends TestCase
         $org->forceFill(['product_catalogue_mode' => 'style_size'])->save();
 
         try {
+            ProductSize::query()->create([
+                'organization_id' => $organizationId,
+                'size_label' => '24',
+                'sort_order' => 10,
+                'is_active' => true,
+                'created_by' => $admin->id,
+            ]);
+
             $task = BackgroundTask::createPending('product_import', $organizationId, (int) $admin->id, [
                 'rows' => [
                     [
@@ -305,6 +315,30 @@ class ImportProductsTest extends TestCase
                         'measure_name' => $uom->full_name,
                         'unit_price' => 2500,
                         'stock_in_shop' => 5,
+                        'catalog_scope' => 'branch',
+                        'branch_id' => (int) $admin->branch_id,
+                    ],
+                    [
+                        'product_name' => 'T shirts',
+                        'size_label' => '4 yrs',
+                        'style_code' => 'TSHIRT',
+                        'category_name' => $category->category_name,
+                        'subcategory_name' => $subcategory->subcategory_name,
+                        'measure_name' => $uom->full_name,
+                        'unit_price' => 1200,
+                        'catalog_scope' => 'branch',
+                        'branch_id' => (int) $admin->branch_id,
+                    ],
+                    [
+                        'product_name' => 'Track suits',
+                        'size_label' => '22, 24',
+                        'style_code' => 'TRACK',
+                        'category_name' => $category->category_name,
+                        'subcategory_name' => $subcategory->subcategory_name,
+                        'measure_name' => $uom->full_name,
+                        'unit_price' => 3200,
+                        'stock_in_shop' => 2,
+                        'stock_in_store' => 3,
                         'catalog_scope' => 'branch',
                         'branch_id' => (int) $admin->branch_id,
                     ],
@@ -336,9 +370,30 @@ class ImportProductsTest extends TestCase
 
             $task->refresh();
             $this->assertSame('completed', $task->status, json_encode($task->result));
-            $this->assertSame(2, $task->result['created'] ?? null);
+            $this->assertSame(5, $task->result['created'] ?? null);
             $this->assertSame(1, $task->result['skipped'] ?? null);
             $this->assertSame(1, $task->result['failed'] ?? null);
+            $this->assertSame(
+                1,
+                ProductSize::query()
+                    ->where('organization_id', $organizationId)
+                    ->where('size_label', '24')
+                    ->count(),
+            );
+            $this->assertTrue(
+                ProductSize::query()
+                    ->where('organization_id', $organizationId)
+                    ->where('size_label', '4 yrs')
+                    ->where('is_active', true)
+                    ->exists(),
+            );
+            $this->assertTrue(
+                ProductSize::query()
+                    ->where('organization_id', $organizationId)
+                    ->where('size_label', '22')
+                    ->where('is_active', true)
+                    ->exists(),
+            );
 
             $size24 = Product::query()
                 ->where('organization_id', $organizationId)
@@ -357,6 +412,15 @@ class ImportProductsTest extends TestCase
             $this->assertSame('FLEECE', $size26->style_code);
             $this->assertSame(2500.0, (float) $size24->unit_price);
             $this->assertSame(2500.0, (float) $size26->unit_price);
+
+            foreach (['TRACK-22', 'TRACK-24'] as $productCode) {
+                $stock = CurrentStock::query()
+                    ->where('product_code', $productCode)
+                    ->where('branch_id', $admin->branch_id)
+                    ->firstOrFail();
+                $this->assertSame(2.0, (float) $stock->shop_quantity);
+                $this->assertSame(3.0, (float) $stock->store_quantity);
+            }
 
             $this->assertSame(
                 2,

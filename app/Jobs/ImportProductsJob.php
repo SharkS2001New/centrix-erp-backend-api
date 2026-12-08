@@ -61,6 +61,20 @@ class ImportProductsJob implements ShouldQueue
             $organization = Organization::query()->findOrFail($organizationId);
             $styles = app(ProductStyleCatalogueService::class);
             $styleSizeCatalogue = $styles->isStyleSizeMode($organization);
+            if ($styleSizeCatalogue) {
+                $rows = $this->expandStyleSizeRows($rows);
+                $sizeLabels = [];
+                foreach ($rows as $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+                    $size = trim((string) ($row['size_label'] ?? $row['size'] ?? $row['Size'] ?? ''));
+                    if ($size !== '') {
+                        $sizeLabels[] = $size;
+                    }
+                }
+                $styles->ensureSizeOptions($organization, $sizeLabels, $user);
+            }
             $hospitality = IndustryRegistry::industryForProfile(
                 (string) ($organization->deployment_profile ?? ''),
             ) === 'hospitality';
@@ -390,10 +404,66 @@ class ImportProductsJob implements ShouldQueue
         $body['style_code'] = $styleCode;
         $body['size_label'] = $size;
         if (trim((string) ($body['product_code'] ?? '')) === '') {
-            $body['product_code'] = $styles->skuForSize($styleCode, $size);
+            $skuPrefix = trim((string) ($row['size_sku_prefix'] ?? ''));
+            $body['product_code'] = $styles->skuForSize(
+                $skuPrefix !== '' ? $skuPrefix : $styleCode,
+                $size,
+            );
         }
 
         return $body;
+    }
+
+    /**
+     * Expand delimited size cells into one import row per size.
+     *
+     * @param  list<mixed>  $rows
+     * @return list<mixed>
+     */
+    protected function expandStyleSizeRows(array $rows): array
+    {
+        $expanded = [];
+        foreach ($rows as $row) {
+            if (! is_array($row)) {
+                $expanded[] = $row;
+
+                continue;
+            }
+
+            $rawSize = (string) ($row['size_label'] ?? $row['size'] ?? $row['Size'] ?? '');
+            $parts = preg_split('/[,;|]/u', $rawSize) ?: [$rawSize];
+            $sizes = [];
+            foreach ($parts as $part) {
+                $size = trim($part);
+                $key = strtoupper($size);
+                if ($size !== '' && ! isset($sizes[$key])) {
+                    $sizes[$key] = $size;
+                }
+            }
+
+            if (count($sizes) < 2) {
+                if ($sizes !== []) {
+                    $row['size_label'] = reset($sizes);
+                }
+                $expanded[] = $row;
+
+                continue;
+            }
+
+            $productCode = trim((string) ($row['product_code'] ?? ''));
+            foreach ($sizes as $size) {
+                $sizeRow = $row;
+                $sizeRow['size_label'] = $size;
+                if ($productCode !== '') {
+                    $sizeRow['product_code'] = '';
+                    $sizeRow['product_code_prefix'] ??= $productCode;
+                    $sizeRow['size_sku_prefix'] = $productCode;
+                }
+                $expanded[] = $sizeRow;
+            }
+        }
+
+        return $expanded;
     }
 
     /** @param array<string, mixed> $row
