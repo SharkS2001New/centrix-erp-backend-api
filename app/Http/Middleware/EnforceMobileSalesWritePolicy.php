@@ -211,7 +211,16 @@ class EnforceMobileSalesWritePolicy
                 ], true)
                 && (int) $request->query('user_id') === (int) $user->getKey();
 
-            return $isOwnStatement ? ['my_intermediary_sales'] : ['intermediaries'];
+            // Anyone who can sell may see their own gain and balance on the home card.
+            if ($isOwnStatement && $path === 'sales/rep-stock-allocations/settlement-summary') {
+                return ['my_intermediary_sales', 'sales', 'end_of_day'];
+            }
+
+            if (! $isOwnStatement) {
+                return ['intermediaries'];
+            }
+
+            return ['my_intermediary_sales'];
         }
 
         if (preg_match('#^inventory/expiring-batches(?:/|$)#', $path) === 1) {
@@ -274,6 +283,11 @@ class EnforceMobileSalesWritePolicy
 
         if (preg_match('#^suppliers/[^/]+/payments(?:/|$)#', $path) === 1) {
             return ['purchases'];
+        }
+
+        // POS product listing bypasses products card permission check when for_pos is set
+        if ($path === 'products' && $this->isSafeMethod($request) && $request->query('for_pos')) {
+            return null;
         }
 
         if ($this->hasPrefix($path, ['products', 'categories', 'uoms', 'retail-package-settings', 'serialized-inventory'])) {

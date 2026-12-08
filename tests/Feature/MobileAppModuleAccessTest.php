@@ -130,6 +130,13 @@ class MobileAppModuleAccessTest extends TestCase
             ->assertForbidden();
         $this->withToken($repToken)->getJson('/api/v1/sales/rep-stock-allocations/balances?user_id='.$rep->id)
             ->assertForbidden();
+        $summary = $this->withToken($repToken)
+            ->getJson('/api/v1/sales/rep-stock-allocations/settlement-summary?user_id='.$rep->id)
+            ->assertOk()->json('data');
+        $this->assertSame([$rep->id], array_column($summary, 'user_id'));
+        $this->withToken($repToken)
+            ->getJson('/api/v1/sales/rep-stock-allocations/settlement-summary?user_id='.$other->id)
+            ->assertForbidden();
         $catalog = $this->withToken($repToken)->getJson('/api/v1/products?include_out_of_stock=1&per_page=50')
             ->assertOk()->json('data');
         $this->assertContains($products[0]->product_code, collect($catalog)->pluck('product_code')->all());
@@ -248,9 +255,10 @@ class MobileAppModuleAccessTest extends TestCase
             'login_channel' => 'centrix_as_mobile',
         ])->assertOk();
 
-        $productResponse = $this->withToken($login->json('token'))
-            ->getJson('/api/v1/products');
-        $this->assertSame(200, $productResponse->status(), $productResponse->getContent());
+        $user->forceFill(['must_change_pin' => false])->save();
+        $this->withToken($login->json('token'))
+            ->getJson('/api/v1/products')
+            ->assertOk();
     }
 
     public function test_settings_and_deliveries_cards_use_role_permissions(): void
@@ -319,6 +327,74 @@ class MobileAppModuleAccessTest extends TestCase
             $this->assertTrue($payload['home_cards'][$card]['permissions']['read']);
             $this->assertTrue($payload['home_cards'][$card]['permissions']['update']);
         }
+
+        $legacyRole = Role::query()->create([
+            'role_name' => 'Legacy Settings and Deliveries '.uniqid(),
+            'scope' => 'branch',
+            'is_active' => true,
+        ]);
+        $legacyPermissionIds = Permission::query()
+            ->whereIn('permission_code', [
+                'centrix_as_mobile.app.access',
+                'centrix_as_mobile.reprint_card.view',
+                'admin.settings.view',
+                'centrix_as_mobile.end_of_day_card.view',
+            ])
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $this->assertCount(4, $legacyPermissionIds);
+        foreach ($legacyPermissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $legacyRole->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
+
+        $legacyUser = User::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $legacyRole->id,
+            'username' => 'legacy_settings_deliveries_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Legacy Settings and Deliveries User',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['centrix_as_mobile'],
+            'must_change_pin' => false,
+        ]);
+        $legacyGate = app(ErpContext::class)->gateForUser($legacyUser);
+        $legacyPayload = app(MobileAppModuleAccessService::class)
+            ->capabilitiesForUser($legacyUser, $legacyGate);
+        $this->assertTrue($legacyPayload['home_cards']['deliveries']['accessible']);
+        $this->assertTrue($legacyPayload['home_cards']['deliveries']['permissions']['read']);
+        $this->assertFalse($legacyPayload['home_cards']['deliveries']['permissions']['update']);
+        $this->assertTrue($legacyPayload['home_cards']['settings']['accessible']);
+        $this->assertTrue($legacyPayload['home_cards']['settings']['permissions']['read']);
+        $this->assertFalse($legacyPayload['home_cards']['settings']['permissions']['update']);
+        $this->assertTrue($legacyPayload['home_cards']['end_of_day']['accessible']);
+
+        $token = $legacyUser->createToken('delivery permissions', ['*']);
+        $token->accessToken->forceFill([
+            'organization_id' => $org->id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+        $this->withToken($token->plainTextToken)
+            ->getJson('/api/v1/sales/delivery-orders')
+            ->assertOk();
+        $this->withToken($token->plainTextToken)
+            ->postJson('/api/v1/sales/delivery-orders/1/process', [])
+            ->assertForbidden()
+            ->assertJsonPath('code', 'mobile_card_permission_required');
+        $selfSummary = $this->withToken($token->plainTextToken)
+            ->getJson('/api/v1/sales/rep-stock-allocations/settlement-summary?user_id='.$legacyUser->id);
+        $this->assertSame(200, $selfSummary->status(), $selfSummary->getContent());
+        $selfSummary->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.user_id', $legacyUser->id);
+        $this->withToken($token->plainTextToken)
+            ->getJson('/api/v1/sales/rep-stock-allocations/settlement-summary')
+            ->assertForbidden()
+            ->assertJsonPath('card', 'intermediaries');
     }
 
     public function test_intermediary_cards_are_role_controlled_and_commerce_only(): void
