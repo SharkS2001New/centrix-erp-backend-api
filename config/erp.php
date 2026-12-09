@@ -661,6 +661,8 @@ return [
                 'customers' => true,
                 'reports' => true,
                 'repayment' => true,
+                'intermediaries' => true,
+                'my_intermediary_sales' => true,
             ],
             'as_mobile_auto_generate_product_code' => true,
             // Off by default — Platform enables per org when catalogue photos are needed.

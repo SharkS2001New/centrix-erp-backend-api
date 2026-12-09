@@ -390,6 +390,8 @@ class PlatformOrganizationSettingsTest extends TestCase
                     'reports' => false,
                     'returns' => false,
                     'debtors' => false,
+                    'intermediaries' => false,
+                    'my_intermediary_sales' => false,
                 ],
                 'as_mobile_auto_generate_product_code' => false,
                 'as_mobile_legacy_pos_mode' => true,
@@ -405,6 +407,8 @@ class PlatformOrganizationSettingsTest extends TestCase
             ->assertJsonPath('sales_platform.as_mobile_home_cards.reports', false)
             ->assertJsonPath('sales_platform.as_mobile_home_cards.returns', false)
             ->assertJsonPath('sales_platform.as_mobile_home_cards.debtors', false)
+            ->assertJsonPath('sales_platform.as_mobile_home_cards.intermediaries', false)
+            ->assertJsonPath('sales_platform.as_mobile_home_cards.my_intermediary_sales', false)
             ->assertJsonPath('sales_platform.as_mobile_auto_generate_product_code', false)
             ->assertJsonPath('sales_platform.as_mobile_legacy_pos_mode', true)
             ->assertJsonPath('sales_platform.as_mobile_show_order_items_by_line', false)
@@ -419,6 +423,8 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['reports'] ?? true));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['returns'] ?? true));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['debtors'] ?? true));
+        $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['intermediaries'] ?? true));
+        $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['my_intermediary_sales'] ?? true));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_auto_generate_product_code'] ?? true));
         $this->assertTrue((bool) ($org->module_settings['sales']['as_mobile_legacy_pos_mode'] ?? false));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_show_order_items_by_line'] ?? true));

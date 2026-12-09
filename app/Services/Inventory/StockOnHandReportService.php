@@ -51,7 +51,7 @@ class StockOnHandReportService
         }
 
         $repStockEnabled = $user !== null && $this->repStock->enabledFor($user);
-        $canManageRepStock = $repStockEnabled && $this->repStock->canManageAllocations($user);
+        $canManageRepStock = $repStockEnabled && $this->repStock->sellsFromUnassignedPool($user);
         $includeRepAllocated = $canManageRepStock && $request->boolean('include_rep_allocated');
 
         // Managers see branch on-hand and allocations; reps see only assigned stock.

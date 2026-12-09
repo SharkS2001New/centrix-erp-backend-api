@@ -85,7 +85,12 @@ class MobileAppModuleAccessTest extends TestCase
         ]);
         $products = Product::query()->where('organization_id', $org->id)->limit(2)->get();
         $this->assertCount(2, $products);
-        foreach ([[$rep, $products[0], 3], [$other, $products[0], 5], [$other, $products[1], 7]] as [$owner, $product, $quantity]) {
+        foreach ([
+            [$rep, $products[0], 3],
+            [$other, $products[0], 5],
+            [$other, $products[1], 7],
+            [$manager, $products[0], 2],
+        ] as [$owner, $product, $quantity]) {
             SalesRepStockAllocation::create([
                 'organization_id' => $org->id,
                 'branch_id' => $admin->branch_id,
@@ -137,6 +142,7 @@ class MobileAppModuleAccessTest extends TestCase
         $this->withToken($repToken)
             ->getJson('/api/v1/sales/rep-stock-allocations/settlement-summary?user_id='.$other->id)
             ->assertForbidden();
+        app('auth')->forgetGuards();
         $catalog = $this->withToken($repToken)->getJson('/api/v1/products?include_out_of_stock=1&per_page=50')
             ->assertOk()->json('data');
         $this->assertContains($products[0]->product_code, collect($catalog)->pluck('product_code')->all());
@@ -144,8 +150,9 @@ class MobileAppModuleAccessTest extends TestCase
 
         app('auth')->forgetGuards();
         $managerRows = $this->withToken($tokenFor($manager))->getJson($url)->assertOk()->json('data');
-        $this->assertCount(2, $managerRows);
-        $this->assertEquals(8, collect($managerRows)->firstWhere('product_code', $products[0]->product_code)['remaining_quantity']);
+        $this->assertCount(1, $managerRows);
+        $this->assertSame($products[0]->product_code, $managerRows[0]['product_code']);
+        $this->assertEquals(2, $managerRows[0]['remaining_quantity']);
         $this->assertArrayNotHasKey('user_id', $managerRows[0]);
         app('auth')->forgetGuards();
         $this->withToken($tokenFor($other))->getJson($url)->assertForbidden();
@@ -424,7 +431,6 @@ class MobileAppModuleAccessTest extends TestCase
             'intermediary_stock.intermediaries_card.create',
             'intermediary_stock.intermediaries_card.edit',
             'intermediary_stock.my_intermediary_sales_card.view',
-            'inventory.manage',
         ];
         $permissionIds = Permission::query()
             ->whereIn('permission_code', $codes)
@@ -436,7 +442,7 @@ class MobileAppModuleAccessTest extends TestCase
             'scope' => 'branch',
             'is_active' => true,
         ]);
-        foreach (array_slice($codes, 0, 4) + [5 => $codes[5]] as $code) {
+        foreach (array_slice($codes, 0, 4) as $code) {
             DB::table('role_permissions')->insert([
                 'role_id' => $managerRole->id,
                 'permission_id' => $permissionIds[$code],
@@ -515,6 +521,20 @@ class MobileAppModuleAccessTest extends TestCase
                 'branch_id' => $admin->branch_id,
             ]))
             ->assertOk();
+
+        $settings['sales']['as_mobile_home_cards'] = [
+            'intermediaries' => false,
+            'my_intermediary_sales' => false,
+        ];
+        $org->forceFill(['module_settings' => $settings])->save();
+        $hiddenCards = $service->capabilitiesForUser(
+            $manager,
+            new CapabilityGate($org->fresh()),
+        )['home_cards'];
+        $this->assertFalse($hiddenCards['intermediaries']['org_enabled']);
+        $this->assertFalse($hiddenCards['intermediaries']['accessible']);
+        $this->assertFalse($hiddenCards['my_intermediary_sales']['org_enabled']);
+        $this->assertFalse($hiddenCards['my_intermediary_sales']['accessible']);
 
         $restrictedRole = Role::query()->create([
             'role_name' => 'AS mobile without intermediary card '.uniqid(),

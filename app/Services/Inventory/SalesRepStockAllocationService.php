@@ -38,7 +38,6 @@ class SalesRepStockAllocationService
 
     public function canManageAllocations(User $user): bool
     {
-        // A mobile card grants route access, not authority to manage others' stock.
         return $this->isOrganizationAdmin($user)
             || app(UserPermissionService::class)->hasPermission(
                 $user,
@@ -48,13 +47,39 @@ class SalesRepStockAllocationService
             );
     }
 
+    public function canPerformIntermediaryAction(User $user, string $action): bool
+    {
+        if ($this->canManageAllocations($user)) {
+            return true;
+        }
+
+        $permissionCode = match ($action) {
+            'view' => 'intermediary_stock.intermediaries_card.view',
+            'create' => 'intermediary_stock.intermediaries_card.create',
+            'edit' => 'intermediary_stock.intermediaries_card.edit',
+            default => null,
+        };
+        if ($permissionCode === null || ! $this->enabledFor($user)) {
+            return false;
+        }
+
+        return app(UserPermissionService::class)->hasPermission(
+            $user,
+            $permissionCode,
+            $this->erp->gateForUser($user),
+        );
+    }
+
     /**
      * Admins and intermediary stock managers sell from the unassigned pool
      * (physical − held). They do not need stock allocated to themselves.
      */
     public function sellsFromUnassignedPool(User $user): bool
     {
-        return $this->canManageAllocations($user);
+        return $this->canManageAllocations($user)
+            || $this->canPerformIntermediaryAction($user, 'view')
+            && $this->canPerformIntermediaryAction($user, 'create')
+            && $this->canPerformIntermediaryAction($user, 'edit');
     }
 
     public function canSellOnBehalfOfRep(User $user): bool
@@ -85,24 +110,12 @@ class SalesRepStockAllocationService
 
     public function assignedProductsOnlyEnabledFor(User $user): bool
     {
-        if (
-            $this->isOrganizationAdmin($user)
-            || (bool) $user->is_super_admin
-            || $this->canManageAllocations($user)
-        ) {
+        if ($this->isOrganizationAdmin($user) || (bool) $user->is_super_admin) {
             return false;
         }
 
         $sales = $this->erp->gateForUser($user)->moduleSettings('sales');
-        if (! (bool) ($sales['sales_rep_stock_enabled'] ?? false)) {
-            return false;
-        }
-
-        if ($this->canSellOnBehalfOfRep($user)) {
-            return false;
-        }
-
-        return true;
+        return (bool) ($sales['sales_rep_stock_enabled'] ?? false);
     }
 
     /**
@@ -506,6 +519,8 @@ class SalesRepStockAllocationService
         if ($codes === []) {
             return [];
         }
+        $assignedProductsOnly = $this->assignedProductsOnlyEnabledFor($user);
+        $usesUnassignedPool = ! $assignedProductsOnly && $this->sellsFromUnassignedPool($user);
 
         $branchIds = $branchId
             ? [$branchId]
@@ -522,7 +537,7 @@ class SalesRepStockAllocationService
             ->whereIn('branch_id', $branchIds)
             ->whereIn('product_code', $codes)
             ->when(
-                ! $this->sellsFromUnassignedPool($user),
+                ! $usesUnassignedPool,
                 fn (Builder $query) => $query->where('user_id', $user->id),
             )
             ->groupBy('product_code', 'stock_location')
@@ -537,7 +552,7 @@ class SalesRepStockAllocationService
                 $query->whereNull('sr.expires_at')->orWhere('sr.expires_at', '>', now());
             })
             ->when(
-                $this->sellsFromUnassignedPool($user),
+                $usesUnassignedPool,
                 fn ($query) => $query->join('users as reservation_users', 'reservation_users.id', '=', 'sr.reserved_by')
                     ->where(function ($unassigned) {
                         $unassigned->where('reservation_users.is_admin', true)
@@ -569,7 +584,7 @@ class SalesRepStockAllocationService
 
         foreach ($allocations as $row) {
             $location = $row->stock_location === 'store' ? 'store' : 'shop';
-            $key = $this->sellsFromUnassignedPool($user) ? $location.'_allocated' : $location;
+            $key = $usesUnassignedPool ? $location.'_allocated' : $location;
             $result[$row->product_code][$key] = (float) $row->quantity;
         }
         foreach ($reserved as $row) {
@@ -750,8 +765,10 @@ class SalesRepStockAllocationService
         User $user,
         ?int $branchId,
     ): array {
+        $assignedProductsOnly = $this->assignedProductsOnlyEnabledFor($user);
+        $usesUnassignedPool = ! $assignedProductsOnly && $this->sellsFromUnassignedPool($user);
         if (! (bool) ($payload['manage_stock'] ?? true)) {
-            if (! $this->sellsFromUnassignedPool($user)) {
+            if ($assignedProductsOnly || ! $this->sellsFromUnassignedPool($user)) {
                 unset($payload['branch_stock']);
                 foreach ([
                     'stock_in_shop',
@@ -772,7 +789,7 @@ class SalesRepStockAllocationService
 
         $shop = (float) ($balance['shop'] ?? 0);
         $store = (float) ($balance['store'] ?? 0);
-        if ($this->sellsFromUnassignedPool($user)) {
+        if ($usesUnassignedPool) {
             $shopAllocated = (float) ($balance['shop_allocated'] ?? 0);
             $storeAllocated = (float) ($balance['store_allocated'] ?? 0);
             $shopAvailable = max(0, (float) ($payload['stock_in_shop'] ?? 0) - $shopAllocated - (float) ($balance['shop_reserved'] ?? 0));

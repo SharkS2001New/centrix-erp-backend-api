@@ -162,7 +162,7 @@ class EnforceMobileSalesWritePolicy
     {
         if (
             preg_match('#^inventory/stock-take/[^/]+/(?:initialize|save-counts|serial-variances|resolve-missing-serials|complete)$#', $path) === 1
-            || preg_match('#^sales/rep-stock-allocations/(?:[^/]+/release|serialized-release)$#', $path) === 1
+            || preg_match('#^sales/rep-stock-allocations/(?:transfer|serialized-release|[^/]+/release)$#', $path) === 1
             || preg_match('#^sales/delivery-orders/[^/]+/process$#', $path) === 1
             || $path === 'inventory/adjust'
             || preg_match('#^pos/sessions/[^/]+/(?:add-float|close)$#', $path) === 1
@@ -201,6 +201,14 @@ class EnforceMobileSalesWritePolicy
         }
 
         if (preg_match('#^sales/rep-stock-allocations(?:/|$)#', $path) === 1) {
+            if (
+                $path === 'sales/rep-stock-allocations/serialized'
+                && $this->isSafeMethod($request)
+                && (int) $request->query('user_id') === (int) $user->getKey()
+            ) {
+                return ['my_intermediary_sales', 'intermediaries'];
+            }
+
             $isOwnStatement = $this->isSafeMethod($request)
                 && in_array($path, [
                     'sales/rep-stock-allocations/settlement-summary',

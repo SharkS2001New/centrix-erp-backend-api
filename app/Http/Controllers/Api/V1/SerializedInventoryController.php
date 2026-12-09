@@ -42,7 +42,7 @@ class SerializedInventoryController extends Controller
             ]);
         }
         $this->access->assertBranchInOrganization($actor, $branchId, $request);
-        $canManageRepStock = $this->allocations->canManageAllocations($actor);
+        $canManageRepStock = $this->allocations->canPerformIntermediaryAction($actor, 'create');
         if (
             $canManageRepStock
             && ! $this->allocations->isOrganizationAdmin($actor)
@@ -179,7 +179,11 @@ class SerializedInventoryController extends Controller
         $actor = $request->user();
         abort_unless($actor, 401);
         $this->allocations->assertEnabled($actor);
-        abort_unless($this->allocations->isOrganizationAdmin($actor), 403, 'Only organization admins can allocate stock.');
+        abort_unless(
+            $this->allocations->canPerformIntermediaryAction($actor, 'create'),
+            403,
+            'You do not have permission to allocate intermediary stock.',
+        );
 
         $data = $request->validate([
             'branch_id' => ['required', 'integer', 'min:1'],
@@ -190,7 +194,13 @@ class SerializedInventoryController extends Controller
             'unit_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
         ]);
         $organizationId = (int) $this->access->organizationId($actor, $request);
-        $this->access->assertBranchInOrganization($actor, (int) $data['branch_id'], $request);
+        $branchId = (int) $data['branch_id'];
+        $this->access->assertBranchInOrganization($actor, $branchId, $request);
+        if (! $this->allocations->isOrganizationAdmin($actor)
+            && $actor->branch_id
+            && (int) $actor->branch_id !== $branchId) {
+            abort(403, 'You can only manage serialized stock in your assigned branch.');
+        }
         $product = $this->product($organizationId, (string) $data['product_code']);
         $this->inventory->assertTrackedProduct($product);
         $rep = User::query()
@@ -206,7 +216,7 @@ class SerializedInventoryController extends Controller
         $units = $this->inventory->transferToRep(
             $actor,
             $rep,
-            (int) $data['branch_id'],
+            $branchId,
             (string) $product->product_code,
             (string) $data['stock_location'],
             $data['unit_ids'],
@@ -224,9 +234,9 @@ class SerializedInventoryController extends Controller
         abort_unless($actor, 401);
         $this->allocations->assertEnabled($actor);
         abort_unless(
-            $this->allocations->canManageAllocations($actor),
+            $this->allocations->canPerformIntermediaryAction($actor, 'edit'),
             403,
-            'You need inventory management permission to release allocated stock.',
+            'You do not have permission to release intermediary stock.',
         );
 
         $data = $request->validate([
@@ -274,13 +284,20 @@ class SerializedInventoryController extends Controller
         $organizationId = (int) $this->access->organizationId($actor, $request);
         $branchId = (int) $filters['branch_id'];
         $this->access->assertBranchInOrganization($actor, $branchId, $request);
-        if (! $this->allocations->isOrganizationAdmin($actor)
+        $canViewAll = $this->allocations->canPerformIntermediaryAction($actor, 'view');
+        if (! $canViewAll
             && isset($filters['user_id'])
             && (int) $filters['user_id'] !== (int) $actor->id) {
             abort(403, 'You can only export your own allocated devices.');
         }
 
-        $repId = $this->allocations->isOrganizationAdmin($actor)
+        if (! $this->allocations->isOrganizationAdmin($actor)
+            && $actor->branch_id
+            && (int) $actor->branch_id !== $branchId) {
+            abort(403, 'You can only export allocated devices in your assigned branch.');
+        }
+
+        $repId = $canViewAll
             ? (int) ($filters['user_id'] ?? 0)
             : (int) $actor->id;
         if ($repId <= 0) {

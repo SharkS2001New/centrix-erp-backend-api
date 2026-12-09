@@ -1871,22 +1871,24 @@ Route::prefix('v1')->group(function () {
             Route::get('statement', [IntermediarySettlementController::class, 'statement']);
             Route::get('remittances', [IntermediarySettlementController::class, 'remittances']);
             Route::post('remittances', [IntermediarySettlementController::class, 'recordRemittance'])
-                ->middleware('erp.permission:inventory.manage');
+                ->middleware('erp.permission:inventory.manage|intermediary_stock.intermediaries_card.edit');
             Route::get('balances', [SalesRepStockAllocationController::class, 'balances']);
             Route::get('pos-balances', [SalesRepStockAllocationController::class, 'posBalances']);
             Route::get('movements', [SalesRepStockAllocationController::class, 'movements']);
             Route::get('serialized-movements', [SalesRepStockAllocationController::class, 'serializedMovements']);
             Route::get('serialized-export', [SerializedInventoryController::class, 'exportAllocatedToRep']);
             Route::post('/', [SalesRepStockAllocationController::class, 'store'])
-                ->middleware('erp.permission:inventory.manage');
+                ->middleware('erp.permission:inventory.manage|intermediary_stock.intermediaries_card.create');
             Route::post('transfer', [SalesRepStockAllocationController::class, 'transfer'])
-                ->middleware('erp.permission:inventory.manage');
+                ->middleware('erp.permission:inventory.manage|intermediary_stock.intermediaries_card.edit');
+            Route::get('serialized', [SerializedInventoryController::class, 'index'])
+                ->middleware('erp.permission:inventory.manage|intermediary_stock.intermediaries_card.view|intermediary_stock.my_intermediary_sales_card.view');
             Route::post('serialized', [SerializedInventoryController::class, 'transferToRep'])
-                ->middleware('erp.permission:inventory.manage');
+                ->middleware('erp.permission:inventory.manage|intermediary_stock.intermediaries_card.create');
             Route::post('serialized-release', [SerializedInventoryController::class, 'releaseFromRep'])
-                ->middleware('erp.permission:inventory.manage');
+                ->middleware('erp.permission:inventory.manage|intermediary_stock.intermediaries_card.edit');
             Route::post('{allocationId}/release', [SalesRepStockAllocationController::class, 'release'])
-                ->middleware('erp.permission:inventory.manage');
+                ->middleware('erp.permission:inventory.manage|intermediary_stock.intermediaries_card.edit');
         });
 
         Route::get('sales/delivery-orders', [\App\Http\Controllers\Api\V1\Operations\DeliveryOrderController::class, 'index'])

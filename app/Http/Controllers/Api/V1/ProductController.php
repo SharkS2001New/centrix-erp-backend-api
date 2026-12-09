@@ -103,7 +103,7 @@ class ProductController extends BaseResourceController
             $data = $this->branchStock->overlayPayload($data, $branchId);
             if (! $user
                 || $this->repStock->isOrganizationAdmin($user)
-                || ! $this->repStock->canManageAllocations($user)) {
+                || ! $this->repStock->sellsFromUnassignedPool($user)) {
                 $data = $this->applyRepStockCatalogItem($data, $request, $branchId);
             }
             if ($this->shouldUseSalesConsumerStock($request)) {
@@ -115,7 +115,7 @@ class ProductController extends BaseResourceController
             }
         } elseif ($user
             && $this->repStock->enabledFor($user)
-            && ! $this->repStock->canManageAllocations($user)) {
+            && ! $this->repStock->sellsFromUnassignedPool($user)) {
             $data = $this->applyRepStockCatalogItem($data, $request, null);
         }
 
@@ -325,8 +325,7 @@ class ProductController extends BaseResourceController
 
         $branchIdForFilter = $this->branchStock->resolveBranchIdOptional($user, $request);
         $repScopedStock = $user
-            && $this->repStock->enabledFor($user)
-            && ! $this->repStock->canManageAllocations($user);
+            && $this->repStock->assignedProductsOnlyEnabledFor($user);
         if ($user) {
             $this->repStock->applyAssignedProductsOnlyFilter($query, $user, $branchIdForFilter);
         }
@@ -500,8 +499,7 @@ class ProductController extends BaseResourceController
 
         $branchId = $this->branchStock->resolveBranchIdOptional($user, $request);
         $repScopedStock = $user
-            && $this->repStock->enabledFor($user)
-            && ! $this->repStock->canManageAllocations($user);
+            && $this->repStock->assignedProductsOnlyEnabledFor($user);
         $branchIds = $paginator->getCollection()
             ->pluck('branch_id')
             ->merge($branchId === null ? [] : [$branchId])
@@ -751,8 +749,7 @@ class ProductController extends BaseResourceController
         $query = Product::query()->whereNull('products.deleted_at');
         $user = $request->user();
         $repScopedStock = $user
-            && $this->repStock->enabledFor($user)
-            && ! $this->repStock->canManageAllocations($user);
+            && $this->repStock->assignedProductsOnlyEnabledFor($user);
         if ($user) {
             $this->catalogScope->scopeForUser($query, $user, $request);
         }

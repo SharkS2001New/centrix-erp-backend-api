@@ -31,7 +31,7 @@ class SalesRepStockAllocationController extends Controller
             ->where('organization_id', $this->access->organizationId($actor, $request))
             ->with(['user:id,full_name,username', 'product:product_code,product_name,track_imei']);
 
-        $canManage = $this->allocations->canManageAllocations($actor);
+        $canManage = $this->allocations->canPerformIntermediaryAction($actor, 'view');
         if (! $canManage) {
             $query->where('user_id', $actor->id);
             if ($actor->branch_id) {
@@ -78,7 +78,7 @@ class SalesRepStockAllocationController extends Controller
     {
         $actor = $request->user();
         $this->allocations->assertEnabled($actor);
-        $this->assertCanManage($actor);
+        $this->assertCanManage($actor, 'view');
         $organizationId = $this->access->organizationId($actor, $request);
         $filters = $request->validate([
             'branch_id' => ['nullable', 'integer', 'min:1'],
@@ -147,7 +147,7 @@ class SalesRepStockAllocationController extends Controller
             ->where('organization_id', $organizationId)
             ->where('branch_id', $branchId)
             ->where('remaining_quantity', '>', 0);
-        if (! $this->allocations->canManageAllocations($actor)) {
+        if (! $this->allocations->isOrganizationAdmin($actor) && ! (bool) $actor->is_super_admin) {
             $query->where('user_id', $actor->id);
         }
 
@@ -178,7 +178,7 @@ class SalesRepStockAllocationController extends Controller
             'q' => ['nullable', 'string', 'max:200'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
         ]);
-        $canManage = $this->allocations->canManageAllocations($actor);
+        $canManage = $this->allocations->canPerformIntermediaryAction($actor, 'view');
 
         $query = DB::table('sales_rep_stock_allocations as a')
             ->leftJoin('users as rep', function ($join) {
@@ -341,7 +341,7 @@ class SalesRepStockAllocationController extends Controller
             })
             ->where('m.organization_id', $organizationId);
 
-        $canManage = $this->allocations->canManageAllocations($actor);
+        $canManage = $this->allocations->canPerformIntermediaryAction($actor, 'view');
         if (! $canManage) {
             $query->where('m.user_id', $actor->id);
             if ($actor->branch_id) {
@@ -452,6 +452,7 @@ class SalesRepStockAllocationController extends Controller
             'q' => ['nullable', 'string', 'max:200'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
         ]);
+        $canViewAll = $this->allocations->canPerformIntermediaryAction($actor, 'view');
         $isAdmin = $this->allocations->isOrganizationAdmin($actor);
 
         if (! empty($filters['branch_id'])) {
@@ -461,7 +462,7 @@ class SalesRepStockAllocationController extends Controller
                 abort(403, 'You can only view your own branch transfer history.');
             }
         }
-        if (! $isAdmin && ! empty($filters['user_id']) && (int) $filters['user_id'] !== (int) $actor->id) {
+        if (! $canViewAll && ! empty($filters['user_id']) && (int) $filters['user_id'] !== (int) $actor->id) {
             abort(403, 'You can only view your own transfer history.');
         }
 
@@ -503,7 +504,7 @@ class SalesRepStockAllocationController extends Controller
             ->where('m.organization_id', $organizationId)
             ->whereIn('m.movement_type', ['rep_transfer', 'rep_release']);
 
-        if (! $isAdmin) {
+        if (! $canViewAll) {
             $query->where(function ($inner) use ($actor) {
                 $inner->where('m.from_user_id', $actor->id)
                     ->orWhere('m.to_user_id', $actor->id);
@@ -617,7 +618,7 @@ class SalesRepStockAllocationController extends Controller
     {
         $actor = $request->user();
         $this->allocations->assertEnabled($actor);
-        $this->assertCanManage($actor);
+        $this->assertCanManage($actor, 'create');
 
         $data = $request->validate([
             'branch_id' => ['required', 'integer', 'min:1'],
@@ -701,7 +702,7 @@ class SalesRepStockAllocationController extends Controller
     {
         $actor = $request->user();
         $this->allocations->assertEnabled($actor);
-        $this->assertCanManage($actor);
+        $this->assertCanManage($actor, 'edit');
 
         $allocation = SalesRepStockAllocation::query()
             ->where('organization_id', $this->access->organizationId($actor, $request))
@@ -746,7 +747,7 @@ class SalesRepStockAllocationController extends Controller
     {
         $actor = $request->user();
         $this->allocations->assertEnabled($actor);
-        $this->assertCanManage($actor);
+        $this->assertCanManage($actor, 'edit');
 
         $data = $request->validate([
             'branch_id' => ['required', 'integer', 'min:1'],
@@ -891,12 +892,12 @@ class SalesRepStockAllocationController extends Controller
         ];
     }
 
-    protected function assertCanManage(User $actor): void
+    protected function assertCanManage(User $actor, string $action): void
     {
         abort_unless(
-            $this->allocations->canManageAllocations($actor),
+            $this->allocations->canPerformIntermediaryAction($actor, $action),
             403,
-            'You need inventory management permission to manage intermediary stock.',
+            'You do not have permission to perform this intermediary stock action.',
         );
     }
 

@@ -224,14 +224,19 @@ class MobileAppModuleAccessService
             FILTER_VALIDATE_BOOLEAN,
         );
         $canManageIntermediaries = (bool) $user->is_admin
-            || (bool) ($permissionMap['inventory.manage'] ?? false);
+            || (bool) ($permissionMap['inventory.manage'] ?? false)
+            || (
+                (bool) ($permissionMap['intermediary_stock.intermediaries_card.view'] ?? false)
+                && (bool) ($permissionMap['intermediary_stock.intermediaries_card.create'] ?? false)
+                && (bool) ($permissionMap['intermediary_stock.intermediaries_card.edit'] ?? false)
+            );
         $intermediariesModule = $this->modulePayload(
             orgEnabled: $intermediaryEnabled,
             userAllowed: $canManageIntermediaries && (bool) ($sales['user_allowed'] ?? false),
             orgDisabledMessage: $isCommerce
                 ? 'Intermediary stock is disabled for this organization.'
                 : 'Intermediary stock is available only for Commerce & Retail organizations.',
-            userDisabledMessage: 'You need inventory management permission to manage intermediaries.',
+            userDisabledMessage: 'You need Intermediaries read, create, and update permissions.',
         );
         $myIntermediarySalesModule = $this->modulePayload(
             orgEnabled: $intermediaryEnabled,
