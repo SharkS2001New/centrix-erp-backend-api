@@ -127,6 +127,8 @@ class OrganizationController extends BaseResourceController
         if ($user->is_super_admin) {
             $rules = array_fill_keys(Organization::tenantManagedAttributes(), 'nullable');
             $rules['org_name'] = 'sometimes|string|max:200';
+            $rules['org_email'] = 'sometimes|nullable|email|max:200';
+            $rules['billing_email'] = 'sometimes|nullable|email|max:254';
             $rules['primary_tel'] = 'sometimes|string|max:45';
             $rules['org_address'] = 'sometimes|string|max:400';
             $rules['additional_info'] = 'nullable|string|max:2000';
@@ -134,6 +136,8 @@ class OrganizationController extends BaseResourceController
         } else {
             $rules = [
                 'org_name' => 'sometimes|string|max:200',
+                'org_email' => 'sometimes|nullable|email|max:200',
+                'billing_email' => 'sometimes|nullable|email|max:254',
                 'primary_tel' => 'sometimes|string|max:45',
                 'secondary_tel' => 'nullable|string|max:45',
                 'addn_tel1' => 'nullable|string|max:45',

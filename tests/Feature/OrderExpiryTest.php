@@ -102,6 +102,53 @@ class OrderExpiryTest extends TestCase
         $this->assertSame(0.0, (float) $after['stock_reserved_store']);
     }
 
+    public function test_expiring_stock_balanced_order_restores_stock_on_hand(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $product = \App\Models\Product::query()->whereNull('deleted_at')->firstOrFail();
+        $branchId = (int) ($admin->branch_id ?? 1);
+        $sale = $this->createStaleBookedSale($admin, 96102);
+        $sale->update(['stock_balanced' => 1]);
+
+        \Illuminate\Support\Facades\DB::table('current_stock')->updateOrInsert(
+            ['product_code' => $product->product_code, 'branch_id' => $branchId],
+            ['shop_quantity' => 7, 'store_quantity' => 0],
+        );
+        \App\Models\InventoryTransaction::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $branchId,
+            'product_code' => $product->product_code,
+            'stock_location' => 'shop',
+            'transaction_type' => 'POS_SALE',
+            'reference_type' => 'sale',
+            'reference_id' => $sale->id,
+            'quantity_change' => -3,
+            'quantity_before' => 10,
+            'quantity_after' => 7,
+            'created_by' => $admin->id,
+        ]);
+
+        $gate = app(\App\Services\Erp\CapabilityGate::class)->forOrganization(
+            Organization::findOrFail((int) $admin->organization_id),
+        );
+        $this->assertTrue(app(OrderExpiryService::class)->expireSale($sale, $admin, $gate));
+
+        $this->assertSame(
+            10.0,
+            (float) \Illuminate\Support\Facades\DB::table('current_stock')
+                ->where('product_code', $product->product_code)
+                ->where('branch_id', $branchId)
+                ->value('shop_quantity'),
+        );
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $product->product_code,
+            'reference_type' => 'sale_cancel',
+            'reference_id' => $sale->id,
+            'quantity_change' => 3,
+        ]);
+        $this->assertSame(0, (int) $sale->fresh()->stock_balanced);
+    }
+
     public function test_order_expiry_service_respects_disabled_setting(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();

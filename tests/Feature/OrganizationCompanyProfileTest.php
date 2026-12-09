@@ -32,14 +32,30 @@ class OrganizationCompanyProfileTest extends TestCase
 
         $this->patchJson('/api/v1/erp/organization/profile', [
             'org_name' => 'Updated Demo Name',
+            'org_email' => 'contact@updated-demo.test',
+            'billing_email' => 'accounts@updated-demo.test',
             'primary_tel' => '0711222333',
             'org_address' => 'Updated address line',
             'additional_info' => 'Dealers in: Mobile Phones, Accessories, TVs.',
         ])->assertOk()
             ->assertJsonPath('organization.org_name', 'Updated Demo Name')
+            ->assertJsonPath('organization.org_email', 'contact@updated-demo.test')
+            ->assertJsonPath('organization.billing_email', 'accounts@updated-demo.test')
             ->assertJsonPath('organization.primary_tel', '0711222333')
             ->assertJsonPath('organization.org_address', 'Updated address line')
             ->assertJsonPath('organization.additional_info', 'Dealers in: Mobile Phones, Accessories, TVs.');
+    }
+
+    public function test_org_admin_must_submit_valid_profile_emails(): void
+    {
+        $orgAdmin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($orgAdmin);
+
+        $this->patchJson('/api/v1/erp/organization/profile', [
+            'org_email' => 'not-an-email',
+            'billing_email' => 'also-not-an-email',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['org_email', 'billing_email']);
     }
 
     public function test_org_admin_can_upload_company_logo_via_profile_route(): void

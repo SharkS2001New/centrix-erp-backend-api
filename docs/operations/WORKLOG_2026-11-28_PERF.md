@@ -136,3 +136,35 @@ could have flipped a grant to a deny) and fixed before merge.
   rerun of the stock-summary test also passed (12 assertions), including shop/store split
   values and UOM conversion.
 - No production data was queried or changed. No commit or deployment was made.
+
+## 2026-12-09 — Stock reconciliation workflow
+
+- Investigated customer returns, cancellation, expiry, stock-take reconciliation,
+  and receiving. The shared inventory ledger updates `current_stock`; return and
+  supplier-return movements are posted on approval, cancellation/expiry reverse
+  sale ledger deductions and release reservations, and receiving posts a purchase
+  movement.
+- Existing focused tests passed for manual receiving (including independent size
+  SKU balances), stock receipts, expiry reservation release, supplier returns,
+  and stock-take completion. The first combined run was invalidated by concurrent
+  tests migrating the shared `pos_erp_test` database. A customer-return test then
+  passed when run alone; it now also asserts the live balance changes on approval
+  and is reversed on rejection.
+- Added stock-on-hand regression coverage for cancellation and expiry of
+  stock-balanced orders. These exercise the workflow/service path and assert both
+  the restored current balance and compensating ledger movement.
+- Sequential isolated verification passed: customer return approval/rejection
+  (17 assertions), order cancellation restoration (4), expiry restoration (4),
+  stock-take reconciliation (5), size-SKU receipt (14), stock receipt (4), and
+  supplier-return deduction (5). Frontend production build and targeted ESLint
+  also passed.
+- Found a frontend approval-state bug: stock-take completion can return HTTP 202
+  with `pending_approval`, but the screen previously navigated away as if stock
+  had been reconciled. The UI now labels approval requests, reports that balances
+  remain unchanged until approval, and avoids treating the request as completion.
+  Creating a customer return likewise now explains that stock updates only after
+  approval.
+- The broad test run also reported unrelated existing assertions about customer
+  balance/cancellation policy and stock-take fixture/schema assumptions; these
+  do not indicate ledger-balance failures and were not changed here.
+- No production data was queried or changed. No commit or deployment was made.

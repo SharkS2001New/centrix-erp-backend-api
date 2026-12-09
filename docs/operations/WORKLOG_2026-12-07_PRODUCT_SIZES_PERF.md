@@ -117,3 +117,18 @@ Real gaps found and addressed (additive):
   focused tests passed (10 tests) and targeted ESLint passed.
 - No commit or push was requested; oracle validation is required before any
   later backend commit or push.
+
+## Follow-up 2026-12-09 — intermediary price import
+
+- The web CSV parser normalized `intermediary_wholesale_price`, and the mobile
+  catalog parser already mapped that API field, but `ImportProductsJob` did not
+  copy it into the product create payload. Imported intermediary prices were
+  therefore lost before persistence.
+- The import job now preserves and validates a non-negative intermediary price
+  when the organization's intermediary pricing feature is enabled. Hospitality
+  imports and organizations without the feature remain unchanged.
+- Added a backend import/API regression test (1 test, 5 assertions) and extended
+  the mobile catalog parser test. Both targeted test runs passed.
+- A separate existing-import regression run could not initialize because
+  `pos_erp_test.migrations` was missing while another backend test suite was
+  active; it failed before assertions, so no rerun was attempted.

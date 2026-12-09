@@ -78,6 +78,14 @@ class ImportProductsJob implements ShouldQueue
             $hospitality = IndustryRegistry::industryForProfile(
                 (string) ($organization->deployment_profile ?? ''),
             ) === 'hospitality';
+            $salesSettings = is_array($organization->module_settings['sales'] ?? null)
+                ? $organization->module_settings['sales']
+                : [];
+            $intermediaryPriceEnabled = ! $hospitality
+                && filter_var(
+                    $salesSettings['sales_rep_stock_enabled'] ?? false,
+                    FILTER_VALIDATE_BOOLEAN,
+                );
             $adminSettings = is_array($organization->module_settings['admin'] ?? null)
                 ? $organization->module_settings['admin']
                 : [];
@@ -101,7 +109,13 @@ class ImportProductsJob implements ShouldQueue
                 }
 
                 try {
-                    $body = $this->normalizeRow($row, $organizationId, $hospitality, $styleSizeCatalogue);
+                    $body = $this->normalizeRow(
+                        $row,
+                        $organizationId,
+                        $hospitality,
+                        $styleSizeCatalogue,
+                        $intermediaryPriceEnabled,
+                    );
                     if (! $body['product_name'] || ! $body['subcategory_id'] || ! $body['unit_id']) {
                         throw new \InvalidArgumentException($this->missingRequiredFieldsMessage($body, $row));
                     }
@@ -474,6 +488,7 @@ class ImportProductsJob implements ShouldQueue
         int $organizationId,
         bool $hospitality = false,
         bool $styleSizeCatalogue = false,
+        bool $intermediaryPriceEnabled = false,
     ): array {
         $body = [
             'product_code' => trim((string) ($row['product_code'] ?? '')),
@@ -518,6 +533,14 @@ class ImportProductsJob implements ShouldQueue
             if (array_key_exists($key, $row) && $row[$key] !== '' && $row[$key] !== null) {
                 $body[$key] = $row[$key];
             }
+        }
+
+        $intermediaryPrice = $row['intermediary_wholesale_price'] ?? null;
+        if ($intermediaryPriceEnabled && $intermediaryPrice !== '' && $intermediaryPrice !== null) {
+            if (! is_numeric($intermediaryPrice) || (float) $intermediaryPrice < 0) {
+                throw new \InvalidArgumentException('Intermediary price must be a non-negative number.');
+            }
+            $body['intermediary_wholesale_price'] = (float) $intermediaryPrice;
         }
 
         if ($hospitality) {

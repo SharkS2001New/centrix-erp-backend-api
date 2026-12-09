@@ -11,6 +11,7 @@ use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\User;
 use App\Services\Accounting\CustomerInvoiceService;
+use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -70,6 +71,15 @@ class CustomerReturnTest extends TestCase
         );
         $sale->update(['order_total' => 500, 'amount_paid' => 500, 'payment_status' => 'paid']);
 
+        DB::table('current_stock')->updateOrInsert(
+            ['product_code' => $product->product_code, 'branch_id' => $sale->branch_id],
+            ['shop_quantity' => 10, 'store_quantity' => 20],
+        );
+        $stockBefore = DB::table('current_stock')
+            ->where('product_code', $product->product_code)
+            ->where('branch_id', $sale->branch_id)
+            ->first();
+
         $created = $this->postJson('/api/v1/customer-returns', [
             'sale_id' => $sale->id,
             'return_date' => '2026-06-11',
@@ -106,6 +116,18 @@ class CustomerReturnTest extends TestCase
             'reference_type' => 'customer_return',
             'reference_id' => $returnId,
         ]);
+        $returnLocation = DB::table('inventory_transactions')
+            ->where('reference_type', 'customer_return')
+            ->where('reference_id', $returnId)
+            ->value('stock_location');
+        $stockColumn = $returnLocation === 'store' ? 'store_quantity' : 'shop_quantity';
+        $this->assertSame(
+            (float) $stockBefore->{$stockColumn} + 2.0,
+            (float) DB::table('current_stock')
+                ->where('product_code', $product->product_code)
+                ->where('branch_id', $sale->branch_id)
+                ->value($stockColumn),
+        );
 
         $line = \App\Models\CustomerReturnLine::query()
             ->where('customer_return_id', $returnId)
@@ -135,6 +157,13 @@ class CustomerReturnTest extends TestCase
             'reference_id' => $returnId,
             'quantity_change' => -2,
         ]);
+        $this->assertSame(
+            (float) $stockBefore->{$stockColumn},
+            (float) DB::table('current_stock')
+                ->where('product_code', $product->product_code)
+                ->where('branch_id', $sale->branch_id)
+                ->value($stockColumn),
+        );
     }
 
     public function test_full_return_cancels_the_related_sale(): void

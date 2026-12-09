@@ -29,7 +29,8 @@ class Organization extends Model
     protected $table = 'organizations';
 
     protected $fillable = [
-        'company_code', 'company_code_aliases', 'logo', 'primary_color', 'org_name', 'org_email', 'primary_tel',
+        'company_code', 'company_code_aliases', 'logo', 'primary_color', 'org_name', 'org_email',
+        'billing_email', 'primary_tel',
         'secondary_tel', 'addn_tel1', 'addn_tel2', 'org_address', 'org_pin', 'vat_regno', 'additional_info', 'business_type',
         'business_category',
         'product_catalogue_mode',
@@ -87,11 +88,10 @@ class Organization extends Model
         return ['company_code'];
     }
 
-    /** Entitlements and billing identity — platform super admin only. */
+    /** Entitlements and billing configuration — platform super admin only. */
     public static function platformControlledAttributes(): array
     {
         return [
-            'org_email',
             'deployment_profile',
             'enabled_modules',
             'module_settings',
@@ -130,6 +130,8 @@ class Organization extends Model
     {
         return [
             'org_name',
+            'org_email',
+            'billing_email',
             'primary_tel',
             'secondary_tel',
             'addn_tel1',
@@ -208,6 +210,7 @@ class Organization extends Model
             'company_code_aliases',
             'org_name',
             'org_email',
+            'billing_email',
             'primary_tel',
             'secondary_tel',
             'addn_tel1',

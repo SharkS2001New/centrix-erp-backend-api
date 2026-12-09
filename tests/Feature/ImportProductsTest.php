@@ -13,12 +13,60 @@ use App\Models\ProductSize;
 use App\Models\SubCategory;
 use App\Models\Uom;
 use App\Models\User;
+use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
 
 class ImportProductsTest extends TestCase
 {
     use RefreshesErpDatabase;
+
+    public function test_product_import_persists_intermediary_price_for_mobile_catalog(): void
+    {
+        $admin = User::query()->where('username', 'admin')->firstOrFail();
+        $organizationId = (int) $admin->organization_id;
+        [$category, $subcategory, $uom] = $this->catalogFixtures($organizationId);
+        $organization = Organization::query()->findOrFail($organizationId);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['sales_rep_stock_enabled'] = true;
+        $organization->update(['module_settings' => $settings]);
+
+        $task = BackgroundTask::createPending('product_import', $organizationId, (int) $admin->id, [
+            'rows' => [
+                [
+                    'product_code' => 'INTERMEDIARY-IMPORT-001',
+                    'product_name' => 'Imported Intermediary Product',
+                    'subcategory_id' => $subcategory->id,
+                    'unit_id' => $uom->id,
+                    'category_name' => $category->category_name,
+                    'unit_price' => 80,
+                    'intermediary_wholesale_price' => 63.5,
+                    'branch_id' => $admin->branch_id,
+                ],
+            ],
+        ]);
+
+        $this->app->call([new ImportProductsJob($task->id), 'handle']);
+
+        $task->refresh();
+        $this->assertSame('completed', $task->status);
+        $this->assertSame(1, $task->result['created'] ?? null);
+        $product = Product::query()
+            ->where('organization_id', $organizationId)
+            ->where('product_code', 'INTERMEDIARY-IMPORT-001')
+            ->firstOrFail();
+        $this->assertSame(63.5, (float) $product->intermediary_wholesale_price);
+
+        Sanctum::actingAs($admin);
+        $this->getJson('/api/v1/products?'.http_build_query([
+            'product_codes' => $product->product_code,
+            'branch_id' => $admin->branch_id,
+            'fields' => 'lean',
+            'per_page' => 1,
+        ]))
+            ->assertOk()
+            ->assertJsonPath('data.0.intermediary_wholesale_price', 63.5);
+    }
 
     public function test_product_import_resolves_subcategory_by_category_and_name(): void
     {
