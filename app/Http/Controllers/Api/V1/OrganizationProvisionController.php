@@ -879,6 +879,7 @@ class OrganizationProvisionController extends Controller
             'sales_platform.require_product_images' => 'sometimes|boolean',
             'sales_platform.show_load_tonnage' => 'sometimes|boolean',
             'sales_platform.as_mobile_ask_quantity_on_add' => 'sometimes|boolean',
+            'sales_platform.as_mobile_allow_price_update' => 'sometimes|boolean',
             'sales_platform.as_mobile_legacy_pos_mode' => 'sometimes|boolean',
             'sales_platform.as_mobile_pos_mode' => 'sometimes|in:modern,legacy,line_items',
             'sales_platform.as_mobile_show_order_items_by_line' => 'sometimes|boolean',

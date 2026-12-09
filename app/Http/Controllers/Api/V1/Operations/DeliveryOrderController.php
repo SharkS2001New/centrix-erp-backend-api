@@ -6,8 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Models\Product;
 use App\Models\Sale;
 use App\Models\User;
+use App\Services\Auth\UserPermissionService;
 use App\Services\Erp\ErpContext;
 use App\Services\Erp\OrderWorkflowService;
+use App\Services\Auth\UserAccessService;
 use App\Services\Inventory\SalesRepStockAllocationService;
 use App\Services\Inventory\SaleStockLocationResolver;
 use App\Services\Sales\CheckoutFinalizationService;
@@ -44,10 +46,22 @@ class DeliveryOrderController extends Controller
             ->orderByDesc('id')
             ->limit(100);
 
+        app(UserAccessService::class)->applyBranchListFilter(
+            $query,
+            $user,
+            $request,
+            'branch_id',
+        );
+
         if (! $this->canSeeAll($user)) {
             $query->where('cashier_id', $user->id);
-        } elseif ($request->filled('branch_id')) {
-            $query->where('branch_id', (int) $request->input('branch_id'));
+        } else {
+            if ($request->filled('cashier_id')) {
+                $cashierId = (int) $request->input('cashier_id');
+                if ($cashierId > 0) {
+                    $query->where('cashier_id', $cashierId);
+                }
+            }
         }
 
         $orders = $query->get()->map(function (Sale $sale) use ($user) {
@@ -237,11 +251,21 @@ class DeliveryOrderController extends Controller
 
     protected function canSeeAll(User $user): bool
     {
-        return (bool) $user->is_admin || (bool) $user->is_super_admin;
+        if ($user->is_admin || $user->is_super_admin) {
+            return true;
+        }
+
+        $permissions = app(UserPermissionService::class);
+        $gate = $this->erp->gateForUser($user);
+
+        return $permissions->hasPermission($user, 'sales.orders.view', $gate)
+            || $permissions->hasPermission($user, 'sales.manage', $gate);
     }
 
     protected function canProcess(User $user, Sale $sale): bool
     {
-        return $this->canSeeAll($user) || (int) $sale->cashier_id === (int) $user->id;
+        return (bool) $user->is_admin
+            || (bool) $user->is_super_admin
+            || (int) $sale->cashier_id === (int) $user->id;
     }
 }

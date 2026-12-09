@@ -24,10 +24,10 @@ use Illuminate\Support\Facades\Schema;
 use Throwable;
 
 /**
- * Post-checkout work that must not block the cashier: stock ledger, journals,
- * customer SMS/email, trip assignment, cache invalidation, and deferred mobile AR.
+ * Deferred checkout work: edit stock reversals/deductions, journals, customer
+ * notifications, trip assignment, cache invalidation, and mobile AR.
  *
- * Stock stays soft-held via reservations until deductSaleStock runs.
+ * Unfinalized stock stays soft-held via reservations until deductSaleStock runs.
  */
 class CheckoutFinalizationService
 {

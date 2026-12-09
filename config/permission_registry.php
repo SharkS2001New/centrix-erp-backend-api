@@ -77,6 +77,7 @@ return [
                 'staff_card' => ['label' => 'Staff card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'debtors_card' => ['label' => 'Debtors card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'sales_card' => ['label' => 'Sales card', 'actions' => ['view', 'create', 'edit', 'delete']],
+                'sales_price' => ['label' => 'Quantity popup selling price', 'actions' => ['update']],
                 'end_of_day_card' => ['label' => 'End of day card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'stock_card' => ['label' => 'Stock card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'purchases_card' => ['label' => 'Purchases card', 'actions' => ['view', 'create', 'edit', 'delete']],

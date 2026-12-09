@@ -10,6 +10,7 @@ return [
     'sales.view' => 'View sales orders and related records',
     'mobile.access' => 'Use the LightStores mobile field sales app',
     'centrix_as_mobile.app.access' => 'Sign in to Centrix AS Mobile (outlet shop app)',
+    'centrix_as_mobile.sales_price.update' => 'Update selling price in the Centrix AS Mobile quantity popup (±20%)',
     'driver.mobile' => 'Use the mobile driver delivery app',
     'payments.manage' => 'Record payments on sales and AR',
     'payments.view' => 'View payment and invoice records',

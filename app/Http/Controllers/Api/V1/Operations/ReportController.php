@@ -14,6 +14,7 @@ use App\Services\Sales\CreditNoteService;
 use App\Services\Accounting\CustomerInvoiceService;
 use App\Services\Auth\UserAccessService;
 use App\Services\Auth\UserLoginChannelService;
+use App\Services\Auth\UserPermissionService;
 use App\Services\Cache\OrganizationCache;
 use App\Services\Catalog\ProductCatalogFilterService;
 use App\Services\Catalog\ProductPriceSheetService;
@@ -795,7 +796,9 @@ class ReportController extends Controller
 
     public function salesByProduct(Request $request)
     {
-        $filters = $this->filters($request);
+        $filters = $this->scopeMobileReportCashier($request, $this->filters($request));
+        $cashierScoped = (int) ($filters['cashier_id'] ?? 0) > 0;
+        $view = $cashierScoped ? 'v_sales_by_cashier_product' : 'v_sales_by_product';
         $topSelling = $request->input('rank_by') === 'qty_sold';
         $dimensions = [
             'organization_id',
@@ -809,9 +812,12 @@ class ReportController extends Controller
         }
 
         return response()->json($this->reportFromViewOverall(
-            'v_sales_by_product',
+            $view,
             $filters,
-            ['sale_date', 'branch_id', 'product_code', 'channel'],
+            array_merge(
+                ['sale_date', 'branch_id', 'product_code', 'channel'],
+                $cashierScoped ? ['cashier_id'] : [],
+            ),
             $dimensions,
             ['qty_sold', 'total_revenue', 'total_vat', 'total_discount'],
             $this->salesLineUomMaxColumns(),
@@ -825,12 +831,17 @@ class ReportController extends Controller
 
     public function salesBySupplier(Request $request)
     {
-        $filters = $this->filters($request);
+        $filters = $this->scopeMobileReportCashier($request, $this->filters($request));
+        $cashierScoped = (int) ($filters['cashier_id'] ?? 0) > 0;
+        $view = $cashierScoped ? 'v_sales_by_cashier_supplier' : 'v_sales_by_supplier';
 
         return response()->json($this->reportFromViewOverall(
-            'v_sales_by_supplier',
+            $view,
             $filters,
-            ['sale_date', 'branch_id', 'supplier_id', 'supplier_name', 'channel', 'product_code'],
+            array_merge(
+                ['sale_date', 'branch_id', 'supplier_id', 'supplier_name', 'channel', 'product_code'],
+                $cashierScoped ? ['cashier_id'] : [],
+            ),
             [
                 'organization_id', 'branch_id', 'supplier_id', 'supplier_name', 'supplier_code',
                 'product_code', 'product_name', 'channel',
@@ -843,11 +854,7 @@ class ReportController extends Controller
 
     public function salesByUser(Request $request)
     {
-        $filters = $this->filters($request);
-        $user = $request->user();
-        if ($user && $this->isMobileRequest($request) && ! $this->canViewOtherCashiers($user)) {
-            $filters['cashier_id'] = (int) $user->id;
-        }
+        $filters = $this->scopeMobileReportCashier($request, $this->filters($request));
 
         return response()->json($this->reportFromViewOverall(
             'v_sales_by_user',
@@ -862,16 +869,22 @@ class ReportController extends Controller
 
     public function salesByCustomer(Request $request)
     {
-        $filters = $this->filters($request);
+        $filters = $this->scopeMobileReportCashier($request, $this->filters($request));
         $orgId = app(UserAccessService::class)->organizationId($request->user(), $request);
         $fromDate = trim((string) ($filters['from_date'] ?? ''));
         $toDate = trim((string) ($filters['to_date'] ?? ''));
         $hasPeriod = $orgId && $fromDate !== '' && $toDate !== '';
+        $hasCashier = (int) ($filters['cashier_id'] ?? 0) > 0;
 
         // Date range → period aggregates from sales (same placed-date + unpaid maths as
         // Sales → Unpaid / Sales by User). The customer view is lifetime and must not
         // be filtered with whereExists alone (that kept lifetime purchased/outstanding).
-        if ($hasPeriod) {
+        if ($hasPeriod || $hasCashier) {
+            if (! $hasPeriod) {
+                $fromDate = '1970-01-01';
+                $toDate = now()->toDateString();
+            }
+
             return $this->salesByCustomerForPeriod($request, $filters, (int) $orgId, $fromDate, $toDate);
         }
 
@@ -962,6 +975,9 @@ class ReportController extends Controller
         if (isset($filters['route_name']) && $filters['route_name'] !== '') {
             $q->where('r.route_name', $filters['route_name']);
         }
+        if ((int) ($filters['cashier_id'] ?? 0) > 0) {
+            $q->where('s.cashier_id', (int) $filters['cashier_id']);
+        }
         if ($search = trim((string) $request->input('q', ''))) {
             $q->where(function ($inner) use ($search) {
                 $inner->where('c.customer_name', 'like', "%{$search}%")
@@ -1046,9 +1062,23 @@ class ReportController extends Controller
 
     public function dailySales(Request $request)
     {
-        return response()->json($this->reportFromView('v_daily_sales', $this->filters($request), [
-            'sale_day', 'branch_id', 'channel',
-        ]));
+        $filters = $this->scopeMobileReportCashier($request, $this->filters($request));
+        $cashierScoped = (int) ($filters['cashier_id'] ?? 0) > 0;
+        if (! $cashierScoped) {
+            return response()->json($this->reportFromView('v_daily_sales', $filters, [
+                'sale_day', 'branch_id', 'channel',
+            ]));
+        }
+
+        return response()->json($this->reportFromViewOverall(
+            'v_sales_by_cashier_daily',
+            $filters,
+            ['sale_day', 'branch_id', 'channel', 'cashier_id'],
+            ['organization_id', 'sale_day', 'branch_id', 'branch_name', 'channel'],
+            ['orders', 'gross', 'vat', 'net'],
+            [],
+            fn ($q) => $q->orderBy('sale_day')->orderBy('branch_name')->orderBy('channel'),
+        ));
     }
 
     public function routeSales(Request $request)
@@ -1112,12 +1142,17 @@ class ReportController extends Controller
 
     public function categorySales(Request $request)
     {
-        $filters = $this->filters($request);
+        $filters = $this->scopeMobileReportCashier($request, $this->filters($request));
+        $cashierScoped = (int) ($filters['cashier_id'] ?? 0) > 0;
+        $view = $cashierScoped ? 'v_sales_by_cashier_category' : 'v_category_sales';
 
         return response()->json($this->reportFromViewOverall(
-            'v_category_sales',
+            $view,
             $filters,
-            ['sale_date', 'branch_id', 'category_id', 'sub_category_id', 'product_code'],
+            array_merge(
+                ['sale_date', 'branch_id', 'category_id', 'sub_category_id', 'product_code'],
+                $cashierScoped ? ['cashier_id'] : [],
+            ),
             [
                 'organization_id', 'branch_id', 'category_id', 'category_name',
                 'sub_category_id', 'subcategory_name', 'product_code', 'product_name',
@@ -1695,7 +1730,7 @@ class ReportController extends Controller
 
     public function eodCashier(Request $request)
     {
-        return response()->json($this->reportFromView('v_eod_cashier_summary', $this->filters($request), [
+        return response()->json($this->reportFromView('v_eod_cashier_summary', $this->scopeMobileReportCashier($request, $this->filters($request)), [
             'sale_date', 'branch_id', 'cashier_id',
         ]));
     }
@@ -2559,7 +2594,36 @@ class ReportController extends Controller
 
     protected function canViewOtherCashiers(?User $user): bool
     {
-        return (bool) ($user?->is_admin || $user?->is_super_admin);
+        if (! $user) {
+            return false;
+        }
+
+        if ($user->is_admin || $user->is_super_admin) {
+            return true;
+        }
+
+        $permissions = app(UserPermissionService::class);
+        $gate = $this->erp->gateForUser($user);
+
+        return $permissions->hasPermission($user, 'sales.orders.view', $gate)
+            || $permissions->hasPermission($user, 'sales.manage', $gate);
+    }
+
+    /**
+     * Mobile sales reports are scoped server-side so caller-supplied cashier IDs
+     * cannot expose another user's data.
+     *
+     * @param  array<string, mixed>  $filters
+     * @return array<string, mixed>
+     */
+    protected function scopeMobileReportCashier(Request $request, array $filters): array
+    {
+        $user = $request->user();
+        if ($user && $this->isMobileRequest($request) && ! $this->canViewOtherCashiers($user)) {
+            $filters['cashier_id'] = (int) $user->id;
+        }
+
+        return $filters;
     }
 
     public function arAging(Request $request)

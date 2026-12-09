@@ -1064,6 +1064,7 @@ class CapabilityGate
             'as_mobile_auto_generate_product_code' => (bool) ($this->moduleSettings('sales')['as_mobile_auto_generate_product_code'] ?? true),
             'require_product_images' => (bool) ($this->moduleSettings('sales')['require_product_images'] ?? false),
             'as_mobile_ask_quantity_on_add' => (bool) ($this->moduleSettings('sales')['as_mobile_ask_quantity_on_add'] ?? false),
+            'as_mobile_allow_price_update' => (bool) ($this->moduleSettings('sales')['as_mobile_allow_price_update'] ?? false),
             'as_mobile_post_login_screen' => in_array(
                 (string) ($this->moduleSettings('sales')['as_mobile_post_login_screen'] ?? 'module_home'),
                 ['module_home', 'operations_dashboard'],

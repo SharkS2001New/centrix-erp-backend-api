@@ -19,6 +19,7 @@ class AddCartLineRequest extends FormRequest
             'serial_unit_id' => 'nullable|integer|min:1',
             'unit_price' => 'nullable|numeric|min:0',
             'display_unit_price' => 'nullable|numeric|min:0',
+            'price_adjustment_multiplier' => 'nullable|numeric|between:0.8,1.2',
             // POS / Centrix AS Mobile send the priced till line total. Without this,
             // validated() strips amount and checkout rejects full tenders as underpaid.
             'amount' => 'nullable|numeric|min:0',

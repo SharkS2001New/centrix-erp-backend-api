@@ -19,6 +19,7 @@ class UpdateCartLineRequest extends FormRequest
             'serial_unit_id' => 'prohibited',
             'unit_price' => 'sometimes|numeric|min:0',
             'display_unit_price' => 'sometimes|nullable|numeric|min:0',
+            'price_adjustment_multiplier' => 'sometimes|nullable|numeric|between:0.8,1.2',
             'amount' => 'sometimes|nullable|numeric|min:0',
             'uom' => 'sometimes|nullable|string|max:45',
             'on_wholesale_retail' => 'sometimes|boolean',

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Models\Sale;
+use App\Models\User;
 use App\Services\Auth\UserLoginChannelService;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Erp\ErpContext;
@@ -30,6 +31,23 @@ use Illuminate\Support\Facades\DB;
 class SaleController extends BaseResourceController
 {
     public function __construct(protected ErpContext $erp) {}
+
+    protected function canViewOtherCashiers(?User $user): bool
+    {
+        if (! $user) {
+            return false;
+        }
+
+        if ($user->is_admin || $user->is_super_admin) {
+            return true;
+        }
+
+        $permissions = app(UserPermissionService::class);
+        $gate = $this->erp->gateForUser($user);
+
+        return $permissions->hasPermission($user, 'sales.orders.view', $gate)
+            || $permissions->hasPermission($user, 'sales.manage', $gate);
+    }
 
     protected function modelClass(): string
     {
@@ -393,7 +411,7 @@ class SaleController extends BaseResourceController
             $query->where('sales.cashier_id', $cashierId);
         }
         $actor = $request->user();
-        if ($actor && ! $actor->is_admin && ! $actor->is_super_admin) {
+        if ($actor && ! $this->canViewOtherCashiers($actor)) {
             $channel = strtolower((string) $actor->currentAccessToken()?->login_channel);
             if (in_array($channel, UserLoginChannelService::shopMobileChannels(), true)) {
                 $query->where('sales.cashier_id', $actor->id);

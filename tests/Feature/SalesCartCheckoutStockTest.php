@@ -8,13 +8,17 @@ use App\Models\CurrentStock;
 use App\Models\InventoryTransaction;
 use App\Models\Organization;
 use App\Models\PaymentMethod;
+use App\Models\Permission;
 use App\Models\Product;
 use App\Models\RetailPackageSetting;
+use App\Models\Role;
 use App\Models\Sale;
 use App\Models\StockReservation;
 use App\Models\Uom;
 use App\Models\User;
 use App\Services\Sales\MobileSalesService;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -371,8 +375,7 @@ class SalesCartCheckoutStockTest extends TestCase
         ])->assertCreated()->json();
 
         $this->assertEquals('completed', $sale['status']);
-        // Ledger deduct runs afterResponse — response may still show unbalanced,
-        // but the sale must be balanced once the request finishes.
+        $this->assertEquals(1, (int) $sale['stock_balanced']);
         $this->assertEquals(1, (int) Sale::query()->findOrFail($sale['id'])->stock_balanced);
         $this->assertDatabaseMissing('cart_lines', ['cart_id' => $cartId]);
 
@@ -680,9 +683,6 @@ class SalesCartCheckoutStockTest extends TestCase
         $org->update(['module_settings' => $settings]);
 
         $product = Product::where('product_code', $this->productCode)->firstOrFail();
-        $unitPrice = max(100.0, (float) ($product->selling_price ?? $product->unit_price ?? 100));
-        $discount = round($unitPrice * 0.2, 2);
-        $net = round($unitPrice - $discount, 2);
 
         $cartId = $this->postJson('/api/v1/sales/carts', [
             'channel' => 'pos',
@@ -690,13 +690,21 @@ class SalesCartCheckoutStockTest extends TestCase
             'branch_id' => $this->user->branch_id,
         ])->assertCreated()->json('id');
 
-        $lineCart = $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+        $baseCart = $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
             'product_code' => $this->productCode,
             'quantity' => 1,
-            'unit_price' => $unitPrice,
-            'amount' => $net,
-            'discount_given' => $discount,
         ])->assertCreated()->json();
+        $gross = (float) $baseCart['lines'][0]['amount'];
+        $discount = round($gross * 0.2, 2);
+        $net = round($gross - $discount, 2);
+
+        $lineCart = $this->patchJson(
+            "/api/v1/sales/carts/{$cartId}/lines/{$baseCart['lines'][0]['update_code']}",
+            [
+                'amount' => $net,
+                'discount_given' => $discount,
+            ],
+        )->assertOk()->json();
 
         $this->assertEqualsWithDelta($net, (float) ($lineCart['lines'][0]['amount'] ?? 0), 0.01);
         $this->assertEqualsWithDelta($discount, (float) ($lineCart['lines'][0]['discount_given'] ?? 0), 0.01);
@@ -710,6 +718,221 @@ class SalesCartCheckoutStockTest extends TestCase
 
         $this->assertSame('completed', $sale['status']);
         $this->assertEqualsWithDelta($net, (float) ($sale['order_total'] ?? 0), 0.01);
+    }
+
+    public function test_as_mobile_price_updates_require_permission_and_stay_within_twenty_percent(): void
+    {
+        $org = Organization::findOrFail($this->user->organization_id);
+        $salesSettings = $org->module_settings['sales'] ?? [];
+        $salesSettings['as_mobile_allow_price_update'] = true;
+        $org->putModuleSettingsSection('sales', $salesSettings);
+
+        $product = Product::query()
+            ->where('organization_id', $this->user->organization_id)
+            ->where('sell_by_amount', false)
+            ->where('track_imei', false)
+            ->firstOrFail();
+        $permissionIds = Permission::query()
+            ->whereIn('permission_code', ['sales.create', 'centrix_as_mobile.sales_price.update'])
+            ->pluck('id', 'permission_code');
+        $this->assertCount(2, $permissionIds);
+
+        $role = Role::query()->create([
+            'role_name' => 'AS Mobile price test',
+            'scope' => 'branch',
+            'organization_id' => $this->user->organization_id,
+            'is_active' => true,
+        ]);
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => $permissionIds['sales.create'],
+        ]);
+        $mobileUser = User::query()->create([
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'role_id' => $role->id,
+            'username' => 'as_mobile_price_'.uniqid(),
+            'password' => $this->user->password,
+            'full_name' => 'AS Mobile price test',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+        Sanctum::actingAs($mobileUser);
+
+        $createCart = fn (): int => (int) $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'order_source' => 'mobile',
+            'branch_id' => $mobileUser->branch_id,
+            'offline_sync' => true,
+        ])->assertCreated()->json('id');
+
+        $sharedCartId = (int) $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'order_source' => 'mobile',
+            'branch_id' => $mobileUser->branch_id,
+        ])->assertCreated()->json('id');
+        $this->postJson("/api/v1/sales/carts/{$sharedCartId}/lines", [
+            'product_code' => $product->product_code,
+            'quantity' => 1,
+        ])->assertCreated();
+
+        $baseCartId = $createCart();
+        $baseCart = $this->postJson("/api/v1/sales/carts/{$baseCartId}/lines", [
+            'product_code' => $product->product_code,
+            'quantity' => 1,
+        ])->assertCreated()->json();
+        $baseAmount = (float) $baseCart['lines'][0]['amount'];
+        $this->assertGreaterThan(0, $baseAmount);
+
+        $this->patchJson(
+            "/api/v1/sales/carts/{$baseCartId}/lines/{$baseCart['lines'][0]['update_code']}",
+            [
+                'price_adjustment_multiplier' => 1.2,
+                'amount' => round($baseAmount * 1.2, 2),
+            ],
+        )->assertUnprocessable()
+            ->assertJsonValidationErrors(['price_adjustment_multiplier']);
+
+        $unauthorizedCartId = $createCart();
+        $this->postJson("/api/v1/sales/carts/{$unauthorizedCartId}/lines", [
+            'product_code' => $product->product_code,
+            'quantity' => 1,
+            'price_adjustment_multiplier' => 1.2,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['price_adjustment_multiplier']);
+
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => $permissionIds['centrix_as_mobile.sales_price.update'],
+        ]);
+        Cache::forget('role_permission_ids:'.$role->id);
+
+        $updatedCart = $this->patchJson(
+            "/api/v1/sales/carts/{$baseCartId}/lines/{$baseCart['lines'][0]['update_code']}",
+            [
+                'price_adjustment_multiplier' => 0.8,
+                'amount' => round($baseAmount * 0.8, 2),
+            ],
+        )->assertOk()->json();
+        $this->assertEqualsWithDelta(
+            round($baseAmount * 0.8, 2),
+            (float) $updatedCart['lines'][0]['amount'],
+            0.01,
+        );
+
+        $salesSettings['as_mobile_allow_price_update'] = false;
+        $org->putModuleSettingsSection('sales', $salesSettings);
+        $disabledCartId = $createCart();
+        $this->postJson("/api/v1/sales/carts/{$disabledCartId}/lines", [
+            'product_code' => $product->product_code,
+            'quantity' => 1,
+            'price_adjustment_multiplier' => 1.2,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['price_adjustment_multiplier']);
+
+        $salesSettings['as_mobile_allow_price_update'] = true;
+        $org->putModuleSettingsSection('sales', $salesSettings);
+
+        $sharedCart = $this->postJson("/api/v1/sales/carts/{$sharedCartId}/lines", [
+            'product_code' => $product->product_code,
+            'quantity' => 1,
+            'price_adjustment_multiplier' => 1.2,
+            'amount' => round($baseAmount * 1.2, 2),
+        ])->assertCreated()->json();
+        $this->assertCount(2, $sharedCart['lines']);
+        $sharedAmounts = collect($sharedCart['lines'])
+            ->pluck('amount')
+            ->map(fn ($amount) => (float) $amount)
+            ->sort()
+            ->values();
+        $this->assertEqualsWithDelta($baseAmount, $sharedAmounts[0], 0.01);
+        $this->assertEqualsWithDelta(round($baseAmount * 1.2, 2), $sharedAmounts[1], 0.01);
+
+        foreach ([0.8, 1.2] as $multiplier) {
+            $cartId = $createCart();
+            $expectedAmount = round($baseAmount * $multiplier, 2);
+            $adjustedCart = $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+                'product_code' => $product->product_code,
+                'quantity' => 1,
+                'price_adjustment_multiplier' => $multiplier,
+                'amount' => $expectedAmount,
+            ])->assertCreated()->json();
+
+            $adjustedLine = collect($adjustedCart['lines'])->first(
+                fn (array $line) => abs((float) $line['amount'] - $expectedAmount) <= 0.01,
+            );
+            $this->assertNotNull($adjustedLine);
+            $this->assertEqualsWithDelta(
+                $expectedAmount,
+                (float) $adjustedLine['amount'],
+                0.01,
+            );
+        }
+
+        $invalidCartId = $createCart();
+        foreach ([0.79, 1.21] as $multiplier) {
+            $this->postJson("/api/v1/sales/carts/{$invalidCartId}/lines", [
+                'product_code' => $product->product_code,
+                'quantity' => 1,
+                'price_adjustment_multiplier' => $multiplier,
+            ])->assertUnprocessable()
+                ->assertJsonValidationErrors(['price_adjustment_multiplier']);
+        }
+
+        $embeddedCart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'order_source' => 'mobile',
+            'branch_id' => $mobileUser->branch_id,
+            'offline_sync' => true,
+            'lines' => [[
+                'product_code' => $product->product_code,
+                'quantity' => 1,
+                'price_adjustment_multiplier' => 1.2,
+                'amount' => round($baseAmount * 1.2, 2),
+            ]],
+        ])->assertCreated()->json();
+        $this->assertEqualsWithDelta(
+            round($baseAmount * 1.2, 2),
+            (float) $embeddedCart['lines'][0]['amount'],
+            0.01,
+        );
+
+        $template = Product::query()
+            ->where('organization_id', $this->user->organization_id)
+            ->firstOrFail();
+        $uom = Uom::query()->create([
+            'uom_type' => 'carton',
+            'full_name' => 'carton',
+            'conversion_factor' => 24,
+            'middle_factor' => 12,
+            'middle_packaging_label' => 'dozen',
+            'small_packaging_label' => 'piece',
+            'uses_small_packaging' => true,
+            'is_base_unit' => false,
+            'organization_id' => $this->user->organization_id,
+            'created_by' => $this->user->id,
+        ]);
+        $packagedProduct = Product::query()->create([
+            'product_code' => 'PRICE-PKG-'.uniqid(),
+            'product_name' => 'Packaged price update product',
+            'subcategory_id' => $template->subcategory_id,
+            'unit_id' => $uom->id,
+            'unit_price' => 2400,
+            'vat_id' => $template->vat_id,
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'created_by' => $this->user->id,
+            'manage_stock' => false,
+        ]);
+        $packagedCartId = $createCart();
+        $packagedCart = $this->postJson("/api/v1/sales/carts/{$packagedCartId}/lines", [
+            'product_code' => $packagedProduct->product_code,
+            'quantity' => 24,
+            'price_adjustment_multiplier' => 1.2,
+            'amount' => 2880,
+        ])->assertCreated()->json();
+        $this->assertEqualsWithDelta(2880, (float) $packagedCart['lines'][0]['amount'], 0.01);
     }
 
     public function test_cart_order_discount_reduces_checkout_total(): void

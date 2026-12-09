@@ -1892,7 +1892,7 @@ Route::prefix('v1')->group(function () {
         });
 
         Route::get('sales/delivery-orders', [\App\Http\Controllers\Api\V1\Operations\DeliveryOrderController::class, 'index'])
-            ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.deliveries_card.view');
+            ->middleware('erp.permission:sales.create|sales.orders.view|sales.manage|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.deliveries_card.view');
         Route::post('sales/delivery-orders/{saleId}/process', [\App\Http\Controllers\Api\V1\Operations\DeliveryOrderController::class, 'process'])
             ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.deliveries_card.edit');
 

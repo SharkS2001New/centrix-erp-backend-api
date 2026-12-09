@@ -30,6 +30,7 @@ class StoreCartRequest extends FormRequest
             'lines.*.serial_unit_id' => 'nullable|integer|min:1',
             'lines.*.unit_price' => 'nullable|numeric|min:0',
             'lines.*.display_unit_price' => 'nullable|numeric|min:0',
+            'lines.*.price_adjustment_multiplier' => 'nullable|numeric|between:0.8,1.2',
             'lines.*.uom' => 'nullable|string|max:64',
             'lines.*.product_vat' => 'nullable|numeric|min:0',
             'lines.*.discount_given' => 'nullable|numeric|min:0',

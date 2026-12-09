@@ -1285,11 +1285,6 @@ class MobileSalesService
 
     protected function canViewAllCashierOrders(User $user): bool
     {
-        $loginChannel = strtolower((string) $user->currentAccessToken()?->login_channel);
-        if (in_array($loginChannel, UserLoginChannelService::shopMobileChannels(), true)) {
-            return (bool) ($user->is_admin || $user->is_super_admin);
-        }
-
         if ($user->is_admin || $user->is_super_admin) {
             return true;
         }

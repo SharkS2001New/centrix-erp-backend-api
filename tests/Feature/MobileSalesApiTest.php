@@ -1850,19 +1850,22 @@ class MobileSalesApiTest extends TestCase
         ], $overrides));
     }
 
-    public function test_mobile_sales_cashier_filter_is_available_only_to_admins(): void
+    public function test_mobile_sales_cashier_filter_is_available_to_permissioned_managers(): void
     {
-        $rep = $this->makeMobileUser([
+        $rep = $this->makeMobileCashierWithoutApprove([
             'username' => 'mobile_filter_rep_'.uniqid(),
         ]);
-        $otherRep = $this->makeMobileUser([
+        $otherRep = $this->makeMobileCashierWithoutApprove([
             'username' => 'mobile_filter_other_'.uniqid(),
         ]);
+        $this->grantRolePermissions($rep, ['sales.create', 'mobile_sales.orders.create']);
+        $this->grantRolePermissions($otherRep, ['sales.create', 'mobile_sales.orders.create']);
         $admin = $this->makeMobileUser([
             'username' => 'mobile_filter_admin_'.uniqid(),
             'is_admin' => true,
             'assigned_route_id' => null,
         ]);
+        $this->grantRolePermissions($admin, ['sales.view', 'reports.view']);
         $routeScope = app(\App\Services\Auth\UserMobileOrderScopeService::class);
         $routeScope->syncAssignedRoutes($admin, []);
 
@@ -1885,6 +1888,34 @@ class MobileSalesApiTest extends TestCase
         $adminOrderIds = collect($adminRows)->pluck('id')->map(fn ($id) => (int) $id);
         $this->assertTrue($adminOrderIds->contains($otherSale->id));
         $this->assertFalse($adminOrderIds->contains($repSale->id));
+
+        $manager = $this->makeMobileUser([
+            'username' => 'mobile_filter_manager_'.uniqid(),
+            'assigned_route_id' => null,
+            'mobile_order_scope' => 'normal_only',
+        ]);
+        $this->grantRolePermissions($manager, [
+            'sales.orders.view',
+            'sales.view',
+            'reports.view',
+        ]);
+        $routeScope->syncAssignedRoutes($manager, []);
+        $this->app['auth']->forgetGuards();
+        $managerToken = $this->flushHeaders()->loginMobile($manager);
+        $this->app['auth']->forgetGuards();
+        $managerRows = $this->flushHeaders()->withToken($managerToken)
+            ->getJson('/api/v1/mobile/orders?'.http_build_query([
+                'from_date' => $from,
+                'to_date' => $from,
+                'all_channels' => 1,
+                'all_cashiers' => 1,
+                'cashier_id' => $otherRep->id,
+            ]))
+            ->assertOk()
+            ->json('data');
+        $managerOrderIds = collect($managerRows)->pluck('id')->map(fn ($id) => (int) $id);
+        $this->assertTrue($managerOrderIds->contains($otherSale->id));
+        $this->assertFalse($managerOrderIds->contains($repSale->id));
 
         $this->app['auth']->forgetGuards();
         $repToken = $this->flushHeaders()->loginMobile($rep);
@@ -1936,27 +1967,57 @@ class MobileSalesApiTest extends TestCase
             collect($adminReportRows)->pluck('cashier_id')->map(fn ($id) => (int) $id)->unique()->values()->all(),
             'Admins must be able to filter Sales by User to another cashier.',
         );
+
+        $this->app['auth']->forgetGuards();
+        $managerReportRows = $this->flushHeaders()->withToken($managerToken)
+            ->getJson('/api/v1/reports/sales-by-user?'.http_build_query([
+                'from_date' => $today,
+                'to_date' => $today,
+                'cashier_id' => $otherRep->id,
+                'per_page' => 50,
+            ]))
+            ->assertOk()
+            ->json('data');
+        $this->assertNotEmpty($managerReportRows);
+        $this->assertSame(
+            [(int) $otherRep->id],
+            collect($managerReportRows)->pluck('cashier_id')->map(fn ($id) => (int) $id)->unique()->values()->all(),
+            'Permissioned mobile managers must be able to filter Sales by User.',
+        );
     }
 
-    public function test_mobile_eod_and_cashier_lookup_are_scoped_for_non_admins(): void
+    public function test_mobile_eod_and_cashier_lookup_support_permissioned_managers(): void
     {
-        $rep = $this->makeMobileUser([
+        $rep = $this->makeMobileCashierWithoutApprove([
             'username' => 'mobile_eod_rep_'.uniqid(),
             'assigned_route_id' => null,
         ]);
-        $otherRep = $this->makeMobileUser([
+        $otherRep = $this->makeMobileCashierWithoutApprove([
             'username' => 'mobile_eod_other_'.uniqid(),
             'assigned_route_id' => null,
         ]);
+        $this->grantRolePermissions($rep, ['sales.create', 'mobile_sales.orders.create']);
+        $this->grantRolePermissions($otherRep, ['sales.create', 'mobile_sales.orders.create']);
         $admin = $this->makeMobileUser([
             'username' => 'mobile_eod_admin_'.uniqid(),
             'is_admin' => true,
             'assigned_route_id' => null,
         ]);
+        $this->grantRolePermissions($admin, ['sales.view', 'reports.view']);
+        $manager = $this->makeMobileUser([
+            'username' => 'mobile_eod_manager_'.uniqid(),
+            'assigned_route_id' => null,
+        ]);
+        $this->grantRolePermissions($manager, [
+            'sales.orders.view',
+            'sales.view',
+            'reports.view',
+        ]);
         $routeScope = app(\App\Services\Auth\UserMobileOrderScopeService::class);
         $routeScope->syncAssignedRoutes($rep, []);
         $routeScope->syncAssignedRoutes($otherRep, []);
         $routeScope->syncAssignedRoutes($admin, []);
+        $routeScope->syncAssignedRoutes($manager, []);
 
         $today = now()->toDateString();
         $repToken = $this->loginMobile($rep);
@@ -1988,6 +2049,91 @@ class MobileSalesApiTest extends TestCase
             ]))
             ->assertOk()
             ->assertJsonPath('cashier_id', $otherRep->id);
+
+        $this->app['auth']->forgetGuards();
+        $managerToken = $this->flushHeaders()->loginMobile($manager);
+        $this->app['auth']->forgetGuards();
+        $this->flushHeaders()->withToken($managerToken)
+            ->getJson('/api/v1/mobile/eod-report?'.http_build_query([
+                'sale_date' => $today,
+                'cashier_id' => $otherRep->id,
+            ]))
+            ->assertOk()
+            ->assertJsonPath('cashier_id', $otherRep->id);
+
+        $managerCashiers = $this->withToken($managerToken)
+            ->getJson('/api/v1/mobile/filter-cashiers')
+            ->assertOk()
+            ->json('data');
+        $this->assertContains(
+            $otherRep->id,
+            collect($managerCashiers)->pluck('id')->map(fn ($id) => (int) $id)->all(),
+        );
+    }
+
+    public function test_mobile_delivery_orders_are_cashier_scoped_with_manager_filtering(): void
+    {
+        $rep = $this->makeMobileCashierWithoutApprove([
+            'username' => 'mobile_delivery_rep_'.uniqid(),
+        ]);
+        $otherRep = $this->makeMobileCashierWithoutApprove([
+            'username' => 'mobile_delivery_other_'.uniqid(),
+        ]);
+        $manager = $this->makeMobileUser([
+            'username' => 'mobile_delivery_manager_'.uniqid(),
+            'assigned_route_id' => null,
+        ]);
+        $this->grantRolePermissions($manager, [
+            'sales.orders.view',
+            'sales.view',
+            'reports.view',
+        ]);
+
+        $organization = \App\Models\Organization::query()
+            ->findOrFail($rep->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'sales_rep_stock_enabled' => true,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+
+        $template = Sale::query()
+            ->where('organization_id', $rep->organization_id)
+            ->where('channel', 'mobile')
+            ->firstOrFail();
+        $repDelivery = $this->createMobileReportSale($template, $rep, 100);
+        $otherDelivery = $this->createMobileReportSale($template, $otherRep, 200);
+        foreach ([$repDelivery, $otherDelivery] as $delivery) {
+            $delivery->update([
+                'fulfillment_meta' => [
+                    'delivery_order' => true,
+                    'delivery_status' => 'pending',
+                ],
+            ]);
+        }
+
+        $repToken = $this->loginMobile($rep);
+        $repRows = $this->withToken($repToken)
+            ->getJson('/api/v1/sales/delivery-orders?cashier_id='.$otherRep->id)
+            ->assertOk()
+            ->json('data');
+        $this->assertSame(
+            [$repDelivery->id],
+            collect($repRows)->pluck('id')->map(fn ($id) => (int) $id)->all(),
+        );
+
+        $this->app['auth']->forgetGuards();
+        $managerToken = $this->flushHeaders()->loginMobile($manager);
+        $this->app['auth']->forgetGuards();
+        $managerRows = $this->flushHeaders()->withToken($managerToken)
+            ->getJson('/api/v1/sales/delivery-orders?cashier_id='.$otherRep->id)
+            ->assertOk()
+            ->json('data');
+        $this->assertSame(
+            [$otherDelivery->id],
+            collect($managerRows)->pluck('id')->map(fn ($id) => (int) $id)->all(),
+        );
+        $this->assertFalse((bool) $managerRows[0]['can_process']);
     }
 
     protected function createMobileReportSale(Sale $template, User $cashier, float $total): Sale
@@ -2812,12 +2958,51 @@ class MobileSalesApiTest extends TestCase
 
     protected function loginMobile(User $user): string
     {
-        return $this->postJson('/api/v1/auth/login', [
+        $response = $this->postJson('/api/v1/auth/login', [
             'company_code' => 'DEMO',
             'username' => $user->username,
             'password' => 'password',
             'client_id' => 'MOBILE_TEST_'.uniqid(),
             'login_channel' => 'mobile',
-        ])->assertOk()->json('token');
+        ])->assertOk();
+        $token = $response->json('token');
+
+        if ($response->json('must_change_pin')) {
+            $this->withToken($token)
+                ->postJson('/api/v1/auth/set-required-pin', [
+                    'pin' => '1234',
+                    'pin_confirmation' => '1234',
+                ])
+                ->assertOk();
+        }
+
+        return $token;
+    }
+
+    /** @param list<string> $permissionCodes */
+    protected function grantRolePermissions(User $user, array $permissionCodes): void
+    {
+        \App\Services\Erp\PermissionMatrixService::ensure();
+
+        $role = \App\Models\Role::query()->create([
+            'role_name' => 'Mobile Test Role '.uniqid(),
+            'organization_id' => $user->organization_id,
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        $permissionIds = DB::table('permissions')
+            ->whereIn('permission_code', $permissionCodes)
+            ->pluck('id')
+            ->all();
+        $this->assertCount(count($permissionCodes), $permissionIds);
+
+        foreach ($permissionIds as $permissionId) {
+            DB::table('role_permissions')->insertOrIgnore([
+                'role_id' => $role->id,
+                'permission_id' => (int) $permissionId,
+            ]);
+        }
+
+        $user->update(['role_id' => $role->id]);
     }
 }

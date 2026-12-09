@@ -8,9 +8,9 @@ use App\Services\Sales\CheckoutFinalizationService;
 use Illuminate\Foundation\Bus\Dispatchable;
 
 /**
- * Runs after the checkout HTTP response so POS can print immediately.
- * Not queued — afterResponse() executes in-process once the response is sent,
- * so no worker is required for stock/journal/notifications to finish.
+ * Runs after the checkout response for deferred edit stock and non-critical side
+ * effects. Ordinary checkout stock deductions are committed in the sale transaction.
+ * Not queued — afterResponse() executes in-process once the response is sent.
  */
 class FinalizeSaleAfterCheckoutJob
 {

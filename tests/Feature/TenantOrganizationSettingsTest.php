@@ -299,6 +299,7 @@ class TenantOrganizationSettingsTest extends TestCase
             'show_checkout_on_create_order' => ! ($before['show_checkout_on_create_order'] ?? true),
             'enable_mobile_orders' => false,
             'show_product_code_on_receipt' => ! ($before['show_product_code_on_receipt'] ?? false),
+            'as_mobile_allow_price_update' => ! ($before['as_mobile_allow_price_update'] ?? false),
             'stock_deduct_on' => 'trip_load',
             'require_pos_till_float' => true,
             'allow_discounts' => ! ($before['allow_discounts'] ?? false),
@@ -309,6 +310,7 @@ class TenantOrganizationSettingsTest extends TestCase
         $this->assertSame((bool) ($before['show_checkout_on_create_order'] ?? true), (bool) $after['show_checkout_on_create_order']);
         $this->assertSame((bool) ($before['enable_mobile_orders'] ?? true), (bool) $after['enable_mobile_orders']);
         $this->assertSame((bool) ($before['show_product_code_on_receipt'] ?? false), (bool) $after['show_product_code_on_receipt']);
+        $this->assertSame((bool) ($before['as_mobile_allow_price_update'] ?? false), (bool) $after['as_mobile_allow_price_update']);
         $this->assertSame($before['stock_deduct_on'] ?? 'order_completed', $after['stock_deduct_on']);
         $this->assertSame((bool) ($before['require_pos_till_float'] ?? false), (bool) $after['require_pos_till_float']);
         $this->assertNotSame((bool) ($before['allow_discounts'] ?? false), (bool) $after['allow_discounts']);

@@ -29,6 +29,7 @@ use App\Services\Erp\FloatSessionValidator;
 use App\Services\Erp\OrderWorkflowService;
 use App\Jobs\FinalizeSaleAfterCheckoutJob;
 use App\Jobs\SubmitSaleKraAfterCheckoutJob;
+use App\Services\Sales\CheckoutFinalizationService;
 use App\Services\Sales\SaleInventoryRestorer;
 use App\Services\Sales\PosOrderEditService;
 use App\Services\Accounting\CustomerInvoiceService;
@@ -192,8 +193,8 @@ class CheckoutController extends Controller
             $timing['kra_ms'] = (int) round((microtime(true) - $kraStarted) * 1000);
         }
 
-        // Stock ledger, journals, SMS/email, trip assignment, cache invalidation,
-        // and deferred mobile AR/loyalty run after the HTTP response.
+        // Journals, SMS/email, trip assignment, and deferred mobile AR/loyalty run
+        // after the HTTP response. Stock due at checkout is already committed.
         $fulfillmentMeta = is_array($sale->fulfillment_meta) ? $sale->fulfillment_meta : [];
         $needsFinalize = $deductStock
             || $runSideEffects
@@ -388,8 +389,8 @@ class CheckoutController extends Controller
     }
 
     /**
-     * Persist the sale (and optional KRA) synchronously; stock ledger / journals /
-     * notifications are finalized after the HTTP response.
+     * Persist the sale, apply due stock movements, and optional KRA synchronously;
+     * journals and notifications are finalized after the HTTP response.
      *
      * @return array{sale: Sale, deduct_stock: bool, run_side_effects: bool, pending_kra?: bool, buyer_pin?: ?string, timing?: array<string, mixed>}
      */
@@ -1723,6 +1724,23 @@ class CheckoutController extends Controller
                     $sale->fulfillment_meta = $chargedMeta;
                     $sale->save();
                 }
+            }
+
+            $deferredStockReverse = $isMobileChannel
+                && ($priorSale !== null || $appendPriorSale !== null);
+            if (
+                $pendingStockDeduct
+                && ! $isPreviousOrderEditSettlement
+                && ! $deferredStockReverse
+            ) {
+                $deductStarted = microtime(true);
+                app(CheckoutFinalizationService::class)->deductSaleStock(
+                    $sale->fresh(['items']) ?? $sale,
+                    $user,
+                    $gate,
+                );
+                $pendingStockDeduct = false;
+                $txTiming['stock_deduct_ms'] = (int) round((microtime(true) - $deductStarted) * 1000);
             }
 
             return [

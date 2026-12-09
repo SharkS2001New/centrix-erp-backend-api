@@ -116,11 +116,13 @@ class PosLinePricingService
         }
 
         $factor = max(1.0, (float) ($product->unit?->conversion_factor ?? 1));
-        $entryQty = app(RetailPackageQuantityService::class)->entryQuantityFromBase(
-            $baseQty,
+        $entryQty = $this->entryQuantityForLine(
             $product,
+            $baseQty,
+            $isRetailLine,
             $retailMeasureLevel,
-        ) ?? ($factor > 1 && ! $isRetailLine ? $baseQty / $factor : $baseQty);
+            $priceBasis,
+        );
 
         if ($priceBasis === 'intermediary') {
             $perBase = $this->intermediaryPricePerBase($product);
@@ -128,7 +130,6 @@ class PosLinePricingService
                 && ($product->unit?->uses_small_packaging ?? true) === false;
             if ($fullUnits && $perBase !== null) {
                 $perBase = (float) $product->intermediary_wholesale_price;
-                $entryQty = $baseQty;
             }
             if ($perBase === null) {
                 throw ValidationException::withMessages([
@@ -207,6 +208,33 @@ class PosLinePricingService
         $unitPrice = $entryQty > 0 ? round($beforeDiscount / $entryQty, 4) : 0.0;
 
         return [$unitPrice, $amount];
+    }
+
+    public function entryQuantityForLine(
+        Product $product,
+        float $baseQty,
+        bool $isRetailLine,
+        ?string $retailMeasureLevel = null,
+        ?string $priceBasis = null,
+    ): float {
+        $product->loadMissing('unit');
+        $factor = max(1.0, (float) ($product->unit?->conversion_factor ?? 1));
+        $entryQuantity = app(RetailPackageQuantityService::class)->entryQuantityFromBase(
+            $baseQty,
+            $product,
+            $retailMeasureLevel,
+        ) ?? ($factor > 1 && ! $isRetailLine ? $baseQty / $factor : $baseQty);
+
+        if (
+            $priceBasis === 'intermediary'
+            && ! $isRetailLine
+            && ! $product->sell_by_amount
+            && ($product->unit?->uses_small_packaging ?? true) === false
+        ) {
+            return $baseQty;
+        }
+
+        return $entryQuantity;
     }
 
     public function intermediaryPricePerBase(Product $product): ?float
