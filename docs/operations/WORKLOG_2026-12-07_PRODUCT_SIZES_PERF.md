@@ -84,6 +84,21 @@ Real gaps found and addressed (additive):
   commit are deferred until explicitly requested, as required by repository
   workflow.
 
+## Size-SKU stock balance follow-up (2026-12-08)
+
+- Confirmed stock receipt and stock-take operations use the concrete size
+  product code as the inventory key, with branch balances stored separately.
+- The size picker fetches those concrete product codes through `/products`;
+  branch-scoped product responses overlay shop/store quantities from
+  `current_stock` and account for active reservations. The picker merges this
+  data by SKU, so the parent style does not combine quantities across sizes.
+- Extended `ManualStockReceiveTest` to verify that, after receiving two sizes,
+  the branch-scoped lean product API returns each SKU's own shop and store
+  available balances. Focused PHPUnit run passed (1 test, 14 assertions);
+  PHP syntax checks passed for the receive and stock-take balance tests.
+- No stock-accounting code change was needed; the follow-up adds regression
+  coverage for the catalogue/picker balance response. No commit was made.
+
 ## Catalogue parity follow-up (2026-12-08)
 
 - Lean product lists omitted `style_code` and `size_label`, preventing mobile

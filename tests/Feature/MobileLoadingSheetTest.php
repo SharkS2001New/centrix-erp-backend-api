@@ -4,8 +4,10 @@ namespace Tests\Feature;
 
 use App\Http\Middleware\EnsureOrganizationLicenseActive;
 use App\Models\Organization;
+use App\Models\Product;
 use App\Models\RouteModel;
 use App\Models\Sale;
+use App\Models\SaleItem;
 use App\Models\User;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
@@ -117,6 +119,23 @@ class MobileLoadingSheetTest extends TestCase
             'amount_paid' => 0,
         ]);
 
+        $product = Product::query()
+            ->where('organization_id', $this->user->organization_id)
+            ->firstOrFail();
+        $product->forceFill([
+            'style_code' => 'PICK-DRESS',
+            'size_label' => '22',
+        ])->save();
+        SaleItem::create([
+            'sale_id' => $sale->id,
+            'product_code' => $product->product_code,
+            'line_no' => 1,
+            'quantity' => 1,
+            'selling_price' => 100,
+            'amount' => 100,
+            'on_wholesale_retail' => 0,
+        ]);
+
         $listDate = $sale->created_at->format('Y-m-d');
 
         $this->getJson('/api/v1/sales/mobile-picking-sheets')
@@ -132,7 +151,11 @@ class MobileLoadingSheetTest extends TestCase
         ]))
             ->assertOk()
             ->assertJsonPath('picking_list.route_id', $this->route->id)
-            ->assertJsonPath('picking_list.list_date', $listDate);
+            ->assertJsonPath('picking_list.list_date', $listDate)
+            ->assertJsonFragment([
+                'style_code' => 'PICK-DRESS',
+                'size_label' => '22',
+            ]);
 
         $detail = $detailResponse->json();
         $this->assertIsArray($detail['picking_list']['lines'] ?? null);

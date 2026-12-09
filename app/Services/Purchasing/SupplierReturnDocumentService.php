@@ -432,6 +432,8 @@ class SupplierReturnDocumentService
                 'id' => (int) $line->id,
                 'product_code' => $line->product_code,
                 'product_name' => $line->product_name,
+                'style_code' => $line->product?->style_code,
+                'size_label' => $line->product?->size_label,
                 'quantity' => (float) $line->quantity,
                 'package_type' => $line->package_type,
                 'package_type_label' => $line->package_type_label ?? $this->packageTypeLabel($line->package_type),

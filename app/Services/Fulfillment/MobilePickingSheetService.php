@@ -276,6 +276,8 @@ class MobilePickingSheetService
                 'line_no' => $lineNo++,
                 'product_code' => (string) $productCode,
                 'product_name' => $product?->product_name ?? (string) $productCode,
+                'style_code' => $product?->style_code,
+                'size_label' => $product?->size_label,
                 'shelf_location' => null,
                 'stock_location' => 'store',
                 'required_qty' => round($wholesaleQty + $retailQty, 4),

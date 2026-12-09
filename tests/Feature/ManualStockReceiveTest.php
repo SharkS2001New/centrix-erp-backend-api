@@ -2,9 +2,13 @@
 
 namespace Tests\Feature;
 
+use App\Models\CurrentStock;
+use App\Models\Organization;
 use App\Models\Product;
 use App\Models\StockReceipt;
 use App\Models\User;
+use App\Services\Catalog\ProductStyleCatalogueService;
+use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -82,7 +86,7 @@ class ManualStockReceiveTest extends TestCase
             (float) $product->fresh()->last_cost_price,
         );
 
-        $valuation = \Illuminate\Support\Facades\DB::table('v_stock_valuation')
+        $valuation = DB::table('v_stock_valuation')
             ->where('organization_id', $this->user->organization_id)
             ->where('branch_id', $this->user->branch_id)
             ->where('product_code', $product->product_code)
@@ -90,5 +94,67 @@ class ManualStockReceiveTest extends TestCase
 
         $this->assertNotNull($valuation);
         $this->assertSame(55.5, (float) $valuation->last_cost_price);
+    }
+
+    public function test_manual_receive_keeps_size_sku_balances_independent(): void
+    {
+        $organization = Organization::query()->findOrFail($this->user->organization_id);
+        $organization->product_catalogue_mode = ProductStyleCatalogueService::MODE_STYLE_SIZE;
+        $organization->save();
+
+        $products = Product::query()
+            ->where('organization_id', $this->user->organization_id)
+            ->where('manage_stock', true)
+            ->limit(2)
+            ->get();
+        $this->assertCount(2, $products);
+
+        $styleCode = 'RECEIVE-SIZE-'.strtoupper(uniqid());
+        foreach ($products->values() as $index => $product) {
+            $product->forceFill([
+                'style_code' => $styleCode,
+                'size_label' => $index === 0 ? 'S' : 'M',
+            ])->save();
+            CurrentStock::query()->updateOrCreate(
+                ['product_code' => $product->product_code, 'branch_id' => $this->user->branch_id],
+                ['shop_quantity' => 1 + $index, 'store_quantity' => 5 + $index],
+            );
+
+            $this->postJson('/api/v1/inventory/receive', [
+                'product_code' => $product->product_code,
+                'branch_id' => $this->user->branch_id,
+                'units_received' => 4 + $index,
+                'cost_price' => 100,
+                'stock_location' => 'shop',
+                'invoice_number' => 'GRN-SIZE-'.uniqid(),
+            ])->assertCreated();
+        }
+
+        foreach ($products->values() as $index => $product) {
+            $stock = CurrentStock::query()
+                ->where('product_code', $product->product_code)
+                ->where('branch_id', $this->user->branch_id)
+                ->firstOrFail();
+            $this->assertSame((float) (5 + 2 * $index), (float) $stock->shop_quantity);
+            $this->assertSame((float) (5 + $index), (float) $stock->store_quantity);
+        }
+
+        $catalogProducts = $this->getJson('/api/v1/products?'.http_build_query([
+            'product_codes' => $products->pluck('product_code')->implode(','),
+            'branch_id' => $this->user->branch_id,
+            'per_page' => 2,
+            'fields' => 'lean',
+            'include_out_of_stock' => 1,
+        ]))
+            ->assertOk()
+            ->json('data');
+        $catalogByCode = collect($catalogProducts)->keyBy('product_code');
+
+        foreach ($products->values() as $index => $product) {
+            $catalogProduct = $catalogByCode->get($product->product_code);
+            $this->assertNotNull($catalogProduct);
+            $this->assertSame((float) (5 + 2 * $index), (float) $catalogProduct['stock_available_shop']);
+            $this->assertSame((float) (5 + $index), (float) $catalogProduct['stock_available_store']);
+        }
     }
 }

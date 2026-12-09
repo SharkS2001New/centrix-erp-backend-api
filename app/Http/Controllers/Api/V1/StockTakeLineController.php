@@ -39,6 +39,8 @@ class StockTakeLineController extends BaseResourceController
                 'stock_take_lines.*',
                 'b.organization_id as stock_take_organization_id',
                 'p.product_name',
+                'p.style_code',
+                'p.size_label',
                 'p.unit_id',
                 'p.subcategory_id',
                 'p.sell_by_amount',

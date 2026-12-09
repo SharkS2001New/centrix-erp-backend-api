@@ -6,11 +6,14 @@ use App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController;
 use App\Http\Middleware\EnsureOrganizationLicenseActive;
 use App\Models\CurrentStock;
 use App\Models\InventoryTransaction;
+use App\Models\Organization;
 use App\Models\Product;
 use App\Models\StockTakeLine;
 use App\Models\StockTakeSession;
 use App\Models\User;
 use App\Models\Uom;
+use App\Services\Catalog\ProductStyleCatalogueService;
+use Illuminate\Http\Request;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -238,6 +241,83 @@ class StockTakeBalanceTest extends TestCase
             'transaction_type' => 'ADJUSTMENT',
             'quantity_change' => -2,
         ]);
+    }
+
+    public function test_size_skus_keep_independent_stock_take_balances(): void
+    {
+        $organization = Organization::query()->findOrFail($this->user->organization_id);
+        $organization->product_catalogue_mode = ProductStyleCatalogueService::MODE_STYLE_SIZE;
+        $organization->save();
+
+        $otherProduct = Product::query()
+            ->where('organization_id', $this->user->organization_id)
+            ->where('manage_stock', true)
+            ->where('product_code', '!=', $this->product->product_code)
+            ->firstOrFail();
+        $styleCode = 'STOCK-TAKE-'.strtoupper(uniqid());
+        $this->product->forceFill([
+            'manage_stock' => true,
+            'style_code' => $styleCode,
+            'size_label' => '22',
+        ])->save();
+        $otherProduct->forceFill([
+            'style_code' => $styleCode,
+            'size_label' => '24',
+        ])->save();
+
+        CurrentStock::query()->updateOrCreate(
+            ['product_code' => $this->product->product_code, 'branch_id' => $this->user->branch_id],
+            ['shop_quantity' => 7, 'store_quantity' => 3],
+        );
+        CurrentStock::query()->updateOrCreate(
+            ['product_code' => $otherProduct->product_code, 'branch_id' => $this->user->branch_id],
+            ['shop_quantity' => 17, 'store_quantity' => 6],
+        );
+
+        $session = StockTakeSession::create([
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'session_code' => 'ST-SIZE-'.uniqid(),
+            'status' => 'in_progress',
+            'stock_location' => 'both',
+            'started_by' => $this->user->id,
+        ]);
+
+        $request = Request::create('/', 'POST', ['branch_id' => $this->user->branch_id]);
+        $request->setUserResolver(fn () => $this->user);
+        app(StockTakeOperationsController::class)->initializeStockTakeLines($session, $request);
+
+        $lines = StockTakeLine::query()
+            ->where('session_id', $session->id)
+            ->whereIn('product_code', [$this->product->product_code, $otherProduct->product_code])
+            ->get()
+            ->keyBy(fn (StockTakeLine $line) => $line->product_code.':'.$line->stock_location);
+
+        $this->assertCount(4, $lines);
+        $this->assertSame(7.0, (float) $lines[$this->product->product_code.':shop']->system_quantity);
+        $this->assertSame(3.0, (float) $lines[$this->product->product_code.':store']->system_quantity);
+        $this->assertSame(17.0, (float) $lines[$otherProduct->product_code.':shop']->system_quantity);
+        $this->assertSame(6.0, (float) $lines[$otherProduct->product_code.':store']->system_quantity);
+
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/save-counts", [
+            'lines' => [
+                ['id' => $lines[$this->product->product_code.':shop']->id, 'counted_quantity' => 11],
+            ],
+        ])->assertOk();
+        app(StockTakeOperationsController::class)->completeStockTakeSession($session, $this->user);
+
+        $this->assertSame(11.0, (float) CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->value('shop_quantity'));
+        $this->assertSame(17.0, (float) CurrentStock::query()
+            ->where('product_code', $otherProduct->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->value('shop_quantity'));
+        $this->assertSame(6.0, (float) CurrentStock::query()
+            ->where('product_code', $otherProduct->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->value('store_quantity'));
     }
 
     public function test_complete_stock_take_session_helper_skips_uncounted_lines(): void

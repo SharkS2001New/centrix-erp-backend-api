@@ -136,6 +136,10 @@ class LpoMstStoreFullTest extends TestCase
 
         $supplier = Supplier::where('supplier_code', 'SUP-001')->firstOrFail();
         $product = Product::firstOrFail();
+        $product->forceFill([
+            'style_code' => 'LPO-DRESS',
+            'size_label' => '22',
+        ])->save();
 
         $created = $this->postJson('/api/v1/lpo-mst/full', [
             'supplier_id' => $supplier->id,
@@ -149,12 +153,15 @@ class LpoMstStoreFullTest extends TestCase
             ],
         ])->assertCreated()->json();
 
-        $summary = $this->getJson('/api/v1/lpo-mst/'.$created['lpo_no'].'/summary')
+        $summaryResponse = $this->getJson('/api/v1/lpo-mst/'.$created['lpo_no'].'/summary')
             ->assertOk()
-            ->json('lpo');
+            ->json();
+        $summary = $summaryResponse['lpo'];
 
         $this->assertSame((int) $admin->branch_id, (int) $summary['branch_id']);
         $this->assertNotEmpty($summary['branch_name']);
+        $this->assertSame('LPO-DRESS', $summaryResponse['lines'][0]['style_code']);
+        $this->assertSame('22', $summaryResponse['lines'][0]['size_label']);
     }
 
     public function test_lpo_pdf_endpoint_returns_a_pdf_document(): void

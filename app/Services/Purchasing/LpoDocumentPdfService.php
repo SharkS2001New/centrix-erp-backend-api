@@ -212,9 +212,14 @@ class LpoDocumentPdfService
             $lineVat = $rate > 0 ? round($lineNet * ($rate / 100), 2) : 0.0;
             $lineGross = round($lineNet + $lineVat, 2);
             $pkg = strtolower((string) ($line['packaging_label'] ?? $line['package_name'] ?? $line['uom'] ?? '—'));
+            $productName = (string) ($line['product_name'] ?? $line['product_code'] ?? '—');
+            $sizeLabel = trim((string) ($line['size_label'] ?? ''));
+            if ($sizeLabel !== '' && ! str_contains($productName, 'Size '.$sizeLabel)) {
+                $productName .= ' (Size '.$sizeLabel.')';
+            }
             $rows .= '<tr>'
                 .'<td class="c">'.($i + 1).'</td>'
-                .'<td>'.$e((string) ($line['product_name'] ?? $line['product_code'] ?? '—')).'</td>'
+                .'<td>'.$e($productName).'</td>'
                 .'<td>'.$e($pkg).'</td>'
                 .'<td class="r">'.$money($qty).'</td>'
                 .'<td class="r">'.$money($unit).'</td>'

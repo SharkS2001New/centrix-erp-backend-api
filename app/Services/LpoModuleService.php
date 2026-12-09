@@ -627,6 +627,8 @@ class LpoModuleService
             'lpo_no' => (int) $txn->lpo_no,
             'product_code' => $txn->product_code,
             'product_name' => $product?->product_name ?? $txn->product_code,
+            'style_code' => $product?->style_code,
+            'size_label' => $product?->size_label,
             'manage_stock' => (bool) ($product?->manage_stock ?? true),
             'track_imei' => (bool) ($product?->track_imei ?? false),
             'track_batch_expiry' => (bool) ($product?->track_batch_expiry ?? true),
