@@ -78,3 +78,17 @@ Verified + fixed from Bugbot-style report on commit `67019956`:
    `DeliveryOrderController@index` to
    `JSON_EXTRACT(... $.delivery_order) = true` and explicit
    `JSON_UNQUOTE(JSON_EXTRACT(... $.delivery_status)) = 'pending'` for clarity.
+
+## Follow-up 2026-12-09 — intermediary product visibility
+
+- When sales-rep stock is enabled, intermediary catalogue access now requires a
+  positive allocation for each product, without depending on the optional
+  `sales_rep_stock_only_assigned_products` setting. Organization admins,
+  allocation managers, and users authorized to sell on behalf retain their
+  existing broader access.
+- Applied the same allocated-product filter to style catalogue list, detail,
+  and size reads so unallocated sizes are not exposed through the size picker
+  API. Product write/mutation scope remains unchanged.
+- Focused `SalesRepStockAllocationTest` checks passed (2 tests, 13 assertions):
+  default intermediary product filtering and allocated-only style-size reads.
+  No commit was made.

@@ -8,6 +8,7 @@ use App\Models\Product;
 use App\Models\Role;
 use App\Models\Sale;
 use App\Models\User;
+use App\Services\Catalog\ProductStyleCatalogueService;
 use App\Services\Erp\PermissionMatrixService;
 use App\Services\Sales\SaleInventoryRestorer;
 use Illuminate\Support\Facades\DB;
@@ -334,7 +335,7 @@ class SalesRepStockAllocationTest extends TestCase
         $this->assertSame(3.0, $this->allocationBalance());
     }
 
-    public function test_sales_rep_catalog_can_be_limited_to_products_with_active_allocations(): void
+    public function test_intermediary_catalog_only_shows_products_with_active_allocations_by_default(): void
     {
         $this->allocate(5);
         $unassigned = Product::query()->create([
@@ -348,11 +349,6 @@ class SalesRepStockAllocationTest extends TestCase
             'branch_id' => $this->branchId,
             'manage_stock' => true,
         ]);
-
-        $organization = $this->admin->organization->fresh();
-        $settings = $organization->module_settings ?? [];
-        $settings['sales']['sales_rep_stock_only_assigned_products'] = true;
-        $organization->update(['module_settings' => $settings]);
 
         $query = [
             'branch_id' => $this->branchId,
@@ -377,6 +373,36 @@ class SalesRepStockAllocationTest extends TestCase
         $this->getJson('/api/v1/products?'.http_build_query($query))
             ->assertOk()
             ->assertJsonCount(2, 'data');
+    }
+
+    public function test_intermediary_style_size_catalog_only_shows_allocated_sizes(): void
+    {
+        $unassigned = Product::query()
+            ->where('organization_id', $this->admin->organization_id)
+            ->where('manage_stock', true)
+            ->where('product_code', '!=', $this->product->product_code)
+            ->firstOrFail();
+        $styleCode = 'REP-SIZE-'.strtoupper(uniqid());
+
+        $this->product->forceFill([
+            'style_code' => $styleCode,
+            'size_label' => 'S',
+        ])->save();
+        $unassigned->forceFill([
+            'style_code' => $styleCode,
+            'size_label' => 'M',
+        ])->save();
+        $this->admin->organization->update([
+            'product_catalogue_mode' => ProductStyleCatalogueService::MODE_STYLE_SIZE,
+        ]);
+        $this->allocate(5);
+
+        Sanctum::actingAs($this->rep);
+        $this->getJson("/api/v1/product-styles/{$styleCode}/sizes?branch_id={$this->branchId}")
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.product_code', $this->product->product_code)
+            ->assertJsonPath('data.0.size_label', 'S');
     }
 
     public function test_admin_can_transfer_allocated_stock_between_sales_reps(): void

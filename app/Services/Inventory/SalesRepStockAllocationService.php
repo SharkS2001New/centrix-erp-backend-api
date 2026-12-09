@@ -7,7 +7,6 @@ use App\Models\Product;
 use App\Models\SalesRepStockAllocation;
 use App\Models\SystemSetting;
 use App\Models\User;
-use App\Services\Auth\UserLoginChannelService;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Catalog\ProductCatalogFilterService;
 use App\Services\Erp\ErpContext;
@@ -99,19 +98,11 @@ class SalesRepStockAllocationService
             return false;
         }
 
-        // On Centrix AS Mobile a sales person only sells and views stock that
-        // was allocated to them, even when the web "assigned products only"
-        // switch is off.
-        $channel = strtolower((string) $user->currentAccessToken()?->login_channel);
-        if (in_array($channel, UserLoginChannelService::shopMobileChannels(), true)) {
-            return true;
-        }
-
         if ($this->canSellOnBehalfOfRep($user)) {
             return false;
         }
 
-        return (bool) ($sales['sales_rep_stock_only_assigned_products'] ?? false);
+        return true;
     }
 
     /**

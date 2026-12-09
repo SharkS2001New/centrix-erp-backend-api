@@ -9,6 +9,8 @@ use App\Models\User;
 use App\Services\Catalog\ProductCatalogScopeService;
 use App\Services\Catalog\ProductStyleCatalogueService;
 use App\Services\Erp\ErpContext;
+use App\Services\Inventory\BranchStockService;
+use App\Services\Inventory\SalesRepStockAllocationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
@@ -38,6 +40,8 @@ class ProductStyleController extends Controller
         protected ProductStyleCatalogueService $styles,
         protected ProductCatalogScopeService $catalogScope,
         protected ErpContext $erp,
+        protected BranchStockService $branchStock,
+        protected SalesRepStockAllocationService $repStock,
     ) {}
 
     public function options(Request $request)
@@ -64,7 +68,7 @@ class ProductStyleController extends Controller
 
         return response()->json([
             'data' => $this->styles->groupStyleProducts(
-                $this->visibleStyleProducts($request, $org),
+                $this->visibleStyleProducts($request, $org, assignedOnly: true),
             ),
         ]);
     }
@@ -73,7 +77,7 @@ class ProductStyleController extends Controller
     {
         $org = $this->organization($request);
         $this->styles->assertStyleSizeEnabled($org);
-        $rows = $this->visibleStyleProducts($request, $org, $styleCode);
+        $rows = $this->visibleStyleProducts($request, $org, $styleCode, assignedOnly: true);
         $match = $this->styles->groupStyleProducts($rows)[0] ?? null;
         abort_unless($match, 404, 'Style not found.');
 
@@ -84,7 +88,7 @@ class ProductStyleController extends Controller
     {
         $org = $this->organization($request);
         $this->styles->assertStyleSizeEnabled($org);
-        $rows = $this->visibleStyleProducts($request, $org, $styleCode);
+        $rows = $this->visibleStyleProducts($request, $org, $styleCode, assignedOnly: true);
 
         $rows = $rows->map(fn (Product $product) => [
             'product_code' => $product->product_code,
@@ -267,6 +271,7 @@ class ProductStyleController extends Controller
         Request $request,
         Organization $org,
         ?string $styleCode = null,
+        bool $assignedOnly = false,
     ): Collection {
         $query = Product::query()
             ->where('organization_id', $org->id)
@@ -276,6 +281,14 @@ class ProductStyleController extends Controller
             $query->where('style_code', strtoupper(trim($styleCode)));
         }
         $this->catalogScope->scopeForUser($query, $request->user(), $request);
+        $user = $request->user();
+        if ($assignedOnly && $user) {
+            $this->repStock->applyAssignedProductsOnlyFilter(
+                $query,
+                $user,
+                $this->branchStock->resolveBranchIdOptional($user, $request),
+            );
+        }
 
         return $query
             ->orderBy('style_code')
