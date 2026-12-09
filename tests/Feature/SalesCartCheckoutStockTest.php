@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Http\Middleware\EnsureOrganizationLicenseActive;
+use App\Models\CartLine;
 use App\Models\CurrentStock;
 use App\Models\InventoryTransaction;
 use App\Models\Organization;
@@ -1976,5 +1977,88 @@ class SalesCartCheckoutStockTest extends TestCase
                 ->where('released_at', '')
                 ->count(),
         );
+    }
+
+    /**
+     * Regression guard for the deleteCartLinesByPrimaryKey rewrite (cart_lines
+     * deadlock fix). Replacing a cart's lines must delete every prior line and
+     * leave exactly the newly submitted lines — i.e. the PK-based delete is
+     * behaviourally identical to the old `CartLine::where('cart_id',...)->delete()`.
+     */
+    public function test_replace_lines_deletes_prior_lines_and_inserts_new(): void
+    {
+        CurrentStock::query()->updateOrInsert(
+            ['product_code' => $this->productCode, 'branch_id' => $this->user->branch_id],
+            ['shop_quantity' => 500, 'store_quantity' => 0],
+        );
+
+        $cart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->user->branch_id,
+        ])->assertCreated()->json();
+
+        // Seed two lines on the cart.
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            'product_code' => $this->productCode,
+            'quantity' => 2,
+        ])->assertCreated();
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            'product_code' => $this->productCode,
+            'quantity' => 3,
+        ])->assertCreated();
+
+        $priorLineIds = CartLine::where('cart_id', $cart['id'])->pluck('id')->all();
+        $this->assertNotEmpty($priorLineIds, 'Cart should have lines before replace.');
+
+        // Replace -> deleteCartLinesByPrimaryKey(cart) removes prior lines, then re-inserts.
+        $this->putJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            'lines' => [[
+                'product_code' => $this->productCode,
+                'quantity' => 7,
+            ]],
+        ])->assertOk();
+
+        // Every prior line id is gone (deleted by PK).
+        $this->assertSame(
+            0,
+            CartLine::whereIn('id', $priorLineIds)->count(),
+            'All prior cart lines must be deleted on replace.',
+        );
+
+        // Exactly the new line set remains.
+        $remaining = CartLine::where('cart_id', $cart['id'])->get();
+        $this->assertCount(1, $remaining, 'Only the replacement line should remain.');
+        $this->assertSame($this->productCode, $remaining->first()->product_code);
+        $this->assertSame(7.0, (float) $remaining->first()->quantity);
+    }
+
+    /**
+     * Replacing lines on an already-empty cart must be a clean no-op delete plus
+     * insert (the PK-based delete issues no DELETE at all when there are no rows).
+     */
+    public function test_replace_lines_on_empty_cart_inserts_without_error(): void
+    {
+        CurrentStock::query()->updateOrInsert(
+            ['product_code' => $this->productCode, 'branch_id' => $this->user->branch_id],
+            ['shop_quantity' => 500, 'store_quantity' => 0],
+        );
+
+        $cart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->user->branch_id,
+        ])->assertCreated()->json();
+
+        $this->assertSame(0, CartLine::where('cart_id', $cart['id'])->count());
+
+        $this->putJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            'lines' => [[
+                'product_code' => $this->productCode,
+                'quantity' => 4,
+            ]],
+        ])->assertOk();
+
+        $remaining = CartLine::where('cart_id', $cart['id'])->get();
+        $this->assertCount(1, $remaining);
+        $this->assertSame(4.0, (float) $remaining->first()->quantity);
     }
 }

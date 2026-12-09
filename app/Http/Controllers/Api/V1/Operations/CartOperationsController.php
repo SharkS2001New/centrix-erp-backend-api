@@ -673,7 +673,7 @@ class CartOperationsController extends Controller
             $cart = $locked;
 
             $this->releaseCartReservations((int) $cart->id);
-            CartLine::where('cart_id', $cart->id)->delete();
+            $this->deleteCartLinesByPrimaryKey((int) $cart->id);
 
             $updates = [];
             if (array_key_exists('order_discount', $data)) {
@@ -1844,6 +1844,35 @@ class CartOperationsController extends Controller
     ): void {
         $lines = $this->normalizeMixtureLines($lines, $cart, $user);
         $this->addDraftLinesToCart($cart, $lines, $user, $gate, skipStockReserve: true);
+    }
+
+    /**
+     * Delete a cart's lines by primary key instead of `WHERE cart_id = ?`.
+     *
+     * A range delete on the non-unique idx_cart_id takes a next-key/gap lock
+     * reaching the idx_cart_id supremum pseudo-record — even when the cart has no
+     * rows. Under concurrent replaceLines (different carts), that supremum gap
+     * lock collides with the other transaction's cart_lines insert-intention lock
+     * and deadlocks (MySQL 1213), the cart_lines<->cart_lines cycle seen in prod.
+     * Deleting by PRIMARY KEY takes only clustered-index record locks, never the
+     * idx_cart_id gap, so the edge disappears (insert-intention locks for
+     * different carts coexist). Callers already hold TemporaryCart::lockForUpdate,
+     * so the id set is stable between the read and the delete. No rows -> no
+     * delete issued at all (the old form still locked the supremum for an empty
+     * cart). Result is identical: every line for this cart is removed.
+     */
+    protected function deleteCartLinesByPrimaryKey(int $cartId): void
+    {
+        $ids = CartLine::query()
+            ->where('cart_id', $cartId)
+            ->orderBy('id')
+            ->pluck('id');
+
+        if ($ids->isEmpty()) {
+            return;
+        }
+
+        CartLine::query()->whereIn('id', $ids)->delete();
     }
 
     protected function addDraftLinesToCart(
