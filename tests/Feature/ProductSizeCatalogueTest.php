@@ -8,6 +8,7 @@ use App\Models\Organization;
 use App\Models\PlatformSubscription;
 use App\Models\Product;
 use App\Models\ProductSize;
+use App\Models\SubCategory;
 use App\Models\User;
 use App\Services\Catalog\ProductStyleCatalogueService;
 use Laravel\Sanctum\Sanctum;
@@ -141,6 +142,40 @@ class ProductSizeCatalogueTest extends TestCase
             'id' => $size->id,
             'deleted_at' => null,
         ]);
+    }
+
+    public function test_catalog_summary_counts_style_families_and_category_totals(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureActiveSubscription($admin);
+        $this->enableStyleSize($admin);
+        Sanctum::actingAs($admin);
+
+        $before = $this->getJson('/api/v1/products/catalog-summary')->assertOk()->json();
+        $suffix = strtoupper(uniqid());
+        $styleCode = 'COUNT-STYLE-'.$suffix;
+        $this->createStyleProduct($admin, 'COUNT-S-'.$suffix, 'S', (int) $admin->branch_id, $styleCode);
+        $this->createStyleProduct($admin, 'COUNT-M-'.$suffix, 'M', (int) $admin->branch_id, $styleCode);
+        Product::query()->create([
+            'product_code' => 'COUNT-SINGLE-'.$suffix,
+            'product_name' => 'Count single product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 100,
+            'vat_id' => 1,
+            'organization_id' => (int) $admin->organization_id,
+            'branch_id' => (int) $admin->branch_id,
+            'created_by' => $admin->id,
+        ]);
+
+        $after = $this->getJson('/api/v1/products/catalog-summary')->assertOk()->json();
+        $categoryId = (string) SubCategory::query()->findOrFail(1)->category_id;
+
+        $this->assertSame((int) $before['catalogue_products'] + 2, (int) $after['catalogue_products']);
+        $this->assertSame(
+            (int) ($before['catalogue_products_by_category_id'][$categoryId] ?? 0) + 2,
+            (int) $after['catalogue_products_by_category_id'][$categoryId],
+        );
     }
 
     public function test_destroy_soft_deletes_unused_size(): void

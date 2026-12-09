@@ -748,7 +748,7 @@ class ProductController extends BaseResourceController
     /** GET /products/catalog-summary */
     public function catalogSummary(Request $request)
     {
-        $query = Product::query()->whereNull('deleted_at');
+        $query = Product::query()->whereNull('products.deleted_at');
         $user = $request->user();
         $repScopedStock = $user
             && $this->repStock->enabledFor($user)
@@ -770,6 +770,20 @@ class ProductController extends BaseResourceController
         }
 
         $total = (clone $query)->count();
+        $catalogueProductKey = "LOWER(COALESCE(NULLIF(TRIM(products.style_code), ''), products.product_code))";
+        $catalogueProducts = (clone $query)
+            ->selectRaw("COUNT(DISTINCT {$catalogueProductKey}) as aggregate_count")
+            ->first()
+            ?->aggregate_count;
+
+        $catalogueProductsByCategory = (clone $query)
+            ->join('sub_categories', 'products.subcategory_id', '=', 'sub_categories.id')
+            ->whereNotNull('sub_categories.category_id')
+            ->selectRaw("sub_categories.category_id as category_id, COUNT(DISTINCT {$catalogueProductKey}) as aggregate_count")
+            ->groupBy('sub_categories.category_id')
+            ->get()
+            ->mapWithKeys(fn ($row) => [(string) $row->category_id => (int) $row->aggregate_count])
+            ->all();
 
         $outQuery = clone $query;
         if ($repScopedStock && $user) {
@@ -790,6 +804,8 @@ class ProductController extends BaseResourceController
         return response()->json([
             'total' => $total,
             'active' => $total,
+            'catalogue_products' => (int) $catalogueProducts,
+            'catalogue_products_by_category_id' => $catalogueProductsByCategory,
             'low_stock' => $lowStock,
             'out_of_stock' => $outOfStock,
             'branch_id' => $branchId,
