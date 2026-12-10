@@ -16,6 +16,7 @@ class OrganizationResetService
         'roles',
         'permissions',
         'role_permissions',
+        'mobile_role_permissions',
         'user_permission_overrides',
         'user_roles',
         'role_user',

@@ -126,6 +126,7 @@ class ErpCapabilitiesController extends Controller
         $payload = array_merge($gate->toArray($user), [
             'is_super_admin' => (bool) $user?->is_super_admin,
             'is_admin' => (bool) $user?->is_admin,
+            'role_name' => $user?->role?->role_name,
             'access_scope' => $user?->access_scope ?? 'org',
             'branch_id' => $user?->branch_id,
             'platform_admin' => $platformAdmin,

@@ -58,8 +58,9 @@ class MobileSalesWritePolicyTest extends TestCase
             ->map(fn ($id) => (int) $id)
             ->all();
         $this->assertCount(7, $permissionIds);
+        $mobilePermissionIds = array_flip(PermissionMatrixService::mobileAppPermissionIds());
         foreach ($permissionIds as $permissionId) {
-            DB::table('role_permissions')->insert([
+            DB::table(isset($mobilePermissionIds[$permissionId]) ? 'mobile_role_permissions' : 'role_permissions')->insert([
                 'role_id' => $role->id,
                 'permission_id' => $permissionId,
             ]);

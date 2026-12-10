@@ -62,6 +62,24 @@ class ErpCapabilitiesTest extends TestCase
         );
     }
 
+    public function test_capabilities_include_the_signed_in_users_role_name(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        $role = Role::create([
+            'role_name' => 'Cashier',
+            'scope' => 'branch',
+            'organization_id' => $user->organization_id,
+            'is_active' => true,
+        ]);
+        $user->forceFill(['role_id' => $role->id])->save();
+        OrganizationCache::invalidateCapabilities((int) $user->organization_id);
+        Sanctum::actingAs($user->fresh());
+
+        $this->getJson('/api/v1/erp/capabilities')
+            ->assertOk()
+            ->assertJsonPath('role_name', 'Cashier');
+    }
+
     public function test_allow_org_provisioning_reflects_current_config_not_stale_cache(): void
     {
         $superAdmin = User::where('username', 'superadmin')->firstOrFail();

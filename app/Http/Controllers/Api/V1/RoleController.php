@@ -86,10 +86,46 @@ class RoleController extends BaseResourceController
         $includeAdmin = $this->includeAdminPermissionsWhenActing($request);
         $industry = $this->industryForRequest($gate);
 
+        return response()->json($this->rolePermissionsPayload(
+            $role,
+            $gate,
+            $includeAdmin,
+            $industry,
+            true,
+        ));
+    }
+
+    public function webPermissions(Request $request, string $id, ?string $nestedId = null)
+    {
+        return $this->permissionsWebPayload($request, $id, $nestedId);
+    }
+
+    private function permissionsWebPayload(Request $request, string $id, ?string $nestedId)
+    {
+        $role = $this->findRoleOrFail($request, $this->resolveResourceId($id, $nestedId));
+        $gate = app(ErpContext::class)->gateForRequest($request);
+        $includeAdmin = $this->includeAdminPermissionsWhenActing($request);
+        $industry = $this->industryForRequest($gate);
+
         return response()->json($this->rolePermissionsPayload($role, $gate, $includeAdmin, $industry));
     }
 
     public function syncPermissions(Request $request, string $id, ?string $nestedId = null)
+    {
+        return $this->syncPermissionAssignments($request, $id, $nestedId, false);
+    }
+
+    public function syncWebPermissions(Request $request, string $id, ?string $nestedId = null)
+    {
+        return $this->syncPermissionAssignments($request, $id, $nestedId, true);
+    }
+
+    private function syncPermissionAssignments(
+        Request $request,
+        string $id,
+        ?string $nestedId,
+        bool $webOnly,
+    )
     {
         $resourceId = $this->resolveResourceId($id, $nestedId);
         $role = $this->findRoleOrFail($request, $resourceId);
@@ -136,6 +172,12 @@ class RoleController extends BaseResourceController
             ->unique()
             ->values()
             ->all();
+        $mobilePermissionIds = array_flip(PermissionMatrixService::mobileAppPermissionIds());
+        if ($webOnly && array_intersect($permissionIds, array_keys($mobilePermissionIds)) !== []) {
+            throw ValidationException::withMessages([
+                'permission_ids' => ['AS Mobile permissions must be managed through the AS Mobile permission matrix.'],
+            ]);
+        }
 
         $gate = app(ErpContext::class)->gateForRequest($request);
         $includeAdmin = $this->includeAdminPermissionsWhenActing($request);
@@ -150,7 +192,7 @@ class RoleController extends BaseResourceController
         $allowedFlip = array_flip($allowedIds);
         $permissionIds = array_values(array_filter(
             $permissionIds,
-            fn (int $id) => isset($allowedFlip[$id]),
+            fn (int $permissionId) => isset($allowedFlip[$permissionId]),
         ));
 
         // Preserve grants outside the currently editable matrix (disabled modules, and for
@@ -161,6 +203,16 @@ class RoleController extends BaseResourceController
             ->pluck('permission_id')
             ->map(fn ($v) => (int) $v)
             ->all();
+        if (! $webOnly) {
+            $existingIds = array_merge(
+                $existingIds,
+                DB::table('mobile_role_permissions')
+                    ->where('role_id', $role->id)
+                    ->pluck('permission_id')
+                    ->map(fn ($permissionId) => (int) $permissionId)
+                    ->all(),
+            );
+        }
         foreach ($existingIds as $existingId) {
             if (! isset($allowedFlip[$existingId])) {
                 $preservedIds[] = $existingId;
@@ -169,7 +221,92 @@ class RoleController extends BaseResourceController
 
         $finalIds = array_values(array_unique(array_merge($permissionIds, $preservedIds)));
 
-        $permissionRows = array_map(
+        $webRows = [];
+        $mobileRows = [];
+        foreach ($finalIds as $permissionId) {
+            $row = [
+                'role_id' => (int) $role->id,
+                'permission_id' => $permissionId,
+            ];
+            if (isset($mobilePermissionIds[$permissionId])) {
+                $mobileRows[] = $row;
+            } else {
+                $webRows[] = $row;
+            }
+        }
+
+        DB::transaction(function () use ($role, $webRows, $mobileRows, $webOnly) {
+            DB::table('role_permissions')->where('role_id', $role->id)->delete();
+            foreach (array_chunk($webRows, 500) as $chunk) {
+                DB::table('role_permissions')->insert($chunk);
+            }
+            if (! $webOnly) {
+                DB::table('mobile_role_permissions')->where('role_id', $role->id)->delete();
+                foreach (array_chunk($mobileRows, 500) as $chunk) {
+                    DB::table('mobile_role_permissions')->insert($chunk);
+                }
+            }
+        });
+
+        app(UserPermissionService::class)->forgetRolePermissionCache((int) $role->id);
+        CapabilitiesCacheInvalidator::forRole($role->fresh());
+
+        return response()->json($this->rolePermissionsPayload(
+            $role,
+            $gate,
+            $includeAdmin,
+            $industry,
+            ! $webOnly,
+        ));
+    }
+
+    public function mobilePermissions(Request $request, string $id, ?string $nestedId = null)
+    {
+        $role = $this->findRoleOrFail($request, $this->resolveResourceId($id, $nestedId));
+
+        return response()->json($this->mobileRolePermissionsPayload($role));
+    }
+
+    public function syncMobilePermissions(Request $request, string $id, ?string $nestedId = null)
+    {
+        $role = $this->findRoleOrFail($request, $this->resolveResourceId($id, $nestedId));
+        $data = Validator::make($request->all(), [
+            'permission_ids' => 'present|array',
+            'permission_ids.*' => 'integer|exists:permissions,id',
+        ])->validate();
+        $permissionIds = collect($data['permission_ids'])
+            ->map(fn ($permissionId) => (int) $permissionId)
+            ->unique()
+            ->values()
+            ->all();
+        if (array_diff($permissionIds, PermissionMatrixService::mobileAppPermissionIds()) !== []) {
+            throw ValidationException::withMessages([
+                'permission_ids' => ['Only AS Mobile permissions can be managed through this endpoint.'],
+            ]);
+        }
+
+        $visibleIds = array_flip(array_map(
+            static fn (array $permission): int => (int) $permission['id'],
+            self::mobileOnlyPermissionMatrix(
+                $this->permissionMatrixPayload($request),
+            )['permissions'],
+        ));
+        $permissionIds = array_values(array_filter(
+            $permissionIds,
+            static fn (int $permissionId): bool => isset($visibleIds[$permissionId]),
+        ));
+
+        $existingIds = DB::table('mobile_role_permissions')
+            ->where('role_id', $role->id)
+            ->pluck('permission_id')
+            ->map(fn ($permissionId) => (int) $permissionId)
+            ->all();
+        $preservedIds = array_values(array_filter(
+            $existingIds,
+            static fn (int $permissionId): bool => ! isset($visibleIds[$permissionId]),
+        ));
+        $finalIds = array_values(array_unique(array_merge($permissionIds, $preservedIds)));
+        $rows = array_map(
             static fn (int $permissionId): array => [
                 'role_id' => (int) $role->id,
                 'permission_id' => $permissionId,
@@ -177,20 +314,39 @@ class RoleController extends BaseResourceController
             $finalIds,
         );
 
-        DB::transaction(function () use ($role, $permissionRows) {
-            DB::table('role_permissions')->where('role_id', $role->id)->delete();
-            foreach (array_chunk($permissionRows, 500) as $chunk) {
-                DB::table('role_permissions')->insert($chunk);
+        DB::transaction(function () use ($role, $rows) {
+            DB::table('mobile_role_permissions')->where('role_id', $role->id)->delete();
+            foreach (array_chunk($rows, 500) as $chunk) {
+                DB::table('mobile_role_permissions')->insert($chunk);
             }
         });
 
-        app(UserPermissionService::class)->forgetRolePermissionCache((int) $role->id);
         CapabilitiesCacheInvalidator::forRole($role->fresh());
 
-        return response()->json($this->rolePermissionsPayload($role, $gate, $includeAdmin, $industry));
+        return response()->json($this->mobileRolePermissionsPayload($role));
     }
 
     public function permissionMatrix(Request $request)
+    {
+        return response()->json($this->permissionMatrixPayload($request));
+    }
+
+    public function webPermissionMatrix(Request $request)
+    {
+        return response()->json(
+            self::webOnlyPermissionMatrix($this->permissionMatrixPayload($request)),
+        );
+    }
+
+    public function mobilePermissionMatrix(Request $request)
+    {
+        return response()->json(
+            self::mobileOnlyPermissionMatrix($this->permissionMatrixPayload($request)),
+        );
+    }
+
+    /** @return array<string, mixed> */
+    private function permissionMatrixPayload(Request $request): array
     {
         $gate = app(ErpContext::class)->gateForRequest($request);
         $includeAdmin = $this->includeAdminPermissionsWhenActing($request);
@@ -224,12 +380,64 @@ class RoleController extends BaseResourceController
                 OrganizationCache::capabilitiesVersion($orgId),
             );
 
-            return response()->json(
-                $decorate(OrganizationCache::remember($orgId, $cacheKey, 600, $build)),
-            );
+            return $decorate(OrganizationCache::remember($orgId, $cacheKey, 600, $build));
         }
 
-        return response()->json($decorate($build()));
+        return $decorate($build());
+    }
+
+    /** @param  array<string, mixed>  $payload
+     *  @return array<string, mixed>
+     */
+    private static function webOnlyPermissionMatrix(array $payload): array
+    {
+        $mobileModules = ['centrix_as_mobile', 'intermediary_stock'];
+        $payload['applications'] = array_values(array_filter(
+            $payload['applications'] ?? [],
+            static fn (array $application): bool => ! in_array(
+                (string) ($application['id'] ?? ''),
+                $mobileModules,
+                true,
+            ),
+        ));
+        $payload['groups'] = array_values(array_filter(
+            $payload['groups'] ?? [],
+            static fn (array $group): bool => ! in_array(
+                (string) ($group['module'] ?? ''),
+                $mobileModules,
+                true,
+            ),
+        ));
+        $payload['permissions'] = PermissionMatrixService::flattenPermissionsFromGroups($payload['groups']);
+
+        return $payload;
+    }
+
+    /** @param  array<string, mixed>  $payload
+     *  @return array<string, mixed>
+     */
+    private static function mobileOnlyPermissionMatrix(array $payload): array
+    {
+        $mobileModules = ['centrix_as_mobile', 'intermediary_stock'];
+        $payload['applications'] = array_values(array_filter(
+            $payload['applications'] ?? [],
+            static fn (array $application): bool => in_array(
+                (string) ($application['id'] ?? ''),
+                $mobileModules,
+                true,
+            ),
+        ));
+        $payload['groups'] = array_values(array_filter(
+            $payload['groups'] ?? [],
+            static fn (array $group): bool => in_array(
+                (string) ($group['module'] ?? ''),
+                $mobileModules,
+                true,
+            ),
+        ));
+        $payload['permissions'] = PermissionMatrixService::flattenPermissionsFromGroups($payload['groups']);
+
+        return $payload;
     }
 
     private function isDrivingSchoolRequest(Request $request): bool
@@ -353,16 +561,51 @@ class RoleController extends BaseResourceController
         ?CapabilityGate $gate = null,
         bool $includeAdminWhenDisabled = false,
         ?string $industry = null,
+        bool $includeMobile = false,
     ): array {
         // Return raw grants. Filtering through industryEnabledPermissionIds rebuilt the
         // full applications tree on every role click (~Roles page lag). The matrix UI only
         // renders visible cells; syncPermissions still strips / preserves out-of-matrix ids.
         unset($gate, $includeAdminWhenDisabled, $industry);
 
-        $permissionIds = DB::table('role_permissions')
+        $query = DB::table('role_permissions')
+            ->where('role_id', $role->id)
+            ->when(
+                ! $includeMobile,
+                fn ($query) => $query->whereNotIn(
+                    'permission_id',
+                    PermissionMatrixService::mobileAppPermissionIds(),
+                ),
+            )
+            ->pluck('permission_id');
+        if ($includeMobile) {
+            $permissionIds = $query->merge(
+                DB::table('mobile_role_permissions')
+                    ->where('role_id', $role->id)
+                    ->pluck('permission_id'),
+            );
+        } else {
+            $permissionIds = $query;
+        }
+        $permissionIds = $permissionIds
+            ->map(fn ($v) => (int) $v)
+            ->unique()
+            ->values()
+            ->all();
+
+        return [
+            'role_id' => (int) $role->id,
+            'permission_ids' => $permissionIds,
+        ];
+    }
+
+    /** @return array{role_id: int, permission_ids: list<int>} */
+    private function mobileRolePermissionsPayload(Role $role): array
+    {
+        $permissionIds = DB::table('mobile_role_permissions')
             ->where('role_id', $role->id)
             ->pluck('permission_id')
-            ->map(fn ($v) => (int) $v)
+            ->map(fn ($permissionId) => (int) $permissionId)
             ->values()
             ->all();
 

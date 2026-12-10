@@ -69,6 +69,17 @@ class SalesRepStockAllocationTest extends TestCase
         if ($repPermissions !== []) {
             DB::table('role_permissions')->insert($repPermissions);
         }
+        $repMobilePermissions = DB::table('mobile_role_permissions')
+            ->where('role_id', $this->admin->role_id)
+            ->get(['permission_id'])
+            ->map(static fn ($row) => [
+                'role_id' => $repRole->id,
+                'permission_id' => (int) $row->permission_id,
+            ])
+            ->all();
+        if ($repMobilePermissions !== []) {
+            DB::table('mobile_role_permissions')->insert($repMobilePermissions);
+        }
 
         $this->rep = User::query()->create([
             'organization_id' => $this->admin->organization_id,
@@ -354,12 +365,13 @@ class SalesRepStockAllocationTest extends TestCase
             ->pluck('id')
             ->all();
         $this->assertCount(3, $permissionIds);
-        foreach ($permissionIds as $permissionId) {
-            DB::table('role_permissions')->insert([
+        DB::table('mobile_role_permissions')->insert(array_map(
+            static fn (int $permissionId): array => [
                 'role_id' => $role->id,
                 'permission_id' => $permissionId,
-            ]);
-        }
+            ],
+            array_map('intval', $permissionIds),
+        ));
 
         $manager = User::query()->create([
             'organization_id' => $this->admin->organization_id,
@@ -459,8 +471,11 @@ class SalesRepStockAllocationTest extends TestCase
             ->pluck('id')
             ->all();
         $this->assertCount(4, $permissionIds);
+        $mobilePermissionIds = array_flip(PermissionMatrixService::mobileAppPermissionIds());
         foreach ($permissionIds as $permissionId) {
-            DB::table('role_permissions')->insertOrIgnore([
+            DB::table(isset($mobilePermissionIds[(int) $permissionId])
+                ? 'mobile_role_permissions'
+                : 'role_permissions')->insertOrIgnore([
                 'role_id' => $this->rep->role_id,
                 'permission_id' => $permissionId,
             ]);
@@ -658,6 +673,7 @@ class SalesRepStockAllocationTest extends TestCase
             'payment_method_code' => 'CASH',
         ])->assertCreated()->json();
 
+        $this->assertSame(1, (int) $sale['stock_balanced']);
         $this->assertEquals(0, (float) $this->allocationBalance());
         $this->assertEquals(18, $this->physicalShop());
 
@@ -668,6 +684,47 @@ class SalesRepStockAllocationTest extends TestCase
 
         $this->assertEquals(2, (float) $this->allocationBalance());
         $this->assertEquals(20, $this->physicalShop());
+    }
+
+    public function test_intermediary_card_permissions_do_not_bypass_own_stock_allocation_on_sale(): void
+    {
+        PermissionMatrixService::ensure();
+        $permissionIds = Permission::query()
+            ->whereIn('permission_code', [
+                'intermediary_stock.intermediaries_card.view',
+                'intermediary_stock.intermediaries_card.create',
+                'intermediary_stock.intermediaries_card.edit',
+            ])
+            ->pluck('id')
+            ->all();
+        $this->assertCount(3, $permissionIds);
+        foreach ($permissionIds as $permissionId) {
+            DB::table('mobile_role_permissions')->insertOrIgnore([
+                'role_id' => $this->rep->role_id,
+                'permission_id' => $permissionId,
+            ]);
+        }
+
+        $this->allocate(2);
+        Sanctum::actingAs($this->rep);
+
+        $cartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->branchId,
+        ])->assertCreated()->json('id');
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => $this->product->product_code,
+            'quantity' => 2,
+        ])->assertCreated();
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()->json();
+
+        $this->assertSame(1, (int) $sale['stock_balanced']);
+        $this->assertSame(0.0, $this->allocationBalance());
+        $this->assertSame(18.0, $this->physicalShop());
     }
 
     public function test_admin_sales_cannot_reserve_stock_allocated_to_reps(): void
@@ -696,6 +753,7 @@ class SalesRepStockAllocationTest extends TestCase
             'payment_method_code' => 'CASH',
         ])->assertCreated()->json();
 
+        $this->assertSame(1, (int) $sale['stock_balanced']);
         $this->assertEquals(15, (float) $this->allocationBalance());
         $this->assertEquals(15, $this->physicalShop());
         $this->assertSame((int) $this->admin->id, (int) Sale::query()->findOrFail($sale['id'])->cashier_id);

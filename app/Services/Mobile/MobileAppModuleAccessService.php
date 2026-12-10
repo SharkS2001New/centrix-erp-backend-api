@@ -141,7 +141,10 @@ class MobileAppModuleAccessService
                 $industry === 'commerce',
                 $industry === 'hospitality',
                 $industry === 'spa',
-                $this->permissions->directPermissionMapForUser($user, $gate),
+                array_merge(
+                    $this->permissions->directPermissionMapForUser($user, $gate),
+                    $this->permissions->mobilePermissionMapForUser($user, $gate),
+                ),
             ),
         ];
     }
@@ -300,12 +303,9 @@ class MobileAppModuleAccessService
                         "centrix_as_mobile.reprint_card.{$permissionAction}"
                     ] ?? false),
                     'settings' => match ($action) {
-                        'read' => $this->permissions->hasPermission($user, 'admin.settings.view', $gate)
-                            || $this->permissions->hasPermission($user, 'admin.settings.edit', $gate)
-                            || $this->permissions->hasPermission($user, 'admin.view', $gate)
-                            || $this->permissions->hasPermission($user, 'admin.manage', $gate),
-                        'update' => $this->permissions->hasPermission($user, 'admin.settings.edit', $gate)
-                            || $this->permissions->hasPermission($user, 'admin.manage', $gate),
+                        'read' => ($permissionMap['admin.settings.view'] ?? false)
+                            || ($permissionMap['admin.settings.edit'] ?? false),
+                        'update' => (bool) ($permissionMap['admin.settings.edit'] ?? false),
                         default => false,
                     },
                     default => false,

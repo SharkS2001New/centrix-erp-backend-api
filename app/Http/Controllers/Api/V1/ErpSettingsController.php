@@ -96,6 +96,13 @@ class ErpSettingsController extends Controller
         $user = $request->user();
         $org = $this->erp->resolveOrganization($request);
         $gate = $this->erp->gateForRequest($request);
+        if ($request->exists('centrix_mobile_theme')) {
+            abort_unless(
+                $user->is_admin,
+                403,
+                'Only organization administrators can set the Centrix mobile theme.',
+            );
+        }
 
         $salesKeys = [
             'allow_sell_from_shop',
@@ -204,6 +211,7 @@ class ErpSettingsController extends Controller
             'show_proforma_totals_breakdown',
             'classic_pos_theme_template',
             'classic_pos_theme_colors',
+            'centrix_mobile_theme',
             'erp_theme_template',
             'erp_theme_colors',
             'external_pos_theme_template',
@@ -240,6 +248,7 @@ class ErpSettingsController extends Controller
             'classic_pos_theme_colors.footer' => 'sometimes|nullable|string|max:9',
             'classic_pos_theme_colors.button' => 'sometimes|nullable|string|max:9',
             'classic_pos_theme_colors.select' => 'sometimes|nullable|string|max:9',
+            'centrix_mobile_theme' => 'sometimes|nullable|array:id,name,description,primary,secondary,canvas,appBar',
             ...\App\Services\Sales\ClassicPosThemeSettings::themeTemplateValidationRules('erp_theme_template'),
             ...\App\Services\Sales\ClassicPosThemeSettings::themeColorsValidationRules('erp_theme_colors'),
             ...\App\Services\Sales\ClassicPosThemeSettings::themeTemplateValidationRules('external_pos_theme_template'),
@@ -329,6 +338,17 @@ class ErpSettingsController extends Controller
             ...ReceiptPaymentDetailsResolver::validationRules('invoice_payment_details'),
             ...ReceiptPaymentDetailsResolver::validationRules('proforma_payment_details'),
         ];
+        if ($request->exists('centrix_mobile_theme') && $request->input('centrix_mobile_theme') !== null) {
+            $rules += [
+                'centrix_mobile_theme.id' => ['required', 'string', 'max:80', 'regex:/^[A-Za-z0-9_-]+$/'],
+                'centrix_mobile_theme.name' => 'required|string|max:40',
+                'centrix_mobile_theme.description' => 'required|string|max:120',
+                'centrix_mobile_theme.primary' => ['required', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+                'centrix_mobile_theme.secondary' => ['required', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+                'centrix_mobile_theme.canvas' => ['required', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+                'centrix_mobile_theme.appBar' => ['required', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            ];
+        }
         foreach ($salesKeys as $key) {
             // Do not overwrite any rules that were explicitly defined above
             if (array_key_exists($key, $rules)) {
@@ -379,6 +399,15 @@ class ErpSettingsController extends Controller
             $nextSales['classic_pos_theme_colors'] = \App\Services\Sales\ClassicPosThemeSettings::normalizeThemeColors(
                 $data['classic_pos_theme_colors'] ?? $request->input('classic_pos_theme_colors'),
             );
+        }
+        if (array_key_exists('centrix_mobile_theme', $data)) {
+            $theme = $data['centrix_mobile_theme'];
+            if (is_array($theme)) {
+                foreach (['primary', 'secondary', 'canvas', 'appBar'] as $colorKey) {
+                    $theme[$colorKey] = strtolower($theme[$colorKey]);
+                }
+            }
+            $nextSales['centrix_mobile_theme'] = $theme;
         }
 
         if (array_key_exists('erp_theme_template', $data) || $request->exists('erp_theme_template')) {

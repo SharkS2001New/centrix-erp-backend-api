@@ -126,4 +126,60 @@ class ClassicPosThemeColorsSettingsTest extends TestCase
             $caps['module_settings']['sales']['classic_pos_theme_template'] ?? null,
         );
     }
+
+    public function test_org_admin_can_set_mobile_theme_for_all_users_and_clear_it(): void
+    {
+        $orgAdmin = User::where('username', 'admin')->firstOrFail();
+        $this->seedLicense($orgAdmin);
+        $theme = [
+            'id' => 'emerald',
+            'name' => 'Emerald',
+            'description' => 'A shared green theme.',
+            'primary' => '#087F6E',
+            'secondary' => '#D49A24',
+            'canvas' => '#EAF3EF',
+            'appBar' => '#104B42',
+        ];
+
+        Sanctum::actingAs($orgAdmin);
+        $this->patchJson('/api/v1/erp/settings/sales', [
+            'centrix_mobile_theme' => $theme,
+        ])
+            ->assertOk()
+            ->assertJsonPath('sales.centrix_mobile_theme.id', 'emerald')
+            ->assertJsonPath('sales.centrix_mobile_theme.primary', '#087f6e');
+
+        $member = User::query()->create([
+            'organization_id' => $orgAdmin->organization_id,
+            'branch_id' => $orgAdmin->branch_id,
+            'role_id' => $orgAdmin->role_id,
+            'username' => 'theme_member_'.uniqid(),
+            'password' => $orgAdmin->password,
+            'full_name' => 'Theme Member',
+            'access_scope' => 'org',
+            'is_admin' => false,
+            'is_active' => true,
+        ]);
+        Sanctum::actingAs($member);
+
+        $this->getJson('/api/v1/erp/capabilities')
+            ->assertOk()
+            ->assertJsonPath('module_settings.sales.centrix_mobile_theme.id', 'emerald');
+        $this->patchJson('/api/v1/erp/settings/sales', [
+            'centrix_mobile_theme' => null,
+        ])->assertForbidden();
+
+        Sanctum::actingAs($orgAdmin);
+        $this->patchJson('/api/v1/erp/settings/sales', [
+            'centrix_mobile_theme' => null,
+        ])
+            ->assertOk()
+            ->assertJsonPath('sales.centrix_mobile_theme', null);
+
+        $this->assertNull(
+            Organization::findOrFail($orgAdmin->organization_id)
+                ->fresh()
+                ->module_settings['sales']['centrix_mobile_theme'] ?? null,
+        );
+    }
 }

@@ -1951,6 +1951,30 @@ class MobileSalesApiTest extends TestCase
             'Mobile sales users must only receive their own Sales by User row.',
         );
 
+        $mobileUser = $this->makeMobileUser([
+            'username' => 'mobile_overview_user_'.uniqid(),
+            'assigned_route_id' => null,
+            'mobile_order_scope' => 'normal_only',
+        ]);
+        $this->grantRolePermissions($mobileUser, ['centrix_as_mobile.app.access']);
+        $this->createMobileReportSale($template, $mobileUser, 300);
+        $mobileUserToken = $this->flushHeaders()->loginMobile($mobileUser);
+        $mobileUserRows = $this->flushHeaders()->withToken($mobileUserToken)
+            ->getJson('/api/v1/reports/sales-by-user?'.http_build_query([
+                'from_date' => $today,
+                'to_date' => $today,
+                'cashier_id' => $otherRep->id,
+                'per_page' => 50,
+            ]))
+            ->assertOk()
+            ->json('data');
+        $this->assertNotEmpty($mobileUserRows);
+        $this->assertSame(
+            [(int) $mobileUser->id],
+            collect($mobileUserRows)->pluck('cashier_id')->map(fn ($id) => (int) $id)->unique()->values()->all(),
+            'Mobile app users must be able to see their own dashboard sales only.',
+        );
+
         $this->app['auth']->forgetGuards();
         $adminReportRows = $this->withToken($adminToken)
             ->getJson('/api/v1/reports/sales-by-user?'.http_build_query([
@@ -2996,8 +3020,13 @@ class MobileSalesApiTest extends TestCase
             ->all();
         $this->assertCount(count($permissionCodes), $permissionIds);
 
+        $mobilePermissionIds = array_flip(
+            \App\Services\Erp\PermissionMatrixService::mobileAppPermissionIds(),
+        );
         foreach ($permissionIds as $permissionId) {
-            DB::table('role_permissions')->insertOrIgnore([
+            DB::table(isset($mobilePermissionIds[(int) $permissionId])
+                ? 'mobile_role_permissions'
+                : 'role_permissions')->insertOrIgnore([
                 'role_id' => $role->id,
                 'permission_id' => (int) $permissionId,
             ]);

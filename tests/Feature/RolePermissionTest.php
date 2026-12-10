@@ -125,7 +125,13 @@ class RolePermissionTest extends TestCase
     {
         $this->actingAsLicensedAdmin();
 
-        $res = $this->getJson('/api/v1/roles/permissions/matrix')->assertOk();
+        $legacy = $this->getJson('/api/v1/roles/permissions/matrix')->assertOk();
+        $this->assertTrue(
+            collect($legacy->json('applications'))->contains(
+                fn (array $app) => ($app['id'] ?? '') === 'centrix_as_mobile',
+            ),
+        );
+        $res = $this->getJson('/api/v1/roles/web-permissions/matrix')->assertOk();
         $groups = collect($res->json('groups'));
 
         $this->assertTrue($groups->contains(fn ($g) => $g['module'] === 'dashboard'));
@@ -147,7 +153,7 @@ class RolePermissionTest extends TestCase
         PermissionMatrixService::ensure();
         $this->actingAsLicensedAdmin();
 
-        $res = $this->getJson('/api/v1/roles/permissions/matrix')->assertOk();
+        $res = $this->getJson('/api/v1/roles/web-permissions/matrix')->assertOk();
         $this->assertContains('reset', $res->json('actions'));
 
         $inventory = collect($res->json('groups'))->firstWhere('module', 'inventory');
@@ -167,13 +173,20 @@ class RolePermissionTest extends TestCase
 
     public function test_permission_matrix_applications_group_modules_for_ui(): void
     {
-        $this->actingAsLicensedAdmin();
+        $admin = $this->actingAsLicensedAdmin();
+        $organization = Organization::findOrFail($admin->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_centrix_as_mobile' => true,
+            'sales_rep_stock_enabled' => true,
+        ]);
+        $organization->update(['module_settings' => $settings]);
 
-        $res = $this->getJson('/api/v1/roles/permissions/matrix')->assertOk();
+        $res = $this->getJson('/api/v1/roles/web-permissions/matrix')->assertOk();
         $applications = collect($res->json('applications'));
 
         $this->assertSame(
-            ['pos', 'centrix_as_mobile', 'mobile', 'manager', 'backoffice', 'accounting', 'hr', 'distribution', 'admin'],
+            ['pos', 'mobile', 'manager', 'backoffice', 'accounting', 'hr', 'distribution', 'admin'],
             $applications->pluck('id')->all(),
         );
         $this->assertFalse($applications->contains(fn (array $app) => ($app['id'] ?? '') === 'hotel_bar_pos'));
@@ -264,6 +277,96 @@ class RolePermissionTest extends TestCase
         $this->assertSame('Reports', $managerReports['label']);
         $this->assertContains('daily_sales', collect($managerReports['features'])->pluck('key')->all());
         $this->assertContains('profit_loss', collect($managerReports['features'])->pluck('key')->all());
+
+    }
+
+    public function test_web_and_mobile_role_permission_grants_are_isolated(): void
+    {
+        $admin = $this->actingAsLicensedAdmin();
+        $organization = Organization::findOrFail($admin->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_centrix_as_mobile' => true,
+        ]);
+        $organization->forceFill([
+            'deployment_profile' => 'small_shop',
+            'enabled_modules' => config('erp.profiles.small_shop.modules'),
+            'module_settings' => $settings,
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $organization->id);
+        \App\Services\Cache\OrganizationCache::invalidateCapabilities((int) $organization->id);
+
+        $role = Role::query()->create([
+            'role_name' => 'Independent grants '.uniqid(),
+            'scope' => 'branch',
+            'organization_id' => $admin->organization_id,
+            'is_active' => true,
+        ]);
+        $mobilePermission = Permission::query()
+            ->where('permission_code', 'centrix_as_mobile.sales_price.update')
+            ->firstOrFail();
+        $webPermission = Permission::query()
+            ->where('permission_code', 'sales.orders.create')
+            ->firstOrFail();
+
+        $this->putJson("/api/v1/roles/{$role->id}/mobile-permissions", [
+            'permission_ids' => [$mobilePermission->id],
+        ])->assertOk();
+
+        $this->assertDatabaseHas('mobile_role_permissions', [
+            'role_id' => $role->id,
+            'permission_id' => $mobilePermission->id,
+        ]);
+        $this->assertDatabaseMissing('role_permissions', [
+            'role_id' => $role->id,
+            'permission_id' => $mobilePermission->id,
+        ]);
+
+        $this->putJson("/api/v1/roles/{$role->id}/web-permissions", [
+            'permission_ids' => [$mobilePermission->id, $webPermission->id],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['permission_ids']);
+
+        $this->putJson("/api/v1/roles/{$role->id}/web-permissions", [
+            'permission_ids' => [$webPermission->id],
+        ])->assertOk();
+
+        $this->assertDatabaseHas('role_permissions', [
+            'role_id' => $role->id,
+            'permission_id' => $webPermission->id,
+        ]);
+        $this->assertDatabaseMissing('role_permissions', [
+            'role_id' => $role->id,
+            'permission_id' => $mobilePermission->id,
+        ]);
+        $this->assertDatabaseHas('mobile_role_permissions', [
+            'role_id' => $role->id,
+            'permission_id' => $mobilePermission->id,
+        ]);
+
+        $this->getJson("/api/v1/roles/{$role->id}/web-permissions")
+            ->assertOk()
+            ->assertJsonPath('permission_ids', [$webPermission->id]);
+        $this->getJson("/api/v1/roles/{$role->id}/mobile-permissions")
+            ->assertOk()
+            ->assertJsonPath('permission_ids', [$mobilePermission->id]);
+        $this->putJson("/api/v1/roles/{$role->id}/permissions", [
+            'permission_ids' => [$mobilePermission->id, $webPermission->id],
+        ])->assertOk();
+        $this->assertDatabaseHas('mobile_role_permissions', [
+            'role_id' => $role->id,
+            'permission_id' => $mobilePermission->id,
+        ]);
+        $legacyRolePermissionIds = collect(
+            $this->getJson("/api/v1/roles/{$role->id}/permissions")
+                ->assertOk()
+                ->json('permission_ids'),
+        )->map(fn ($id) => (int) $id)->sort()->values()->all();
+        $this->assertSame(
+            collect([$webPermission->id, $mobilePermission->id])->map(fn ($id) => (int) $id)->sort()->values()->all(),
+            $legacyRolePermissionIds,
+        );
     }
 
     public function test_manager_application_keeps_reports_when_org_report_modules_disabled(): void
@@ -453,7 +556,7 @@ class RolePermissionTest extends TestCase
         app(\App\Services\Platform\OrganizationLicenseService::class)
             ->forgetResolvedLicense($orgId);
 
-        $matrix = $this->getJson("/api/v1/admin/organizations/{$orgId}/roles/permissions/matrix")
+        $matrix = $this->getJson("/api/v1/admin/organizations/{$orgId}/roles/web-permissions/matrix")
             ->assertOk();
 
         $this->assertSame('hospitality', $matrix->json('industry'));
@@ -462,8 +565,8 @@ class RolePermissionTest extends TestCase
         $this->assertTrue($appIds->contains('hotel_bar_pos'));
         $this->assertTrue($appIds->contains('hospitality_backoffice'));
         $this->assertTrue($appIds->contains('manager'));
-        // Hotel & Bar uses Centrix AS Mobile (not Field Mobile / External POS).
-        $this->assertTrue($appIds->contains('centrix_as_mobile'));
+        // AS Mobile is managed through its dedicated permission matrix.
+        $this->assertFalse($appIds->contains('centrix_as_mobile'));
         $this->assertFalse($appIds->contains('mobile'));
         $this->assertFalse($appIds->contains('pos'));
         $this->assertFalse($appIds->contains('backoffice'));
@@ -475,7 +578,7 @@ class RolePermissionTest extends TestCase
         $groupModules = collect($matrix->json('groups'))->pluck('module');
         $this->assertTrue($groupModules->contains('hospitality'));
         $this->assertTrue($groupModules->contains('hotel_bar_pos'));
-        $this->assertTrue($groupModules->contains('centrix_as_mobile'));
+        $this->assertFalse($groupModules->contains('centrix_as_mobile'));
         // Manager app shell is present; users may still have no manager-channel grants.
         $this->assertNotNull($manager);
         $this->assertFalse($groupModules->contains('pos'));
@@ -485,7 +588,7 @@ class RolePermissionTest extends TestCase
 
         $permissionCodes = collect($matrix->json('permissions'))->pluck('permission_code');
         $this->assertFalse($permissionCodes->contains(fn ($code) => str_starts_with((string) $code, 'pos.')));
-        $this->assertTrue($permissionCodes->contains('centrix_as_mobile.app.access'));
+        $this->assertFalse($permissionCodes->contains(fn ($code) => str_starts_with((string) $code, 'centrix_as_mobile.')));
     }
 
     public function test_hospitality_roles_index_hides_commerce_templates(): void

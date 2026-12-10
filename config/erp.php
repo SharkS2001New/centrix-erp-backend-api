@@ -694,6 +694,7 @@ return [
             'backoffice_order_edit_layout' => 'modern',
             'classic_pos_theme_template' => 'centrix',
             'classic_pos_theme_colors' => [],
+            'centrix_mobile_theme' => null,
             'require_backoffice_till_float' => false,
             'blind_till_close' => false,
             'enable_backoffice_order_edit' => true,

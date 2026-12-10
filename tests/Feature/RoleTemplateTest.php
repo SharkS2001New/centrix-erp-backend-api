@@ -36,16 +36,27 @@ class RoleTemplateTest extends TestCase
                     'pos.terminal.view',
                     'pos.checkout.create',
                     'sales.collect_payment.create',
-                    'centrix_as_mobile.app.access',
-                    'centrix_as_mobile.sales_card.view',
-                    'centrix_as_mobile.sales_card.create',
                 ])
                 ->whereIn('id', function ($query) use ($cashier) {
                     $query->select('permission_id')
                         ->from('role_permissions')
                         ->where('role_id', $cashier->id);
                 })
-                ->count() === 6,
+                ->count() === 3,
+        );
+        $this->assertTrue(
+            Permission::query()
+                ->whereIn('permission_code', [
+                    'centrix_as_mobile.app.access',
+                    'centrix_as_mobile.sales_card.view',
+                    'centrix_as_mobile.sales_card.create',
+                ])
+                ->whereIn('id', function ($query) use ($cashier) {
+                    $query->select('permission_id')
+                        ->from('mobile_role_permissions')
+                        ->where('role_id', $cashier->id);
+                })
+                ->count() === 3,
         );
     }
 
@@ -61,7 +72,7 @@ class RoleTemplateTest extends TestCase
             ->pluck('id');
 
         $this->assertNotEmpty($permissionIds);
-        $this->assertDatabaseHas('role_permissions', [
+        $this->assertDatabaseHas('mobile_role_permissions', [
             'role_id' => $role->id,
             'permission_id' => $permissionIds->first(),
         ]);
@@ -75,13 +86,13 @@ class RoleTemplateTest extends TestCase
             $template = Role::query()->where('role_name', $roleName)->firstOrFail();
             $this->assertSame(
                 18,
-                DB::table('role_permissions')
+                DB::table('mobile_role_permissions')
                     ->where('role_id', $template->id)
                     ->whereIn('permission_id', $cardPermissionIds)
                     ->count(),
                 "$roleName should receive common Centrix AS Mobile cards without Spa-only cards.",
             );
-            $createCount = DB::table('role_permissions')
+            $createCount = DB::table('mobile_role_permissions')
                 ->where('role_id', $template->id)
                 ->whereIn(
                     'permission_id',
@@ -98,13 +109,13 @@ class RoleTemplateTest extends TestCase
         }
 
         $hotelCashier = Role::query()->where('role_name', 'Hotel Cashier')->firstOrFail();
-        $this->assertDatabaseHas('role_permissions', [
+        $this->assertDatabaseHas('mobile_role_permissions', [
             'role_id' => $hotelCashier->id,
             'permission_id' => $permissionIds->first(),
         ]);
         $this->assertGreaterThan(
             0,
-            DB::table('role_permissions')
+            DB::table('mobile_role_permissions')
                 ->where('role_id', $hotelCashier->id)
                 ->whereIn('permission_id', $cardPermissionIds)
                 ->count(),
@@ -122,7 +133,7 @@ class RoleTemplateTest extends TestCase
         $this->assertCount(3, $spaCardPermissionIds);
         $this->assertSame(
             3,
-            DB::table('role_permissions')
+            DB::table('mobile_role_permissions')
                 ->where('role_id', $spaOperator->id)
                 ->whereIn('permission_id', $spaCardPermissionIds)
                 ->count(),

@@ -8,6 +8,7 @@ use App\Services\Cache\CapabilitiesCacheInvalidator;
 use App\Services\Erp\CapabilityGate;
 use App\Services\Erp\IndustryRegistry;
 use App\Services\Erp\ModuleRegistry;
+use App\Services\Erp\PermissionMatrixService;
 use Illuminate\Support\Facades\DB;
 
 class RoleTemplateService
@@ -232,12 +233,7 @@ class RoleTemplateService
         $permissionIds = app(PermissionCatalog::class)
             ->idsForCodes((array) ($definition['permissions'] ?? []));
 
-        foreach ($permissionIds as $permissionId) {
-            DB::table('role_permissions')->insertOrIgnore([
-                'role_id' => $role->id,
-                'permission_id' => $permissionId,
-            ]);
-        }
+        PermissionMatrixService::grantRolePermissionIds((int) $role->id, $permissionIds);
 
         return $role;
     }
@@ -258,12 +254,7 @@ class RoleTemplateService
         $permissionIds = app(PermissionCatalog::class)
             ->idsForCodes((array) ($warehouse['permissions'] ?? []));
 
-        foreach ($permissionIds as $permissionId) {
-            DB::table('role_permissions')->insertOrIgnore([
-                'role_id' => $legacy->id,
-                'permission_id' => $permissionId,
-            ]);
-        }
+        PermissionMatrixService::grantRolePermissionIds((int) $legacy->id, $permissionIds);
 
         CapabilitiesCacheInvalidator::forRole($legacy->fresh());
     }

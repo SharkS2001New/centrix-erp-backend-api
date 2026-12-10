@@ -17,7 +17,6 @@ use App\Models\StockReservation;
 use App\Models\Uom;
 use App\Models\User;
 use App\Services\Sales\MobileSalesService;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
@@ -733,9 +732,14 @@ class SalesCartCheckoutStockTest extends TestCase
             ->where('track_imei', false)
             ->firstOrFail();
         $permissionIds = Permission::query()
-            ->whereIn('permission_code', ['sales.create', 'centrix_as_mobile.sales_price.update'])
+            ->whereIn('permission_code', [
+                'sales.create',
+                'centrix_as_mobile.app.access',
+                'centrix_as_mobile.orders_card.create',
+                'centrix_as_mobile.sales_price.update',
+            ])
             ->pluck('id', 'permission_code');
-        $this->assertCount(2, $permissionIds);
+        $this->assertCount(4, $permissionIds);
 
         $role = Role::query()->create([
             'role_name' => 'AS Mobile price test',
@@ -746,6 +750,16 @@ class SalesCartCheckoutStockTest extends TestCase
         DB::table('role_permissions')->insert([
             'role_id' => $role->id,
             'permission_id' => $permissionIds['sales.create'],
+        ]);
+        DB::table('mobile_role_permissions')->insert([
+            [
+                'role_id' => $role->id,
+                'permission_id' => $permissionIds['centrix_as_mobile.app.access'],
+            ],
+            [
+                'role_id' => $role->id,
+                'permission_id' => $permissionIds['centrix_as_mobile.orders_card.create'],
+            ],
         ]);
         $mobileUser = User::query()->create([
             'organization_id' => $this->user->organization_id,
@@ -758,7 +772,12 @@ class SalesCartCheckoutStockTest extends TestCase
             'is_active' => true,
             'login_channels' => ['centrix_as_mobile'],
         ]);
-        Sanctum::actingAs($mobileUser);
+        $mobileToken = $mobileUser->createToken('AS mobile price test', ['*']);
+        $mobileToken->accessToken->forceFill([
+            'organization_id' => $mobileUser->organization_id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+        $this->withToken($mobileToken->plainTextToken);
 
         $createCart = fn (): int => (int) $this->postJson('/api/v1/sales/carts', [
             'channel' => 'pos',
@@ -802,11 +821,10 @@ class SalesCartCheckoutStockTest extends TestCase
         ])->assertUnprocessable()
             ->assertJsonValidationErrors(['price_adjustment_multiplier']);
 
-        DB::table('role_permissions')->insert([
+        DB::table('mobile_role_permissions')->insert([
             'role_id' => $role->id,
             'permission_id' => $permissionIds['centrix_as_mobile.sales_price.update'],
         ]);
-        Cache::forget('role_permission_ids:'.$role->id);
 
         $updatedCart = $this->patchJson(
             "/api/v1/sales/carts/{$baseCartId}/lines/{$baseCart['lines'][0]['update_code']}",

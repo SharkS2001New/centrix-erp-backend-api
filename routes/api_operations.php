@@ -513,10 +513,11 @@ Route::middleware('auth:sanctum')->group(function () {
 
         // Sales operational and analytics reports.
         // sales.create covers AS / mobile reps who can sell but lack reports.view.
+        Route::get('sales-by-user', [ReportController::class, 'salesByUser'])
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|sales.orders.view|pos.checkout.create|centrix_as_mobile.app.access');
         Route::middleware('erp.permission:reports.view|sales.view|sales.create')->group(function () {
             Route::get('sales-by-product', [ReportController::class, 'salesByProduct']);
             Route::get('sales-by-supplier', [ReportController::class, 'salesBySupplier']);
-            Route::get('sales-by-user', [ReportController::class, 'salesByUser']);
             Route::get('sales-by-customer', [ReportController::class, 'salesByCustomer']);
             Route::get('sales-by-channel', [ReportController::class, 'salesByChannel']);
             Route::get('daily-sales', [ReportController::class, 'dailySales']);

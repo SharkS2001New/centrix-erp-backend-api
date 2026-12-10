@@ -71,15 +71,12 @@ class SalesRepStockAllocationService
     }
 
     /**
-     * Admins and intermediary stock managers sell from the unassigned pool
-     * (physical − held). They do not need stock allocated to themselves.
+     * Organization admins and inventory managers sell from the unassigned pool
+     * (physical − held). Intermediary-card permissions do not bypass allocations.
      */
     public function sellsFromUnassignedPool(User $user): bool
     {
-        return $this->canManageAllocations($user)
-            || $this->canPerformIntermediaryAction($user, 'view')
-            && $this->canPerformIntermediaryAction($user, 'create')
-            && $this->canPerformIntermediaryAction($user, 'edit');
+        return $this->canManageAllocations($user);
     }
 
     public function canSellOnBehalfOfRep(User $user): bool
