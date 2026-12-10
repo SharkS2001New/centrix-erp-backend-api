@@ -52,23 +52,6 @@ class UserPermissionService
     }
 
     /** @return list<int> */
-    public function mobileRolePermissionIds(?int $roleId): array
-    {
-        if (! $roleId) {
-            return [];
-        }
-
-        return $this->rememberRequest('mobile_role_permission_ids.'.$roleId, function () use ($roleId) {
-            return DB::table('mobile_role_permissions')
-                ->where('role_id', $roleId)
-                ->pluck('permission_id')
-                ->map(fn ($id) => (int) $id)
-                ->values()
-                ->all();
-        });
-    }
-
-    /** @return list<int> */
     public function grantIds(int $userId): array
     {
         return $this->overrideIds($userId, 'grant');
@@ -102,17 +85,9 @@ class UserPermissionService
     public function roleAssignedPermissionIds(User $user): array
     {
         return $this->rememberRequest('role_assigned_permission_ids.'.$user->id, function () use ($user) {
-            $mobilePermissionIds = array_flip(PermissionMatrixService::mobileAppPermissionIds());
-            $roleIds = collect($this->rolePermissionIds($user->role_id))
-                ->reject(fn (int $id) => isset($mobilePermissionIds[$id]));
-            $grants = collect($this->grantIds((int) $user->id))
-                ->reject(fn (int $id) => isset($mobilePermissionIds[$id]));
-            $denies = collect($this->denyIds((int) $user->id))
-                ->reject(fn (int $id) => isset($mobilePermissionIds[$id]));
-
-            if ($this->isCentrixAsMobileRequest()) {
-                $roleIds = $roleIds->merge($this->mobileRolePermissionIds($user->role_id));
-            }
+            $roleIds = collect($this->rolePermissionIds($user->role_id));
+            $grants = collect($this->grantIds((int) $user->id));
+            $denies = collect($this->denyIds((int) $user->id));
 
             return $roleIds
                 ->merge($grants)
@@ -134,17 +109,9 @@ class UserPermissionService
                 return $this->catalog()->allIds();
             }
 
-            $mobilePermissionIds = array_flip(PermissionMatrixService::mobileAppPermissionIds());
-            $roleIds = collect($this->rolePermissionIds($user->role_id))
-                ->reject(fn (int $id) => isset($mobilePermissionIds[$id]));
-            $grants = collect($this->grantIds((int) $user->id))
-                ->reject(fn (int $id) => isset($mobilePermissionIds[$id]));
-            $denies = collect($this->denyIds((int) $user->id))
-                ->reject(fn (int $id) => isset($mobilePermissionIds[$id]));
-
-            if ($this->isCentrixAsMobileRequest()) {
-                $roleIds = $roleIds->merge($this->mobileRolePermissionIds($user->role_id));
-            }
+            $roleIds = collect($this->rolePermissionIds($user->role_id));
+            $grants = collect($this->grantIds((int) $user->id));
+            $denies = collect($this->denyIds((int) $user->id));
 
             return $roleIds
                 ->merge($grants)
@@ -259,17 +226,6 @@ class UserPermissionService
         return (int) $request->attributes->get('centrix_as_mobile_card_user_id', 0) === (int) $user->getKey()
             && $token?->login_channel === 'centrix_as_mobile'
             && (int) $token->tokenable_id === (int) $user->getKey();
-    }
-
-    protected function isCentrixAsMobileRequest(): bool
-    {
-        $request = request();
-        $channel = strtolower(trim((string) $request->attributes->get('login_channel', '')));
-        if ($channel === '') {
-            $channel = strtolower((string) \App\Support\SanctumTokenResolver::fromRequest($request)?->login_channel);
-        }
-
-        return $channel === 'centrix_as_mobile';
     }
 
     /**
@@ -654,28 +610,6 @@ class UserPermissionService
     public function directPermissionMapForUser(User $user, ?CapabilityGate $gate = null): array
     {
         $permissions = $this->catalog()->forIds($this->roleAssignedPermissionIds($user));
-
-        if ($gate !== null) {
-            $permissions = $permissions->filter(
-                fn (Permission $permission) => PermissionMatrixService::isRegistryModuleEnabled(
-                    (string) $permission->module,
-                    $gate,
-                ),
-            );
-        }
-
-        $map = [];
-        foreach ($permissions as $permission) {
-            $map[(string) $permission->permission_code] = true;
-        }
-
-        return $map;
-    }
-
-    /** @return array<string, bool> Mobile-app role grants, independent of Web role grants. */
-    public function mobilePermissionMapForUser(User $user, ?CapabilityGate $gate = null): array
-    {
-        $permissions = $this->catalog()->forIds($this->mobileRolePermissionIds($user->role_id));
 
         if ($gate !== null) {
             $permissions = $permissions->filter(
@@ -1315,14 +1249,6 @@ class UserPermissionService
     {
         $grantedIds = array_values(array_unique(array_map('intval', $grantedIds)));
         $deniedIds = array_values(array_unique(array_map('intval', $deniedIds)));
-        $mobilePermissionIds = PermissionMatrixService::mobileAppPermissionIds();
-
-        if (array_intersect($grantedIds, $mobilePermissionIds) !== []
-            || array_intersect($deniedIds, $mobilePermissionIds) !== []) {
-            throw ValidationException::withMessages([
-                'permission_ids' => ['AS Mobile permissions must be managed separately from Web user overrides.'],
-            ]);
-        }
 
         $overlap = array_intersect($grantedIds, $deniedIds);
         if ($overlap !== []) {
@@ -1331,12 +1257,8 @@ class UserPermissionService
             ]);
         }
 
-        DB::transaction(function () use ($userId, $grantedIds, $deniedIds, $mobilePermissionIds) {
-            $overrides = DB::table('user_permission_overrides')->where('user_id', $userId);
-            if ($mobilePermissionIds !== []) {
-                $overrides->whereNotIn('permission_id', $mobilePermissionIds);
-            }
-            $overrides->delete();
+        DB::transaction(function () use ($userId, $grantedIds, $deniedIds) {
+            DB::table('user_permission_overrides')->where('user_id', $userId)->delete();
 
             foreach ($grantedIds as $permissionId) {
                 DB::table('user_permission_overrides')->insert([
@@ -1400,23 +1322,10 @@ class UserPermissionService
         return [
             'user_id' => (int) $user->id,
             'role_id' => (int) $user->role_id,
-            'role_permission_ids' => $this->webPermissionIds($this->rolePermissionIds($user->role_id)),
-            'granted_permission_ids' => $this->webPermissionIds($this->grantIds((int) $user->id)),
-            'denied_permission_ids' => $this->webPermissionIds($this->denyIds((int) $user->id)),
-            'effective_permission_ids' => $this->webPermissionIds($this->effectivePermissionIds($user)),
+            'role_permission_ids' => $this->rolePermissionIds($user->role_id),
+            'granted_permission_ids' => $this->grantIds((int) $user->id),
+            'denied_permission_ids' => $this->denyIds((int) $user->id),
+            'effective_permission_ids' => $this->effectivePermissionIds($user),
         ];
-    }
-
-    /** @param list<int> $permissionIds
-     *  @return list<int>
-     */
-    private function webPermissionIds(array $permissionIds): array
-    {
-        $mobilePermissionIds = array_flip(PermissionMatrixService::mobileAppPermissionIds());
-
-        return array_values(array_filter(
-            $permissionIds,
-            static fn (int $permissionId): bool => ! isset($mobilePermissionIds[$permissionId]),
-        ));
     }
 }

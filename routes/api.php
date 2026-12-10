@@ -1411,11 +1411,8 @@ Route::prefix('v1')->group(function () {
                 // Unique route names so `php artisan route:cache` can serialize (tenant admin mirrors).
                 Route::apiResource('branches', BranchController::class)->names('admin.org.branches');
                 Route::get('roles/permissions/matrix', [RoleController::class, 'permissionMatrix']);
-                Route::get('roles/web-permissions/matrix', [RoleController::class, 'webPermissionMatrix']);
                 Route::get('roles/{role}/permissions', [RoleController::class, 'permissions']);
                 Route::put('roles/{role}/permissions', [RoleController::class, 'syncPermissions']);
-                Route::get('roles/{role}/web-permissions', [RoleController::class, 'webPermissions']);
-                Route::put('roles/{role}/web-permissions', [RoleController::class, 'syncWebPermissions']);
                 Route::apiResource('roles', RoleController::class)->names('admin.org.roles');
                 Route::apiResource('payment-methods', PaymentMethodController::class)->names('admin.org.payment-methods');
                 Route::apiResource('audit-logs', AuditLogController::class)->only(['index', 'show'])->names('admin.org.audit-logs');
@@ -1489,25 +1486,9 @@ Route::prefix('v1')->group(function () {
                 ->middleware(['erp.permission:admin.manage']);
             Route::get('roles/permissions/matrix', [RoleController::class, 'permissionMatrix'])
                 ->middleware(['erp.mobile_admin', 'erp.permission:admin.view']);
-            Route::get('roles/web-permissions/matrix', [RoleController::class, 'webPermissionMatrix'])
-                ->middleware(['erp.mobile_admin', 'erp.permission:admin.view']);
-            Route::get('roles/mobile-permissions/matrix', [RoleController::class, 'mobilePermissionMatrix'])
-                ->middleware(['erp.mobile_admin', 'erp.permission:admin.view']);
             Route::get('roles/{role}/permissions', [RoleController::class, 'permissions'])
                 ->middleware(['erp.mobile_admin', 'erp.permission:admin.view']);
-            Route::get('roles/{role}/web-permissions', [RoleController::class, 'webPermissions'])
-                ->whereNumber('role')
-                ->middleware(['erp.mobile_admin', 'erp.permission:admin.view']);
-            Route::get('roles/{role}/mobile-permissions', [RoleController::class, 'mobilePermissions'])
-                ->whereNumber('role')
-                ->middleware(['erp.mobile_admin', 'erp.permission:admin.view']);
             Route::put('roles/{role}/permissions', [RoleController::class, 'syncPermissions'])
-                ->middleware(['erp.mobile_admin', 'erp.permission:admin.manage']);
-            Route::put('roles/{role}/web-permissions', [RoleController::class, 'syncWebPermissions'])
-                ->whereNumber('role')
-                ->middleware(['erp.mobile_admin', 'erp.permission:admin.manage']);
-            Route::put('roles/{role}/mobile-permissions', [RoleController::class, 'syncMobilePermissions'])
-                ->whereNumber('role')
                 ->middleware(['erp.mobile_admin', 'erp.permission:admin.manage']);
             Route::apiResource('roles', RoleController::class)
                 ->middleware('erp.mobile_admin')

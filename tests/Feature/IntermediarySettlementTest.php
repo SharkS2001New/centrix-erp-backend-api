@@ -223,6 +223,16 @@ class IntermediarySettlementTest extends TestCase
 
     public function test_intermediary_can_only_view_their_own_branch_settlement(): void
     {
+        $viewPermission = Permission::query()
+            ->where('permission_code', 'intermediary_stock.intermediaries_card.view')
+            ->firstOrFail();
+        DB::table('role_permissions')->insertOrIgnore([
+            'role_id' => $this->intermediary->role_id,
+            'permission_id' => $viewPermission->id,
+        ]);
+        Role::query()->whereKey($this->intermediary->role_id)->update([
+            'role_name' => 'Cashier',
+        ]);
         Sanctum::actingAs($this->intermediary);
 
         $this->getJson('/api/v1/sales/rep-stock-allocations/settlement-summary')

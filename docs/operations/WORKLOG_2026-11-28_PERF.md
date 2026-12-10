@@ -137,6 +137,25 @@ could have flipped a grant to a deny) and fixed before merge.
   values and UOM conversion.
 - No production data was queried or changed. No commit or deployment was made.
 
+## 2026-12-10 — Intermediary POS allocation debit recheck
+
+- Rechecked the mobile and backend allocation stock path after a completed POS sale.
+- The mobile allocation-path check previously treated intermediary-card create/edit
+  permissions as a reason to sell from the unassigned pool, so a cashier could sell
+  allocated products without the mobile stock view following the allocation debit.
+- Aligned the mobile `sellsFromOwnAllocation` check so intermediary-card permissions
+  and the dedicated My Intermediary Sales view keep the user in the own-allocation
+  path; only organization admins, super admins, and users without personal allocation
+  scope continue to use the unassigned pool.
+- Aligned the backend `sellsFromUnassignedPool` check so a user with
+  `intermediary_stock.my_intermediary_sales_card.view` sells from their allocation
+  even if they also have `inventory.manage`. Sale ledger posting still debits the
+  cashier's allocation through `sale_debit` and physical `current_stock` through the
+  existing ledger balance.
+- Strengthened allocation regression coverage for the card-only and
+  inventory-management-plus-my-sales-permission combinations.
+- No production data was queried or changed.
+
 ## 2026-12-09 — Stock reconciliation workflow
 
 - Investigated customer returns, cancellation, expiry, stock-take reconciliation,

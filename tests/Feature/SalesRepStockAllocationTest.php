@@ -69,18 +69,6 @@ class SalesRepStockAllocationTest extends TestCase
         if ($repPermissions !== []) {
             DB::table('role_permissions')->insert($repPermissions);
         }
-        $repMobilePermissions = DB::table('mobile_role_permissions')
-            ->where('role_id', $this->admin->role_id)
-            ->get(['permission_id'])
-            ->map(static fn ($row) => [
-                'role_id' => $repRole->id,
-                'permission_id' => (int) $row->permission_id,
-            ])
-            ->all();
-        if ($repMobilePermissions !== []) {
-            DB::table('mobile_role_permissions')->insert($repMobilePermissions);
-        }
-
         $this->rep = User::query()->create([
             'organization_id' => $this->admin->organization_id,
             'branch_id' => $this->branchId,
@@ -358,14 +346,16 @@ class SalesRepStockAllocationTest extends TestCase
         ]);
         $permissionIds = Permission::query()
             ->whereIn('permission_code', [
+                'inventory.manage',
                 'intermediary_stock.intermediaries_card.view',
                 'intermediary_stock.intermediaries_card.create',
                 'intermediary_stock.intermediaries_card.edit',
+                'intermediary_stock.my_intermediary_sales_card.view',
             ])
             ->pluck('id')
             ->all();
-        $this->assertCount(3, $permissionIds);
-        DB::table('mobile_role_permissions')->insert(array_map(
+        $this->assertCount(5, $permissionIds);
+        DB::table('role_permissions')->insert(array_map(
             static fn (int $permissionId): array => [
                 'role_id' => $role->id,
                 'permission_id' => $permissionId,
@@ -471,11 +461,8 @@ class SalesRepStockAllocationTest extends TestCase
             ->pluck('id')
             ->all();
         $this->assertCount(4, $permissionIds);
-        $mobilePermissionIds = array_flip(PermissionMatrixService::mobileAppPermissionIds());
         foreach ($permissionIds as $permissionId) {
-            DB::table(isset($mobilePermissionIds[(int) $permissionId])
-                ? 'mobile_role_permissions'
-                : 'role_permissions')->insertOrIgnore([
+            DB::table('role_permissions')->insertOrIgnore([
                 'role_id' => $this->rep->role_id,
                 'permission_id' => $permissionId,
             ]);
@@ -703,7 +690,7 @@ class SalesRepStockAllocationTest extends TestCase
             ->all();
         $this->assertCount(3, $permissionIds);
         foreach ($permissionIds as $permissionId) {
-            DB::table('mobile_role_permissions')->insertOrIgnore([
+            DB::table('role_permissions')->insertOrIgnore([
                 'role_id' => $this->rep->role_id,
                 'permission_id' => $permissionId,
             ]);

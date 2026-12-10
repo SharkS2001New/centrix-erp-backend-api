@@ -39,7 +39,7 @@ class ModuleScopedPermissionsTest extends TestCase
         Sanctum::actingAs($admin);
 
         $groups = collect(
-            $this->getJson('/api/v1/roles/web-permissions/matrix')
+            $this->getJson('/api/v1/roles/permissions/matrix')
                 ->assertOk()
                 ->json('groups'),
         )->pluck('module');
@@ -48,7 +48,6 @@ class ModuleScopedPermissionsTest extends TestCase
         $this->assertTrue($groups->contains('inventory'));
         $this->assertFalse($groups->contains('accounting'));
         $this->assertFalse($groups->contains('hr'));
-        $this->assertFalse($groups->contains('centrix_as_mobile'));
     }
 
     public function test_centrix_as_mobile_role_permissions_are_visible_when_the_app_is_enabled(): void
@@ -71,7 +70,7 @@ class ModuleScopedPermissionsTest extends TestCase
         OrganizationCache::invalidateCapabilities((int) $org->id);
 
         Sanctum::actingAs($admin);
-        $applications = $this->getJson('/api/v1/roles/mobile-permissions/matrix')
+        $applications = $this->getJson('/api/v1/roles/permissions/matrix')
             ->assertOk()
             ->json('applications');
         $application = collect($applications)->firstWhere('id', 'centrix_as_mobile');
@@ -207,7 +206,7 @@ class ModuleScopedPermissionsTest extends TestCase
         // Payload returns raw grants (matrix UI filters visibility). Disabled-module
         // ids stay in the list so a later save can preserve them.
         $getIds = collect(
-            $this->getJson("/api/v1/roles/{$role->id}/web-permissions")
+            $this->getJson("/api/v1/roles/{$role->id}/permissions")
                 ->assertOk()
                 ->json('permission_ids'),
         )->map(fn ($id) => (int) $id)->sort()->values()->all();
@@ -215,7 +214,7 @@ class ModuleScopedPermissionsTest extends TestCase
 
         // Saving the visible set must not wipe hidden (disabled-module) assignments.
         $putIds = collect(
-            $this->putJson("/api/v1/roles/{$role->id}/web-permissions", [
+            $this->putJson("/api/v1/roles/{$role->id}/permissions", [
                 'permission_ids' => [$salesPerm->id],
             ])
                 ->assertOk()
@@ -236,7 +235,7 @@ class ModuleScopedPermissionsTest extends TestCase
         // Client cannot newly assign disabled-module permissions either — request is
         // filtered, but existing hidden grants remain stored and returned.
         $putAgain = collect(
-            $this->putJson("/api/v1/roles/{$role->id}/web-permissions", [
+            $this->putJson("/api/v1/roles/{$role->id}/permissions", [
                 'permission_ids' => [$salesPerm->id, $accountingPerm->id],
             ])
                 ->assertOk()
@@ -285,7 +284,7 @@ class ModuleScopedPermissionsTest extends TestCase
         ]);
 
         $responseIds = collect(
-            $this->putJson("/api/v1/roles/{$role->id}/web-permissions", [
+            $this->putJson("/api/v1/roles/{$role->id}/permissions", [
                 'permission_ids' => [],
             ])
                 ->assertOk()

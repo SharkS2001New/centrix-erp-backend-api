@@ -14,6 +14,7 @@ use App\Services\Inventory\SalesRepStockAllocationService;
 use App\Services\Inventory\SaleStockLocationResolver;
 use App\Services\Sales\CheckoutFinalizationService;
 use App\Services\Sales\SalePaymentAllocationService;
+use App\Support\SalesReportUserScope;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -253,6 +254,10 @@ class DeliveryOrderController extends Controller
     {
         if ($user->is_admin || $user->is_super_admin) {
             return true;
+        }
+
+        if (SalesReportUserScope::isCashierOrIntermediaryRole($user)) {
+            return false;
         }
 
         $permissions = app(UserPermissionService::class);

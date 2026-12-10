@@ -124,7 +124,12 @@ class OrganizationProvisioningService
             PermissionMatrixService::ensure();
             $industry = IndustryRegistry::industryForProfile((string) $data['deployment_profile']);
             $permissionIds = PermissionMatrixService::permissionIdsForIndustry($industry);
-            PermissionMatrixService::grantRolePermissionIds((int) $role->id, $permissionIds);
+            foreach ($permissionIds as $permissionId) {
+                DB::table('role_permissions')->insertOrIgnore([
+                    'role_id' => $role->id,
+                    'permission_id' => $permissionId,
+                ]);
+            }
 
             $manager = User::create([
                 'organization_id' => $org->id,

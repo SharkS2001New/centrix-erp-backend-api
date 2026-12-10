@@ -2602,6 +2602,10 @@ class ReportController extends Controller
             return true;
         }
 
+        if (SalesReportUserScope::isCashierOrIntermediaryRole($user)) {
+            return false;
+        }
+
         $permissions = app(UserPermissionService::class);
         $gate = $this->erp->gateForUser($user);
 

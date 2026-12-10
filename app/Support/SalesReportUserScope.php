@@ -22,6 +22,16 @@ use Illuminate\Support\Facades\Schema;
  */
 class SalesReportUserScope
 {
+    public static function isCashierOrIntermediaryRole(User $user): bool
+    {
+        $roleName = strtolower(trim((string) $user->role?->role_name));
+
+        return str_contains($roleName, 'cashier')
+            || in_array($roleName, ['salesperson', 'sales person'], true)
+            || str_contains($roleName, 'intermediary')
+            || str_contains($roleName, 'sales rep');
+    }
+
     /** @return list<string> */
     public static function permissionCodes(): array
     {

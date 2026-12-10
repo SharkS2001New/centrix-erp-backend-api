@@ -1858,7 +1858,14 @@ class MobileSalesApiTest extends TestCase
         $otherRep = $this->makeMobileCashierWithoutApprove([
             'username' => 'mobile_filter_other_'.uniqid(),
         ]);
-        $this->grantRolePermissions($rep, ['sales.create', 'mobile_sales.orders.create']);
+        $this->grantRolePermissions($rep, [
+            'sales.create',
+            'mobile_sales.orders.create',
+            'sales.orders.view',
+        ]);
+        \App\Models\Role::query()->whereKey($rep->role_id)->update([
+            'role_name' => 'Cashier',
+        ]);
         $this->grantRolePermissions($otherRep, ['sales.create', 'mobile_sales.orders.create']);
         $admin = $this->makeMobileUser([
             'username' => 'mobile_filter_admin_'.uniqid(),
@@ -1934,6 +1941,21 @@ class MobileSalesApiTest extends TestCase
         $this->assertTrue($repOrderIds->contains($repSale->id));
         $this->assertFalse($repOrderIds->contains($otherSale->id));
 
+        $repPastSales = $this->flushHeaders()->withToken($repToken)
+            ->getJson('/api/v1/sales?'.http_build_query([
+                'channel' => 'mobile',
+                'from_date' => $from,
+                'to_date' => $from,
+                'all_cashiers' => 1,
+                'cashier_id' => $otherRep->id,
+                'per_page' => 50,
+            ]))
+            ->assertOk()
+            ->json('data');
+        $repPastSaleIds = collect($repPastSales)->pluck('id')->map(fn ($id) => (int) $id);
+        $this->assertTrue($repPastSaleIds->contains($repSale->id));
+        $this->assertFalse($repPastSaleIds->contains($otherSale->id));
+
         $today = now()->toDateString();
         $repReportRows = $this->withToken($repToken)
             ->getJson('/api/v1/reports/sales-by-user?'.http_build_query([
@@ -1958,6 +1980,7 @@ class MobileSalesApiTest extends TestCase
         ]);
         $this->grantRolePermissions($mobileUser, ['centrix_as_mobile.app.access']);
         $this->createMobileReportSale($template, $mobileUser, 300);
+        $this->app['auth']->forgetGuards();
         $mobileUserToken = $this->flushHeaders()->loginMobile($mobileUser);
         $mobileUserRows = $this->flushHeaders()->withToken($mobileUserToken)
             ->getJson('/api/v1/reports/sales-by-user?'.http_build_query([
@@ -2020,7 +2043,14 @@ class MobileSalesApiTest extends TestCase
             'username' => 'mobile_eod_other_'.uniqid(),
             'assigned_route_id' => null,
         ]);
-        $this->grantRolePermissions($rep, ['sales.create', 'mobile_sales.orders.create']);
+        $this->grantRolePermissions($rep, [
+            'sales.create',
+            'mobile_sales.orders.create',
+            'sales.orders.view',
+        ]);
+        \App\Models\Role::query()->whereKey($rep->role_id)->update([
+            'role_name' => 'Cashier',
+        ]);
         $this->grantRolePermissions($otherRep, ['sales.create', 'mobile_sales.orders.create']);
         $admin = $this->makeMobileUser([
             'username' => 'mobile_eod_admin_'.uniqid(),
@@ -2099,6 +2129,10 @@ class MobileSalesApiTest extends TestCase
     {
         $rep = $this->makeMobileCashierWithoutApprove([
             'username' => 'mobile_delivery_rep_'.uniqid(),
+        ]);
+        $this->grantRolePermissions($rep, ['sales.orders.view']);
+        \App\Models\Role::query()->whereKey($rep->role_id)->update([
+            'role_name' => 'Cashier',
         ]);
         $otherRep = $this->makeMobileCashierWithoutApprove([
             'username' => 'mobile_delivery_other_'.uniqid(),
@@ -3020,13 +3054,8 @@ class MobileSalesApiTest extends TestCase
             ->all();
         $this->assertCount(count($permissionCodes), $permissionIds);
 
-        $mobilePermissionIds = array_flip(
-            \App\Services\Erp\PermissionMatrixService::mobileAppPermissionIds(),
-        );
         foreach ($permissionIds as $permissionId) {
-            DB::table(isset($mobilePermissionIds[(int) $permissionId])
-                ? 'mobile_role_permissions'
-                : 'role_permissions')->insertOrIgnore([
+            DB::table('role_permissions')->insertOrIgnore([
                 'role_id' => $role->id,
                 'permission_id' => (int) $permissionId,
             ]);

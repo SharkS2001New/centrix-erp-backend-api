@@ -10,6 +10,7 @@ use App\Services\Erp\ErpContext;
 use App\Services\Erp\OrderWorkflowService;
 use App\Support\SalePaymentStatus;
 use App\Support\SalesOrderQueuePermissions;
+use App\Support\SalesReportUserScope;
 use App\Support\ShopDebtorsPermissions;
 use App\Support\SqlLikeSearch;
 use App\Services\Accounting\CustomerInvoiceService;
@@ -40,6 +41,10 @@ class SaleController extends BaseResourceController
 
         if ($user->is_admin || $user->is_super_admin) {
             return true;
+        }
+
+        if (SalesReportUserScope::isCashierOrIntermediaryRole($user)) {
+            return false;
         }
 
         $permissions = app(UserPermissionService::class);
@@ -406,16 +411,21 @@ class SaleController extends BaseResourceController
             $query->where('sales.float_session_id', (int) $request->input('float_session_id'));
         }
 
+        $actor = $request->user();
+        $canViewOtherCashiers = $this->canViewOtherCashiers($actor);
+        $loginChannel = strtolower((string) $actor?->currentAccessToken()?->login_channel);
+        $scopeToActor = $actor
+            && ! $canViewOtherCashiers
+            && in_array($loginChannel, UserLoginChannelService::shopMobileChannels(), true);
         $cashierId = $this->resolveListFilterInt($request, 'cashier_id');
+        if ($scopeToActor) {
+            $cashierId = (int) $actor->id;
+        }
         if ($cashierId !== null && ! $forPosOrderEdit) {
             $query->where('sales.cashier_id', $cashierId);
         }
-        $actor = $request->user();
-        if ($actor && ! $this->canViewOtherCashiers($actor)) {
-            $channel = strtolower((string) $actor->currentAccessToken()?->login_channel);
-            if (in_array($channel, UserLoginChannelService::shopMobileChannels(), true)) {
-                $query->where('sales.cashier_id', $actor->id);
-            }
+        if ($scopeToActor) {
+            $query->where('sales.cashier_id', $actor->id);
         }
 
         if ($dispatchOrders) {

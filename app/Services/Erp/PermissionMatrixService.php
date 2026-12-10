@@ -186,7 +186,7 @@ class PermissionMatrixService
             );
         } finally {
             self::$ensuring = false;
-            // ensure() mutates `permissions` and role permission pivots. Flush the
+            // ensure() mutates `permissions` and `role_permissions`. Flush the
             // request-scoped catalog so later reads in the same request/process
             // see the new rows. In a finally so a partial failure can't leave
             // a caller that catches the exception reading pre-write state.
@@ -198,7 +198,7 @@ class PermissionMatrixService
      * Grant every industry-catalog permission to Administrator / Admin roles.
      * Safe to call repeatedly (insertOrIgnore).
      *
-     * @return int Number of role permission rows inserted (0 when already complete).
+     * @return int Number of role_permission rows inserted (0 when already complete).
      */
     public static function ensureAdministratorIndustryCatalogPermissions(): int
     {
@@ -216,9 +216,6 @@ class PermissionMatrixService
         if ($roleIds === []) {
             return 0;
         }
-
-        $mobilePermissionIds = self::mobileAppPermissionIds($permissionIds);
-        $permissionIds = array_values(array_diff($permissionIds, $mobilePermissionIds));
 
         // One SELECT for existing pairs, then chunked insertOrIgnore — avoids hundreds
         // of remote MySQL round-trips (was ~14s on a 390-code × N-role heal).
@@ -253,21 +250,7 @@ class PermissionMatrixService
             self::forgetRolePermissionCaches($roleIds);
         }
 
-        $mobileRows = [];
-        foreach ($roleIds as $roleId) {
-            foreach ($mobilePermissionIds as $permissionId) {
-                $mobileRows[] = [
-                    'role_id' => $roleId,
-                    'permission_id' => $permissionId,
-                ];
-            }
-        }
-        $mobileInserted = 0;
-        foreach (array_chunk($mobileRows, 500) as $chunk) {
-            $mobileInserted += DB::table('mobile_role_permissions')->insertOrIgnore($chunk);
-        }
-
-        return count($rows) + $mobileInserted;
+        return count($rows);
     }
 
     /**
@@ -613,58 +596,6 @@ class PermissionMatrixService
             ->map(fn ($id) => (int) $id)
             ->values()
             ->all();
-    }
-
-    /**
-     * @param  list<int>|null  $candidateIds
-     * @return list<int>
-     */
-    public static function mobileAppPermissionIds(?array $candidateIds = null): array
-    {
-        if ($candidateIds === []) {
-            return [];
-        }
-
-        $query = Permission::query()->where(function ($query) {
-            $query->where('permission_code', 'like', 'centrix_as_mobile.%')
-                ->orWhere('permission_code', 'like', 'intermediary_stock.%');
-        });
-        if ($candidateIds !== null) {
-            $query->whereIn('id', $candidateIds);
-        }
-
-        return $query->pluck('id')
-            ->map(fn ($id) => (int) $id)
-            ->values()
-            ->all();
-    }
-
-    public static function isMobileAppPermissionCode(string $permissionCode): bool
-    {
-        return str_starts_with($permissionCode, 'centrix_as_mobile.')
-            || str_starts_with($permissionCode, 'intermediary_stock.');
-    }
-
-    /** Persist mobile-only grants outside the shared Web role permission set. */
-    public static function grantRolePermissionIds(int $roleId, array $permissionIds): void
-    {
-        $mobileIds = self::mobileAppPermissionIds($permissionIds);
-        $sharedIds = array_values(array_diff($permissionIds, $mobileIds));
-
-        foreach ([
-            'role_permissions' => $sharedIds,
-            'mobile_role_permissions' => $mobileIds,
-        ] as $table => $ids) {
-            foreach (array_chunk($ids, 500) as $chunk) {
-                DB::table($table)->insertOrIgnore(array_map(
-                    static fn (int $permissionId): array => [
-                        'role_id' => $roleId,
-                        'permission_id' => $permissionId,
-                    ],
-                    $chunk,
-                ));
-            }
-        }
     }
 
     /** @return list<array<string, mixed>> */

@@ -63,11 +63,16 @@ class SalesRepStockAllocationService
             return false;
         }
 
-        return app(UserPermissionService::class)->hasPermission(
+        $allowedByExplicitPermission = app(UserPermissionService::class)->hasPermission(
             $user,
             $permissionCode,
             $this->erp->gateForUser($user),
         );
+        if ($allowedByExplicitPermission) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -76,6 +81,20 @@ class SalesRepStockAllocationService
      */
     public function sellsFromUnassignedPool(User $user): bool
     {
+        if ($this->isOrganizationAdmin($user) || (bool) $user->is_super_admin) {
+            return true;
+        }
+
+        $gate = $this->erp->gateForUser($user);
+        $usesOwnIntermediarySales = app(UserPermissionService::class)->hasPermission(
+            $user,
+            'intermediary_stock.my_intermediary_sales_card.view',
+            $gate,
+        );
+        if ($usesOwnIntermediarySales) {
+            return false;
+        }
+
         return $this->canManageAllocations($user);
     }
 

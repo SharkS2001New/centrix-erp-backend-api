@@ -751,7 +751,7 @@ class SalesCartCheckoutStockTest extends TestCase
             'role_id' => $role->id,
             'permission_id' => $permissionIds['sales.create'],
         ]);
-        DB::table('mobile_role_permissions')->insert([
+        DB::table('role_permissions')->insert([
             [
                 'role_id' => $role->id,
                 'permission_id' => $permissionIds['centrix_as_mobile.app.access'],
@@ -821,10 +821,12 @@ class SalesCartCheckoutStockTest extends TestCase
         ])->assertUnprocessable()
             ->assertJsonValidationErrors(['price_adjustment_multiplier']);
 
-        DB::table('mobile_role_permissions')->insert([
+        DB::table('role_permissions')->insert([
             'role_id' => $role->id,
             'permission_id' => $permissionIds['centrix_as_mobile.sales_price.update'],
         ]);
+        app(\App\Services\Auth\UserPermissionService::class)
+            ->forgetRolePermissionCache((int) $role->id);
 
         $updatedCart = $this->patchJson(
             "/api/v1/sales/carts/{$baseCartId}/lines/{$baseCart['lines'][0]['update_code']}",

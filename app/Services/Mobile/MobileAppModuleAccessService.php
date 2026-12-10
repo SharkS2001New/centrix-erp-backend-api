@@ -141,10 +141,7 @@ class MobileAppModuleAccessService
                 $industry === 'commerce',
                 $industry === 'hospitality',
                 $industry === 'spa',
-                array_merge(
-                    $this->permissions->directPermissionMapForUser($user, $gate),
-                    $this->permissions->mobilePermissionMapForUser($user, $gate),
-                ),
+                $this->permissions->directPermissionMapForUser($user, $gate),
             ),
         ];
     }

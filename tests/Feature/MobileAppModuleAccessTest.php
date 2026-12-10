@@ -25,19 +25,6 @@ class MobileAppModuleAccessTest extends TestCase
 {
     use RefreshesErpDatabase;
 
-    /** @param list<int> $permissionIds */
-    private function grantRolePermissions(Role $role, array $permissionIds): void
-    {
-        $mobilePermissionIds = array_flip(PermissionMatrixService::mobileAppPermissionIds());
-        foreach (array_unique(array_map('intval', $permissionIds)) as $permissionId) {
-            DB::table(isset($mobilePermissionIds[$permissionId]) ? 'mobile_role_permissions' : 'role_permissions')
-                ->insert([
-                    'role_id' => $role->id,
-                    'permission_id' => $permissionId,
-                ]);
-        }
-    }
-
     public function test_pos_stock_balances_use_sales_permission_and_keep_allocation_scope(): void
     {
         PermissionMatrixService::ensure();
@@ -67,7 +54,10 @@ class MobileAppModuleAccessTest extends TestCase
         $makeUser = function (string $name, array $codes) use ($admin, $org, $permissions): User {
             $role = Role::create(['role_name' => $name, 'scope' => 'branch', 'is_active' => true]);
             foreach ($codes as $code) {
-                $this->grantRolePermissions($role, [(int) $permissions[$code]]);
+                DB::table('role_permissions')->insert([
+                    'role_id' => $role->id,
+                    'permission_id' => $permissions[$code],
+                ]);
             }
 
             return User::create([
@@ -237,7 +227,12 @@ class MobileAppModuleAccessTest extends TestCase
             ->map(fn ($id) => (int) $id)
             ->all();
         $this->assertCount(4, $permissionIds);
-        $this->grantRolePermissions($role, $permissionIds);
+        foreach ($permissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
 
         $user = User::query()->create([
             'organization_id' => $org->id,
@@ -316,7 +311,12 @@ class MobileAppModuleAccessTest extends TestCase
             ->map(fn ($id) => (int) $id)
             ->all();
         $this->assertCount(5, $permissionIds);
-        $this->grantRolePermissions($role, $permissionIds);
+        foreach ($permissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
 
         $user = User::query()->create([
             'organization_id' => $org->id,
@@ -355,7 +355,12 @@ class MobileAppModuleAccessTest extends TestCase
             ->map(fn ($id) => (int) $id)
             ->all();
         $this->assertCount(4, $legacyPermissionIds);
-        $this->grantRolePermissions($legacyRole, $legacyPermissionIds);
+        foreach ($legacyPermissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $legacyRole->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
 
         $legacyUser = User::query()->create([
             'organization_id' => $org->id,
@@ -441,19 +446,23 @@ class MobileAppModuleAccessTest extends TestCase
             'scope' => 'branch',
             'is_active' => true,
         ]);
-        $this->grantRolePermissions(
-            $managerRole,
-            array_map(fn (string $code): int => (int) $permissionIds[$code], array_slice($codes, 0, 4)),
-        );
+        foreach (array_slice($codes, 0, 4) as $code) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $managerRole->id,
+                'permission_id' => $permissionIds[$code],
+            ]);
+        }
         $repRole = Role::query()->create([
             'role_name' => 'Intermediary Rep '.uniqid(),
             'scope' => 'branch',
             'is_active' => true,
         ]);
-        $this->grantRolePermissions(
-            $repRole,
-            array_map(fn (string $code): int => (int) $permissionIds[$code], [$codes[0], $codes[4]]),
-        );
+        foreach ([$codes[0], $codes[4]] as $code) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $repRole->id,
+                'permission_id' => $permissionIds[$code],
+            ]);
+        }
 
         $manager = User::query()->create([
             'organization_id' => $org->id,
@@ -536,7 +545,10 @@ class MobileAppModuleAccessTest extends TestCase
             'scope' => 'branch',
             'is_active' => true,
         ]);
-        $this->grantRolePermissions($restrictedRole, [(int) $permissionIds[$codes[0]]]);
+        DB::table('role_permissions')->insert([
+            'role_id' => $restrictedRole->id,
+            'permission_id' => $permissionIds[$codes[0]],
+        ]);
         $restrictedUser = User::query()->create([
             'organization_id' => $org->id,
             'branch_id' => $admin->branch_id,
@@ -648,7 +660,12 @@ class MobileAppModuleAccessTest extends TestCase
             ->map(fn ($id) => (int) $id)
             ->all();
         $this->assertCount(6, $permissionIds);
-        $this->grantRolePermissions($role, $permissionIds);
+        foreach ($permissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
 
         $user = User::query()->create([
             'organization_id' => $org->id,

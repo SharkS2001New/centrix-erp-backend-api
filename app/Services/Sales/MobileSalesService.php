@@ -18,6 +18,7 @@ use App\Services\Erp\CapabilityGate;
 use App\Services\Erp\ErpContext;
 use App\Services\Erp\OrderWorkflowService;
 use App\Services\Inventory\StockUomDisplayService;
+use App\Support\SalesReportUserScope;
 use App\Support\SqlLikeSearch;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
@@ -1287,6 +1288,10 @@ class MobileSalesService
     {
         if ($user->is_admin || $user->is_super_admin) {
             return true;
+        }
+
+        if (SalesReportUserScope::isCashierOrIntermediaryRole($user)) {
+            return false;
         }
 
         $permissions = app(UserPermissionService::class);
