@@ -646,7 +646,11 @@ class SalesRepStockAllocationTest extends TestCase
 
     public function test_rep_sale_decrements_allocation_and_physical_stock_and_reversal_restores_both(): void
     {
-        $this->allocate(2);
+        CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->branchId)
+            ->update(['shop_quantity' => 50]);
+        $this->allocate(10);
         Sanctum::actingAs($this->rep);
 
         $cartId = $this->postJson('/api/v1/sales/carts', [
@@ -656,7 +660,7 @@ class SalesRepStockAllocationTest extends TestCase
 
         $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
             'product_code' => $this->product->product_code,
-            'quantity' => 3,
+            'quantity' => 11,
         ])->assertStatus(422);
 
         $cartId = $this->postJson('/api/v1/sales/carts', [
@@ -665,7 +669,7 @@ class SalesRepStockAllocationTest extends TestCase
         ])->assertCreated()->json('id');
         $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
             'product_code' => $this->product->product_code,
-            'quantity' => 2,
+            'quantity' => 1,
         ])->assertCreated();
 
         $sale = $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
@@ -674,16 +678,16 @@ class SalesRepStockAllocationTest extends TestCase
         ])->assertCreated()->json();
 
         $this->assertSame(1, (int) $sale['stock_balanced']);
-        $this->assertEquals(0, (float) $this->allocationBalance());
-        $this->assertEquals(18, $this->physicalShop());
+        $this->assertEquals(9, (float) $this->allocationBalance());
+        $this->assertEquals(49, $this->physicalShop());
 
         app(SaleInventoryRestorer::class)->restore(
             Sale::query()->findOrFail($sale['id']),
             $this->admin,
         );
 
-        $this->assertEquals(2, (float) $this->allocationBalance());
-        $this->assertEquals(20, $this->physicalShop());
+        $this->assertEquals(10, (float) $this->allocationBalance());
+        $this->assertEquals(50, $this->physicalShop());
     }
 
     public function test_intermediary_card_permissions_do_not_bypass_own_stock_allocation_on_sale(): void
