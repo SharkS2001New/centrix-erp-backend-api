@@ -156,6 +156,22 @@ could have flipped a grant to a deny) and fixed before merge.
   inventory-management-plus-my-sales-permission combinations.
 - No production data was queried or changed.
 
+## 2026-12-10 — Android 13 Nokia C22 launch compatibility
+
+- Investigated the Centrix mobile Android release package for low-memory/Android 13
+  launch failures. The release APK contained both ARM and emulator/native libraries
+  and was approximately 87 MB; ARM ABI split builds now produce a 31 MB arm64-v8a
+  package and a 28 MB armeabi-v7a package, with no universal requirement on the phone.
+- Hardened startup against malformed cached theme/custom-theme preference data,
+  while preserving the local fallback and organization-theme behavior.
+- Disabled Android backup/restore of app data and enabled Android 13's back-invoked
+  callback compatibility flag to reduce cross-device or restored-state startup issues.
+- The exact physical restart cause could not be confirmed without an Android logcat
+  process/tombstone and device event log. A device reboot is distinct from an app
+  process crash and may require OEM/thermal/battery capture.
+- Validated malformed-theme startup recovery with a focused Flutter test, Dart analysis,
+  and the release APK build. No production data or production devices were changed.
+
 ## 2026-12-09 — Stock reconciliation workflow
 
 - Investigated customer returns, cancellation, expiry, stock-take reconciliation,

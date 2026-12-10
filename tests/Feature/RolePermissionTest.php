@@ -66,6 +66,39 @@ class RolePermissionTest extends TestCase
         );
     }
 
+    public function test_mobile_permission_compatibility_table_is_backfilled_from_shared_grants(): void
+    {
+        $admin = $this->actingAsLicensedAdmin();
+        $role = Role::query()->create([
+            'role_name' => 'Mobile Permission Compatibility Test',
+            'scope' => 'branch',
+            'organization_id' => $admin->organization_id,
+            'is_active' => true,
+        ]);
+        $permission = Permission::query()
+            ->where('permission_code', 'centrix_as_mobile.sales_price.update')
+            ->firstOrFail();
+
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => $permission->id,
+        ]);
+
+        $migration = require database_path(
+            'migrations/2026_12_10_000003_rebuild_mobile_permission_compatibility_table.php',
+        );
+        $migration->up();
+
+        $this->assertDatabaseHas('role_permissions', [
+            'role_id' => $role->id,
+            'permission_id' => $permission->id,
+        ]);
+        $this->assertDatabaseHas('mobile_role_permissions', [
+            'role_id' => $role->id,
+            'permission_id' => $permission->id,
+        ]);
+    }
+
     public function test_permission_sync_batches_validation_and_grant_writes(): void
     {
         $admin = $this->actingAsLicensedAdmin();
@@ -486,7 +519,7 @@ class RolePermissionTest extends TestCase
         $permissionCodes = collect($matrix->json('permissions'))->pluck('permission_code');
         $this->assertFalse($permissionCodes->contains(fn ($code) => str_starts_with((string) $code, 'pos.')));
         $this->assertTrue($permissionCodes->contains('centrix_as_mobile.app.access'));
-        $salesPrice = collect($res->json('groups'))
+        $salesPrice = collect($matrix->json('groups'))
             ->firstWhere('module', 'centrix_as_mobile');
         $this->assertNotNull($salesPrice);
         $salesPriceFeature = collect($salesPrice['features'] ?? [])
@@ -503,15 +536,17 @@ class RolePermissionTest extends TestCase
         $role = Role::query()->create([
             'role_name' => 'AS Mobile price update '.uniqid(),
             'scope' => 'branch',
-            'organization_id' => $admin->organization_id,
+            'organization_id' => $orgId,
             'is_active' => true,
         ]);
-        $this->putJson("/api/v1/roles/{$role->id}/permissions", [
+        Sanctum::actingAs($superAdmin);
+        $rolePermissionsPath = "/api/v1/admin/organizations/{$orgId}/roles/{$role->id}/permissions";
+        $this->putJson($rolePermissionsPath, [
             'permission_ids' => [$pricePermissionId],
         ])->assertOk();
         $this->assertContains(
             $pricePermissionId,
-            $this->getJson("/api/v1/roles/{$role->id}/permissions")
+            $this->getJson($rolePermissionsPath)
                 ->assertOk()
                 ->json('permission_ids'),
         );
