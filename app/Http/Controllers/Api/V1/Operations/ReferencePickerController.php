@@ -135,14 +135,28 @@ class ReferencePickerController extends Controller
         $orgId = $this->organizationId($request);
 
         $query = SubCategory::query()
-            ->where('organization_id', $orgId)
-            ->orderBy('subcategory_name');
-        $this->applyLikeSearch($query, (string) $request->input('q', ''), ['subcategory_name']);
+            ->leftJoin('categories as c', function ($join) use ($orgId) {
+                $join->on('c.id', '=', 'sub_categories.category_id')
+                    ->where('c.organization_id', '=', $orgId);
+            })
+            ->where('sub_categories.organization_id', $orgId)
+            ->orderBy('sub_categories.subcategory_name');
+        $this->applyLikeSearch(
+            $query,
+            (string) $request->input('q', ''),
+            ['sub_categories.subcategory_name', 'c.category_name'],
+        );
 
         return response()->json(
             $query->paginate(
                 $this->perPage($request, 500, 500),
-                ['id', 'category_id', 'subcategory_name', 'organization_id'],
+                [
+                    'sub_categories.id',
+                    'sub_categories.category_id',
+                    'sub_categories.subcategory_name',
+                    'sub_categories.organization_id',
+                    'c.category_name',
+                ],
             ),
         );
     }

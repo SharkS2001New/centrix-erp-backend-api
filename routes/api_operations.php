@@ -301,6 +301,16 @@ Route::middleware('auth:sanctum')->group(function () {
             'resolveMissingSerials',
         ]);
 
+    Route::middleware([
+        'erp.module:inventory',
+        'erp.permission:inventory.stock_take.create|inventory.stock_take.approve|inventory.manage',
+    ])->prefix('inventory')->group(function () {
+        Route::post('stock-take/{sessionId}/resolve-missing-serials', [
+            \App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController::class,
+            'resolveMissingSerials',
+        ]);
+    });
+
     Route::middleware(['erp.module:inventory', 'erp.permission:inventory.stock_take.reset'])
         ->prefix('inventory')
         ->group(function () {

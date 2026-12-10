@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Models\Permission;
 use App\Models\PlatformSubscription;
 use App\Models\Role;
+use App\Models\Category;
+use App\Models\SubCategory;
 use App\Models\User;
 use App\Services\Erp\PermissionMatrixService;
 use Illuminate\Support\Facades\DB;
@@ -49,6 +51,33 @@ class ReferencePickerTest extends TestCase
         $this->getJson('/api/v1/reference/sub-categories?per_page=5')->assertOk();
         $this->getJson('/api/v1/reference/routes?per_page=5')->assertOk();
         $this->getJson('/api/v1/reference/payment-methods?per_page=5')->assertOk();
+    }
+
+    public function test_subcategory_picker_includes_and_searches_parent_category(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->seedLicense($admin);
+        Sanctum::actingAs($admin);
+
+        $category = Category::create([
+            'category_name' => 'Searchable Parent '.uniqid(),
+            'organization_id' => $admin->organization_id,
+            'created_by' => $admin->id,
+        ]);
+        $subcategory = SubCategory::create([
+            'category_id' => $category->id,
+            'subcategory_name' => 'Child '.uniqid(),
+            'organization_id' => $admin->organization_id,
+            'created_by' => $admin->id,
+        ]);
+
+        $response = $this->getJson(
+            '/api/v1/reference/sub-categories?q='.urlencode($category->category_name).'&per_page=500',
+        )->assertOk();
+
+        $row = collect($response->json('data'))->firstWhere('id', $subcategory->id);
+        $this->assertNotNull($row);
+        $this->assertSame($category->category_name, $row['category_name']);
     }
 
     public function test_reference_users_sales_capable_filters_to_sellers(): void

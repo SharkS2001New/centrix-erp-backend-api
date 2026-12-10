@@ -418,6 +418,32 @@ class SerializedInventoryTest extends TestCase
 
     public function test_serial_stock_take_counts_devices_and_requires_missing_unit_disposition(): void
     {
+        $this->product->forceFill([
+            'style_code' => 'SERIAL-STYLE',
+            'size_label' => '24',
+        ])->save();
+        $role = Role::query()->create([
+            'role_name' => 'Serialized Stock Take '.uniqid(),
+            'organization_id' => $this->admin->organization_id,
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        $permissionIds = Permission::query()
+            ->whereIn('permission_code', [
+                'inventory.stock_take.create',
+                'inventory.stock_take.approve',
+            ])
+            ->pluck('id');
+        $this->assertCount(2, $permissionIds);
+        foreach ($permissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
+        $this->admin->update(['role_id' => $role->id]);
+        Sanctum::actingAs($this->admin->fresh());
+
         $this->setStock(2, 0);
         $units = app(SerializedInventoryService::class)->reconcileExistingStock(
             $this->product->fresh(),
@@ -462,6 +488,8 @@ class SerializedInventoryTest extends TestCase
 
         $variance = $this->getJson("/api/v1/inventory/stock-take/{$session->id}/serial-variances")
             ->assertOk()
+            ->assertJsonPath('variances.0.product_name', 'Serialized inventory test phone')
+            ->assertJsonPath('variances.0.size_label', '24')
             ->assertJsonPath('variances.0.missing_devices.0.imei', '202020202020202')
             ->json('variances.0.missing_devices.0');
 

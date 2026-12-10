@@ -298,6 +298,7 @@ return [
             'enable_mobile_orders_payments_card',
             'enable_mobile_orders_expenses_card',
             'enable_centrix_as_mobile',
+            'auto_approve_expenses',
             'as_mobile_allow_org_switch',
             'sales_rep_stock_enabled',
             'sales_rep_stock_only_assigned_products',

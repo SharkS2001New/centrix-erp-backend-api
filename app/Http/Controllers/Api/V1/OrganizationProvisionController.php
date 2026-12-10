@@ -871,6 +871,7 @@ class OrganizationProvisionController extends Controller
             'sales_platform.serialized_inventory_enabled' => 'sometimes|boolean',
             'sales_platform.show_product_code_on_receipt' => 'sometimes|boolean',
             'sales_platform.enable_centrix_as_mobile' => 'sometimes|boolean',
+            'sales_platform.auto_approve_expenses' => 'sometimes|boolean',
             'sales_platform.as_mobile_allow_org_switch' => 'sometimes|boolean',
             'sales_platform.as_mobile_home_cards' => 'sometimes|array',
             'sales_platform.as_mobile_home_cards.*' => 'sometimes|boolean',

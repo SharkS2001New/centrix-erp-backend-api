@@ -555,6 +555,7 @@ class StockTakeOperationsController extends Controller
      *   line_id: int,
      *   product_code: string,
      *   product_name: string,
+     *   size_label: string|null,
      *   stock_location: string,
      *   missing_devices: list<array<string, mixed>>,
      *   stale_devices: list<array<string, mixed>>
@@ -571,7 +572,7 @@ class StockTakeOperationsController extends Controller
         $productByCode = Product::query()
             ->where('organization_id', $organizationId)
             ->whereIn('product_code', $lines->pluck('product_code')->unique())
-            ->get(['product_code', 'product_name', 'track_imei'])
+            ->get(['product_code', 'product_name', 'size_label', 'track_imei'])
             ->keyBy('product_code');
 
         $variances = [];
@@ -636,6 +637,7 @@ class StockTakeOperationsController extends Controller
                     'line_id' => (int) $line->id,
                     'product_code' => (string) $line->product_code,
                     'product_name' => (string) ($product->product_name ?? $line->product_code),
+                    'size_label' => $product->size_label,
                     'stock_location' => (string) $line->stock_location,
                     'missing_devices' => $missing,
                     'stale_devices' => $stale,

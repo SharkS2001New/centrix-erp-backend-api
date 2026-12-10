@@ -461,6 +461,29 @@ class TillOperationsController extends Controller
             ? \Carbon\Carbon::parse($session->session_date)->toDateString()
             : now()->toDateString();
 
+        $approval = app(\App\Services\Accounting\ExpenseApprovalService::class);
+        if (
+            $approval->isCentrixExpenseClient($request)
+            && ! $approval->canApprove($request->user())
+            && ! $approval->autoApprovalEnabledForClient($request, $request->user())
+        ) {
+            $actionRequest = $approval->requestCreate($request->user(), [
+                'branch_id' => (int) $session->branch_id,
+                'expense_group_id' => (int) $data['expense_group_id'],
+                'float_session_id' => (int) $session->id,
+                'description' => $data['description'] ?? null,
+                'expense_amount' => (float) $data['expense_amount'],
+                'expense_date' => $sessionDate,
+                'payment_method_id' => $paymentMethodId,
+            ]);
+
+            return response()->json([
+                'message' => 'Expense submitted for admin approval.',
+                'pending_approval' => true,
+                'action_request_id' => (int) $actionRequest->id,
+            ], 202);
+        }
+
         $expense = Expense::create([
             'organization_id' => $organizationId,
             'branch_id' => $session->branch_id,

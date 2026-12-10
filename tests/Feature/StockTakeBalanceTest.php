@@ -287,6 +287,17 @@ class StockTakeBalanceTest extends TestCase
         $request->setUserResolver(fn () => $this->user);
         app(StockTakeOperationsController::class)->initializeStockTakeLines($session, $request);
 
+        $this->getJson("/api/v1/stock-take-lines?filter[session_id]={$session->id}")
+            ->assertOk()
+            ->assertJsonFragment([
+                'product_code' => $this->product->product_code,
+                'size_label' => '22',
+            ])
+            ->assertJsonFragment([
+                'product_code' => $otherProduct->product_code,
+                'size_label' => '24',
+            ]);
+
         $lines = StockTakeLine::query()
             ->where('session_id', $session->id)
             ->whereIn('product_code', [$this->product->product_code, $otherProduct->product_code])

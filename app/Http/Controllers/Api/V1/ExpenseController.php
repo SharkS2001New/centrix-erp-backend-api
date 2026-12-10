@@ -139,8 +139,12 @@ class ExpenseController extends BaseResourceController
             ]);
         }
 
-        if (! app(ExpenseApprovalService::class)->canApprove($user)) {
-            $actionRequest = app(ExpenseApprovalService::class)->requestCreate($user, $data);
+        $approval = app(ExpenseApprovalService::class);
+        if (
+            ! $approval->canApprove($user)
+            && ! $approval->autoApprovalEnabledForClient($request, $user)
+        ) {
+            $actionRequest = $approval->requestCreate($user, $data);
 
             return response()->json([
                 'message' => 'Expense submitted for admin approval.',

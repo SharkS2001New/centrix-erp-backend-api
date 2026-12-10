@@ -4,10 +4,14 @@ namespace Tests\Feature;
 
 use App\Models\Expense;
 use App\Models\ExpenseGroup;
+use App\Models\Organization;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\Accounting\ExpenseApprovalService;
 use App\Services\Erp\PermissionMatrixService;
 use App\Services\Notifications\ActionRequestService;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
@@ -27,6 +31,13 @@ class ExpenseApprovalTest extends TestCase
             'scope' => 'org',
             'is_active' => true,
         ]);
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => DB::table('permissions')
+                ->where('permission_code', 'centrix_as_mobile.app.access')
+                ->value('id'),
+        ]);
+        Cache::forget('role_permission_ids:'.$role->id);
 
         return User::create([
             'organization_id' => $admin->organization_id,
@@ -39,6 +50,21 @@ class ExpenseApprovalTest extends TestCase
             'is_admin' => true,
             'is_active' => true,
         ]);
+    }
+
+    protected function tokenForChannel(User $user, string $channel): string
+    {
+        $user->login_channels = array_values(array_unique([
+            ...($user->login_channels ?? []),
+            $channel,
+        ]));
+        $user->save();
+
+        $issued = $user->createToken('expense-test-'.uniqid(), ['*']);
+        $issued->accessToken->login_channel = $channel;
+        $issued->accessToken->save();
+
+        return $issued->plainTextToken;
     }
 
     public function test_org_admin_without_accounting_role_submits_expense_for_approval(): void
@@ -67,6 +93,77 @@ class ExpenseApprovalTest extends TestCase
         $this->assertDatabaseMissing('expenses', [
             'description' => 'Field petty cash',
             'expense_amount' => 350,
+        ]);
+    }
+
+    public function test_auto_approval_is_limited_to_the_enabled_centrix_clients(): void
+    {
+        $mobileUser = $this->orgAdminShell();
+        $this->assertFalse(app(ExpenseApprovalService::class)->canApprove($mobileUser));
+        $organization = Organization::findOrFail($mobileUser->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'auto_approve_expenses' => true,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+
+        $mobileToken = $this->tokenForChannel($mobileUser, 'centrix_as_mobile');
+        $this->withToken($mobileToken)
+            ->withHeader('X-Centrix-Client', 'centrixerpasmobileapp')
+            ->postJson('/api/v1/expenses', [
+                'branch_id' => $mobileUser->branch_id,
+                'expense_group_id' => 1,
+                'description' => 'Mobile auto-approved expense',
+                'expense_amount' => 150,
+                'expense_date' => now()->toDateString(),
+                'payment_method_id' => 1,
+            ])
+            ->assertCreated()
+            ->assertJsonMissingPath('pending_approval');
+
+        $mismatchedUser = $this->orgAdminShell();
+        $this->assertFalse(app(ExpenseApprovalService::class)->canApprove($mismatchedUser));
+        $mismatchedToken = $this->tokenForChannel($mismatchedUser, 'backoffice');
+        $this->withToken($mismatchedToken)
+            ->withHeader('X-Centrix-Client', 'centrixerpasmobileapp')
+            ->postJson('/api/v1/expenses', [
+                'branch_id' => $mismatchedUser->branch_id,
+                'expense_group_id' => 1,
+                'description' => 'Mismatched client expense',
+                'expense_amount' => 175,
+                'expense_date' => now()->toDateString(),
+                'payment_method_id' => 1,
+            ])
+            ->assertStatus(202)
+            ->assertJsonPath('pending_approval', true);
+
+        $webUser = $this->orgAdminShell();
+        $webToken = $this->tokenForChannel($webUser, 'backoffice');
+        $this->withToken($webToken)
+            ->withHeader('X-Centrix-Client', 'centrix-erp-web')
+            ->postJson('/api/v1/expenses', [
+                'branch_id' => $webUser->branch_id,
+                'expense_group_id' => 1,
+                'description' => 'Web auto-approved expense',
+                'expense_amount' => 190,
+                'expense_date' => now()->toDateString(),
+                'payment_method_id' => 1,
+            ])
+            ->assertCreated()
+            ->assertJsonMissingPath('pending_approval');
+
+        $this->assertDatabaseHas('expenses', [
+            'organization_id' => $mobileUser->organization_id,
+            'description' => 'Mobile auto-approved expense',
+            'expense_amount' => 150,
+        ]);
+        $this->assertDatabaseHas('expenses', [
+            'organization_id' => $webUser->organization_id,
+            'description' => 'Web auto-approved expense',
+            'expense_amount' => 190,
+        ]);
+        $this->assertDatabaseMissing('expenses', [
+            'description' => 'Mismatched client expense',
         ]);
     }
 

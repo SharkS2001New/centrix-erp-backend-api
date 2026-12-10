@@ -773,6 +773,7 @@ class OrganizationPlatformConfigService
             ],
             'require_pos_till_float' => false,
             'require_as_mobile_till_float' => false,
+            'auto_approve_expenses' => false,
             'enable_pos_cash_rounding' => false,
             'pos_touch_search_keypad' => true,
             'receipt_show_all_payment_methods' => true,
@@ -880,6 +881,7 @@ class OrganizationPlatformConfigService
             'enable_mobile_orders_returns_card' => (bool) ($sales['enable_mobile_orders_returns_card'] ?? false),
             'enable_mobile_orders_payments_card' => (bool) ($sales['enable_mobile_orders_payments_card'] ?? false),
             'enable_mobile_orders_expenses_card' => (bool) ($sales['enable_mobile_orders_expenses_card'] ?? false),
+            'auto_approve_expenses' => (bool) ($sales['auto_approve_expenses'] ?? false),
             'sales_rep_stock_enabled' => (bool) ($sales['sales_rep_stock_enabled'] ?? false),
             'sales_rep_stock_only_assigned_products' => (bool) ($sales['sales_rep_stock_only_assigned_products'] ?? false),
             'sales_rep_stock_on_behalf_enabled' => array_key_exists(

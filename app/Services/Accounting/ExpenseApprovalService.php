@@ -13,6 +13,8 @@ use App\Services\Auth\UserPermissionService;
 use App\Services\Erp\ErpContext;
 use App\Services\Notifications\ActionRequestService;
 use App\Services\Notifications\NotificationActionUrlBuilder;
+use App\Support\SanctumTokenResolver;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
@@ -28,6 +30,32 @@ class ExpenseApprovalService
     public function canApprove(User $user): bool
     {
         return $this->permissions->canApproveExpenses($user);
+    }
+
+    public function isCentrixExpenseClient(Request $request): bool
+    {
+        $client = strtolower(trim((string) $request->header('X-Centrix-Client')));
+        $channel = strtolower(trim((string) $request->attributes->get('login_channel', '')));
+        if ($channel === '') {
+            $channel = strtolower((string) (SanctumTokenResolver::fromRequest($request)?->login_channel ?? ''));
+        }
+
+        return match ($client) {
+            'centrixerpasmobileapp' => $channel === 'centrix_as_mobile',
+            'centrix-erp-web' => in_array($channel, ['backoffice', 'pos'], true),
+            default => false,
+        };
+    }
+
+    public function autoApprovalEnabledForClient(Request $request, User $user): bool
+    {
+        if (! $this->isCentrixExpenseClient($request)) {
+            return false;
+        }
+
+        $sales = $this->erp->gateForUser($user)->moduleSettings('sales');
+
+        return filter_var($sales['auto_approve_expenses'] ?? false, FILTER_VALIDATE_BOOLEAN);
     }
 
     /** @param  array<string, mixed>  $data */
