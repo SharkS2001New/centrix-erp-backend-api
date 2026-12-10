@@ -6,6 +6,8 @@ use App\Models\Expense;
 use App\Models\ExpenseGroup;
 use App\Models\Organization;
 use App\Models\Role;
+use App\Models\Till;
+use App\Models\TillFloatSession;
 use App\Models\User;
 use App\Services\Accounting\ExpenseApprovalService;
 use App\Services\Erp\PermissionMatrixService;
@@ -21,7 +23,7 @@ class ExpenseApprovalTest extends TestCase
 {
     use RefreshesErpDatabase;
 
-    protected function orgAdminShell(): User
+    protected function orgAdminShell(array $permissionCodes = ['centrix_as_mobile.app.access']): User
     {
         $admin = User::where('username', 'admin')->firstOrFail();
         PermissionMatrixService::ensure();
@@ -31,12 +33,18 @@ class ExpenseApprovalTest extends TestCase
             'scope' => 'org',
             'is_active' => true,
         ]);
-        DB::table('role_permissions')->insert([
-            'role_id' => $role->id,
-            'permission_id' => DB::table('permissions')
-                ->where('permission_code', 'centrix_as_mobile.app.access')
-                ->value('id'),
-        ]);
+        $permissionIds = DB::table('permissions')
+            ->whereIn('permission_code', $permissionCodes)
+            ->pluck('id')
+            ->all();
+        $this->assertCount(count($permissionCodes), $permissionIds);
+        DB::table('role_permissions')->insert(array_map(
+            fn (int $permissionId) => [
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ],
+            $permissionIds,
+        ));
         Cache::forget('role_permission_ids:'.$role->id);
 
         return User::create([
@@ -65,6 +73,21 @@ class ExpenseApprovalTest extends TestCase
         $issued->accessToken->save();
 
         return $issued->plainTextToken;
+    }
+
+    protected function openSessionFor(User $user, Till $till): TillFloatSession
+    {
+        return TillFloatSession::create([
+            'organization_id' => $user->organization_id,
+            'till_id' => $till->id,
+            'branch_id' => $user->branch_id,
+            'cashier_id' => $user->id,
+            'session_date' => now()->toDateString(),
+            'working_amount' => 1000,
+            'float_breakdown' => [],
+            'status' => 'open',
+            'opened_at' => now(),
+        ]);
     }
 
     public function test_org_admin_without_accounting_role_submits_expense_for_approval(): void
@@ -164,6 +187,85 @@ class ExpenseApprovalTest extends TestCase
         ]);
         $this->assertDatabaseMissing('expenses', [
             'description' => 'Mismatched client expense',
+        ]);
+    }
+
+    public function test_till_expense_auto_approval_is_limited_to_centrix_clients_and_setting(): void
+    {
+        $mobileUser = $this->orgAdminShell(['centrix_as_mobile.app.access', 'pos.till']);
+        $organization = Organization::findOrFail($mobileUser->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'auto_approve_expenses' => true,
+            'require_pos_till_float' => true,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+
+        $till = Till::query()
+            ->where('organization_id', $mobileUser->organization_id)
+            ->where('branch_id', $mobileUser->branch_id)
+            ->firstOrFail();
+        $till->update(['cashier_id' => $mobileUser->id, 'lock_mode' => 'user']);
+        $session = $this->openSessionFor($mobileUser, $till);
+        $groupId = (int) DB::table('expense_groups')
+            ->where('organization_id', $mobileUser->organization_id)
+            ->value('id');
+        $cashMethodId = (int) DB::table('payment_methods')
+            ->where('organization_id', $mobileUser->organization_id)
+            ->where('method_code', 'CASH')
+            ->value('id');
+        $this->assertGreaterThan(0, $groupId);
+        $this->assertGreaterThan(0, $cashMethodId);
+
+        $this->withToken($this->tokenForChannel($mobileUser, 'centrix_as_mobile'))
+            ->withHeader('X-Centrix-Client', 'centrixerpasmobileapp')
+            ->postJson("/api/v1/pos/sessions/{$session->id}/expenses", [
+                'expense_group_id' => $groupId,
+                'expense_amount' => 120,
+                'description' => 'Mobile till auto-approved expense',
+                'payment_method_id' => $cashMethodId,
+            ])
+            ->assertCreated();
+
+        $settings['sales']['auto_approve_expenses'] = false;
+        $organization->update(['module_settings' => $settings]);
+
+        $pendingUser = $this->orgAdminShell(['centrix_as_mobile.app.access', 'pos.till']);
+        $till->update(['cashier_id' => $pendingUser->id]);
+        $pendingSession = $this->openSessionFor($pendingUser, $till);
+        $this->withToken($this->tokenForChannel($pendingUser, 'centrix_as_mobile'))
+            ->withHeader('X-Centrix-Client', 'centrixerpasmobileapp')
+            ->postJson("/api/v1/pos/sessions/{$pendingSession->id}/expenses", [
+                'expense_group_id' => $groupId,
+                'expense_amount' => 80,
+                'description' => 'Mobile till pending expense',
+                'payment_method_id' => $cashMethodId,
+            ])
+            ->assertStatus(202)
+            ->assertJsonPath('pending_approval', true);
+
+        $otherClientUser = $this->orgAdminShell(['centrix_as_mobile.app.access', 'pos.till']);
+        $till->update(['cashier_id' => $otherClientUser->id]);
+        $otherClientSession = $this->openSessionFor($otherClientUser, $till);
+        $this->withToken($this->tokenForChannel($otherClientUser, 'backoffice'))
+            ->postJson("/api/v1/pos/sessions/{$otherClientSession->id}/expenses", [
+                'expense_group_id' => $groupId,
+                'expense_amount' => 60,
+                'description' => 'Other client till expense',
+                'payment_method_id' => $cashMethodId,
+            ])
+            ->assertCreated();
+
+        $this->assertDatabaseHas('expenses', [
+            'description' => 'Mobile till auto-approved expense',
+            'expense_amount' => 120,
+        ]);
+        $this->assertDatabaseMissing('expenses', [
+            'description' => 'Mobile till pending expense',
+        ]);
+        $this->assertDatabaseHas('expenses', [
+            'description' => 'Other client till expense',
+            'expense_amount' => 60,
         ]);
     }
 
