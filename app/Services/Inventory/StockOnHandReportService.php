@@ -335,6 +335,15 @@ class StockOnHandReportService
                 'retail_value' => $totalRetailValue,
             ];
 
+            if (! $repStockEnabled) {
+                unset(
+                    $summary['shop_intermediary_value'],
+                    $summary['store_intermediary_value'],
+                    $summary['total_intermediary_value'],
+                    $summary['intermediary_value'],
+                );
+            }
+
             if ($summaryOnly) {
                 return [
                     'data' => [],

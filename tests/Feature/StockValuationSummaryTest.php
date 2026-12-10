@@ -124,6 +124,7 @@ class StockValuationSummaryTest extends TestCase
 
     public function test_stock_on_hand_summary_returns_cost_intermediary_and_retail_values(): void
     {
+        $this->setSalesRepStockEnabled(true);
         $product = Product::query()->with('unit')->firstOrFail();
         $branchId = (int) $this->user->branch_id;
         $this->isolateBranchStock($branchId);
@@ -160,6 +161,26 @@ class StockValuationSummaryTest extends TestCase
         $this->assertSame(400.0, (float) $storeSummary['total_cost_value']);
         $this->assertSame(500.0, (float) $storeSummary['total_intermediary_value']);
         $this->assertSame(600.0, (float) $storeSummary['total_retail_value']);
+    }
+
+    public function test_stock_on_hand_summary_hides_intermediary_values_when_distribution_is_disabled(): void
+    {
+        $this->setSalesRepStockEnabled(false);
+
+        $summary = $this->getJson(
+            '/api/v1/reports/stock-on-hand?branch_id='.$this->user->branch_id.'&summary_only=1',
+        )->assertOk()->json('summary');
+
+        foreach ([
+            'shop_intermediary_value',
+            'store_intermediary_value',
+            'total_intermediary_value',
+            'intermediary_value',
+        ] as $key) {
+            $this->assertArrayNotHasKey($key, $summary);
+        }
+        $this->assertArrayHasKey('total_cost_value', $summary);
+        $this->assertArrayHasKey('total_retail_value', $summary);
     }
 
     public function test_inventory_valuation_summary_falls_back_to_latest_receipt_cost(): void
@@ -401,5 +422,13 @@ class StockValuationSummaryTest extends TestCase
             ->where('branch_id', $branchId)
             ->whereNull('released_at')
             ->update(['released_at' => now()]);
+    }
+
+    private function setSalesRepStockEnabled(bool $enabled): void
+    {
+        $organization = $this->user->organization;
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['sales_rep_stock_enabled'] = $enabled;
+        $organization->update(['module_settings' => $settings]);
     }
 }
