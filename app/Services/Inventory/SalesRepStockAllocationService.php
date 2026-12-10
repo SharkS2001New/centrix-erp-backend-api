@@ -472,6 +472,32 @@ class SalesRepStockAllocationService
         $this->recordMovement($allocation, 'sale_reversal', $quantity, $saleId, $createdBy);
     }
 
+    public function outstandingSaleQuantity(
+        User $seller,
+        int $branchId,
+        string $productCode,
+        string $location,
+        int $saleId,
+    ): float {
+        if (! $this->enabledFor($seller) || $this->sellsFromUnassignedPool($seller)) {
+            return 0.0;
+        }
+
+        $allocation = $this->allocationQuery($branchId, $productCode, $location, (int) $seller->id)
+            ->first();
+        if (! $allocation) {
+            return 0.0;
+        }
+
+        $netQuantity = (float) DB::table('sales_rep_stock_allocation_movements')
+            ->where('allocation_id', $allocation->id)
+            ->where('sale_id', $saleId)
+            ->whereIn('movement_type', ['sale_debit', 'sale_reversal'])
+            ->sum('quantity_change');
+
+        return max(0.0, -$netQuantity);
+    }
+
     public function assertPhysicalStockCoversAllocations(
         int $organizationId,
         int $branchId,

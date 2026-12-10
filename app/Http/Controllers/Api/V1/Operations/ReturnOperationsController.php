@@ -59,6 +59,7 @@ class ReturnOperationsController extends Controller
                     'reference_id' => $return->id,
                     'quantity_change' => abs((float) $data['quantity']),
                     'created_by' => $request->user()->id,
+                    'sale_id' => $return->sale_id,
                 ], (int) $request->user()->organization_id));
             }
 

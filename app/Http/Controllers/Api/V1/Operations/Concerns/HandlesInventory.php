@@ -126,15 +126,22 @@ trait HandlesInventory
             $referenceType = (string) ($data['reference_type'] ?? '');
             $referenceId = (int) ($data['reference_id'] ?? 0);
             $repStock = app(\App\Services\Inventory\SalesRepStockAllocationService::class);
-            $sale = $referenceId > 0 && in_array($referenceType, ['sale', 'sale_line_edit', 'dispatch_trip'], true)
-                ? Sale::query()->find($referenceId)
+            $saleId = in_array($referenceType, ['sale', 'sale_line_edit', 'dispatch_trip'], true)
+                ? $referenceId
+                : (int) ($data['sale_id'] ?? 0);
+            $sale = $saleId > 0
+                ? Sale::query()->where('organization_id', $organizationId)->find($saleId)
                 : null;
             $seller = $sale ? $this->stockOwnerForLedger($sale, $data, $organizationId) : null;
             $fulfillFromUnassigned = $sale
                 && is_array($sale->fulfillment_meta)
                 && ! empty($sale->fulfillment_meta['fulfill_from_unassigned']);
+            $isSaleMovement = in_array($referenceType, ['sale', 'sale_line_edit', 'dispatch_trip'], true);
+            $isCustomerReturn = in_array($referenceType, ['customer_return', 'return'], true);
+            $isCustomerReturnReversal = $referenceType === 'customer_return_reversal';
+            $hasSerializedUnits = ! empty($data['serial_unit_ids']);
 
-            if ($change < 0 && $seller && $sale && ! $fulfillFromUnassigned) {
+            if ($change < 0 && $seller && $sale && $isSaleMovement && ! $fulfillFromUnassigned) {
                 $repStock->assertCanConsume(
                     $seller,
                     $branchId,
@@ -152,16 +159,59 @@ trait HandlesInventory
                     (int) $sale->id,
                     (int) ($data['created_by'] ?? 0),
                 );
-            } elseif ($change > 0 && $referenceType === 'sale_line_edit' && $seller && $sale) {
-                $repStock->restoreSaleQuantity(
+            } elseif (
+                $change < 0
+                && $seller
+                && $sale
+                && $isCustomerReturnReversal
+                && ! $fulfillFromUnassigned
+                && ! $hasSerializedUnits
+            ) {
+                $repStock->consume(
                     $seller,
                     $branchId,
                     $productCode,
                     (string) $location,
-                    $change,
+                    abs($change),
                     (int) $sale->id,
                     (int) ($data['created_by'] ?? 0),
                 );
+            } elseif (
+                $change > 0
+                && $seller
+                && $sale
+                && ($referenceType === 'sale_line_edit' || $isCustomerReturn)
+                && ! $fulfillFromUnassigned
+                && ! ($isCustomerReturn && $hasSerializedUnits)
+            ) {
+                $outstandingSaleQuantity = $isCustomerReturn
+                    ? $repStock->outstandingSaleQuantity(
+                        $seller,
+                        $branchId,
+                        $productCode,
+                        (string) $location,
+                        (int) $sale->id,
+                    )
+                    : null;
+                if ($outstandingSaleQuantity !== null && $outstandingSaleQuantity > 0.0001) {
+                    if ($change - $outstandingSaleQuantity > 0.0001) {
+                        throw new InvalidArgumentException(
+                            "Returned quantity exceeds the allocated quantity sold for {$productCode}.",
+                        );
+                    }
+                }
+
+                if ($outstandingSaleQuantity === null || $outstandingSaleQuantity > 0.0001) {
+                    $repStock->restoreSaleQuantity(
+                        $seller,
+                        $branchId,
+                        $productCode,
+                        (string) $location,
+                        $change,
+                        (int) $sale->id,
+                        (int) ($data['created_by'] ?? 0),
+                    );
+                }
             }
 
             if ($change < 0) {

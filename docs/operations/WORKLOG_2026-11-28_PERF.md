@@ -193,6 +193,44 @@ could have flipped a grant to a deny) and fixed before merge.
   stock-take reconciliation (5), size-SKU receipt (14), stock receipt (4), and
   supplier-return deduction (5). Frontend production build and targeted ESLint
   also passed.
+
+## 2026-12-10 — Legacy return endpoint stock posting
+
+- Found that `POST /api/v1/returns` used the generic resource controller and
+  created a `ReturnRecord` without posting an inventory-ledger movement. The
+  dedicated inventory-return and approved customer-return workflows already use
+  the shared ledger.
+- The legacy endpoint now posts a positive `RETURN` movement in the same
+  transaction as the record creation, using the requested shop/store location
+  (shop by default). Ledger failure rolls back the return record; the existing
+  response shape and route permissions remain unchanged.
+- Added a regression test asserting a return of 2 raises shop stock from 10 to
+  12 and writes the corresponding ledger entry. The new test passed (3
+  assertions), and the existing customer-return approval/restock test passed
+  (17 assertions). PHP lint and `git diff --check` passed. PHPUnit emitted
+  existing suite-registration warnings and returned exit code 1 despite each
+  targeted test reporting PASS.
+- No commit or push was made.
+
+## 2026-12-10 — Restore intermediary held stock on customer returns
+
+- Customer-return approval now restores the original seller's allocation as well
+  as physical shop/store stock when the approved return is linked to a sale.
+  This updates live intermediary `held_quantity` and `held_stock_value`; the
+  existing `sale_reversal` movement also keeps historical held-stock statements
+  in sync. Rejecting an approved return consumes that allocation again.
+- Added the originating `sale_id` to customer-return ledger movements and scoped
+  their sale lookup to the organization. Return allocation restoration is limited
+  to the net quantity originally debited for that sale, and serialized returns
+  continue to use their existing unit-level allocation handling without a
+  duplicate quantity adjustment.
+- Regression test covers intermediary POS sale (allocation 10→8), approved
+  return (allocation 8→9 and held value increase), and return reversal (back to
+  allocation 8 and prior held value). Targeted sale/return tests passed (28
+  assertions); PHP lint and `git diff --check` passed. PHPUnit still reports
+  pre-existing suite-registration warnings and exits nonzero despite passing
+  the selected tests.
+- No commit or push was made.
 - Found a frontend approval-state bug: stock-take completion can return HTTP 202
   with `pending_approval`, but the screen previously navigated away as if stock
   had been reconciled. The UI now labels approval requests, reports that balances

@@ -166,6 +166,46 @@ class CustomerReturnTest extends TestCase
         );
     }
 
+    public function test_legacy_return_record_endpoint_restocks_inventory(): void
+    {
+        $product = Product::query()
+            ->where('organization_id', $this->user->organization_id)
+            ->firstOrFail();
+        $product->update(['manage_stock' => true]);
+        $branchId = (int) $this->user->branch_id;
+
+        DB::table('current_stock')->updateOrInsert(
+            ['product_code' => $product->product_code, 'branch_id' => $branchId],
+            ['shop_quantity' => 10, 'store_quantity' => 20],
+        );
+
+        $this->postJson('/api/v1/returns', [
+            'branch_id' => $branchId,
+            'product_code' => $product->product_code,
+            'quantity' => 2,
+            'amount' => 200,
+            'reason' => 'Customer return',
+            'return_type' => 'PREVIOUS',
+            'returned_by' => $this->user->id,
+            'stock_location' => 'shop',
+        ])->assertCreated();
+
+        $this->assertSame(
+            12.0,
+            (float) DB::table('current_stock')
+                ->where('product_code', $product->product_code)
+                ->where('branch_id', $branchId)
+                ->value('shop_quantity'),
+        );
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $product->product_code,
+            'branch_id' => $branchId,
+            'transaction_type' => 'RETURN',
+            'reference_type' => 'return',
+            'quantity_change' => 2,
+        ]);
+    }
+
     public function test_full_return_cancels_the_related_sale(): void
     {
         $product = Product::firstOrFail();

@@ -395,6 +395,7 @@ class CustomerReturnService
                         'serial_unit_ids' => $serialIds,
                         'unit_cost' => $unitCost,
                         'created_by' => $user->id,
+                        'sale_id' => $return->sale_id,
                         'lot_source_sale_id' => $return->sale_id
                             ? (int) $return->sale_id
                             : null,
@@ -1404,6 +1405,7 @@ class CustomerReturnService
                     (int) $user->organization_id,
                 ),
                 'created_by' => $user->id,
+                'sale_id' => $return->sale_id,
                 'lot_source_transaction_id' => $sourceTransactionId,
             ], true);
         }

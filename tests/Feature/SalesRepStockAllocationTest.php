@@ -677,6 +677,79 @@ class SalesRepStockAllocationTest extends TestCase
         $this->assertEquals(50, $this->physicalShop());
     }
 
+    public function test_approved_customer_return_restores_intermediary_held_stock_value(): void
+    {
+        $this->allocate(10);
+        Sanctum::actingAs($this->rep);
+
+        $cartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->branchId,
+        ])->assertCreated()->json('id');
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => $this->product->product_code,
+            'quantity' => 2,
+        ])->assertCreated();
+        $sale = $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()->json();
+        $saleItem = DB::table('sale_items')->where('sale_id', $sale['id'])->first();
+
+        $this->assertSame(8.0, $this->allocationBalance());
+        $heldBefore = $this->getJson('/api/v1/sales/rep-stock-allocations/settlement-summary?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'user_id' => $this->rep->id,
+        ]))->assertOk()->json('data.0.held_stock_value');
+
+        Sanctum::actingAs($this->admin);
+        $returnId = $this->postJson('/api/v1/customer-returns', [
+            'sale_id' => $sale['id'],
+            'reason' => 'Customer returned an item',
+            'lines' => [[
+                'sale_item_id' => $saleItem->id,
+                'product_code' => $this->product->product_code,
+                'quantity_sold' => 2,
+                'return_qty' => 1,
+                'unit_price' => $saleItem->selling_price,
+                'amount' => $saleItem->selling_price,
+            ]],
+        ])->assertCreated()->json('id');
+
+        $this->postJson("/api/v1/customer-returns/{$returnId}/approve")->assertOk();
+
+        $this->assertSame(9.0, $this->allocationBalance());
+        $this->assertSame(19.0, $this->physicalShop());
+        $heldAfter = (float) $this->getJson('/api/v1/sales/rep-stock-allocations/settlement-summary?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'user_id' => $this->rep->id,
+        ]))->assertOk()->json('data.0.held_stock_value');
+        $factor = (float) DB::table('uoms')
+            ->where('id', $this->product->unit_id)
+            ->value('conversion_factor');
+        $factor = $factor > 0 ? $factor : 1;
+        $heldValuePerBaseUnit = (float) ($this->product->intermediary_wholesale_price
+            ?? $this->product->unit_price
+            ?? 0) / $factor;
+        $this->assertEqualsWithDelta(
+            $heldValuePerBaseUnit,
+            $heldAfter - (float) $heldBefore,
+            0.01,
+        );
+
+        $this->postJson("/api/v1/customer-returns/{$returnId}/reject", [
+            'reason' => 'Reversing return',
+        ])->assertOk();
+
+        $this->assertSame(8.0, $this->allocationBalance());
+        $this->assertSame(18.0, $this->physicalShop());
+        $heldAfterReversal = (float) $this->getJson('/api/v1/sales/rep-stock-allocations/settlement-summary?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'user_id' => $this->rep->id,
+        ]))->assertOk()->json('data.0.held_stock_value');
+        $this->assertEqualsWithDelta((float) $heldBefore, $heldAfterReversal, 0.01);
+    }
+
     public function test_intermediary_card_permissions_do_not_bypass_own_stock_allocation_on_sale(): void
     {
         PermissionMatrixService::ensure();
