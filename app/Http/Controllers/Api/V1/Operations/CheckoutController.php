@@ -257,6 +257,7 @@ class CheckoutController extends Controller
             'items.product.unit',
             'payments.paymentMethod',
             'cashier:id,username,full_name',
+            'branch:id,branch_name,branch_address,branch_phone,branch_email',
         ]);
         if ($persistedKra) {
             $sale->setRelation('kraResponse', $persistedKra->fresh() ?? $persistedKra);

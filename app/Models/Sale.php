@@ -53,6 +53,11 @@ class Sale extends Model
         return $this->belongsTo(User::class, 'cashier_id');
     }
 
+    public function branch()
+    {
+        return $this->belongsTo(Branch::class, 'branch_id');
+    }
+
     public function dispatchTrips()
     {
         return $this->belongsToMany(DispatchTrip::class, 'dispatch_trip_sales', 'sale_id', 'trip_id')

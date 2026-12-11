@@ -105,6 +105,7 @@ class SaleController extends BaseResourceController
         $query->with([
             'cashier:id,username,full_name',
             'customer:customer_num,customer_name,phone_number,additional_phone,kra_pin,town,terms_of_payment,route_id,organization_id',
+            'branch:id,branch_name,branch_address,branch_phone,branch_email',
         ]);
 
         foreach ((array) $request->input('filter', []) as $col => $val) {
@@ -852,6 +853,7 @@ class SaleController extends BaseResourceController
             'customer:customer_num,customer_name,phone_number,additional_phone,kra_pin,town,terms_of_payment,route_id,organization_id',
             'kraResponse',
             'cashier:id,username,full_name',
+            'branch:id,branch_name,branch_address,branch_phone,branch_email',
         ])->findOrFail($id);
         $gate = $this->erp->gateForUser($request->user());
         $permissions = app(UserPermissionService::class);

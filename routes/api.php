@@ -1607,6 +1607,9 @@ Route::prefix('v1')->group(function () {
             Route::get('product-styles/{styleCode}/sizes', [ProductStyleController::class, 'sizes'])
                 ->where('styleCode', '[A-Za-z0-9\-_]+')
                 ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|products.manage']);
+            Route::post('product-styles/{styleCode}/sizes', [ProductStyleController::class, 'addSize'])
+                ->where('styleCode', '[A-Za-z0-9\-_]+')
+                ->middleware(['erp.permission:products.manage']);
             Route::put('product-styles/{styleCode}', [ProductStyleController::class, 'update'])
                 ->where('styleCode', '[A-Za-z0-9\-_]+')
                 ->middleware(['erp.permission:products.manage']);

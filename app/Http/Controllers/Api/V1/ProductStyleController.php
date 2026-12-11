@@ -10,9 +10,11 @@ use App\Services\Catalog\ProductCatalogScopeService;
 use App\Services\Catalog\ProductStyleCatalogueService;
 use App\Services\Erp\ErpContext;
 use App\Services\Inventory\BranchStockService;
+use App\Services\Inventory\OpeningStockService;
 use App\Services\Inventory\SalesRepStockAllocationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class ProductStyleController extends Controller
@@ -34,6 +36,7 @@ class ProductStyleController extends Controller
         'stock_in_shop',
         'stock_in_store',
         'manage_stock',
+        'track_batch_expiry',
     ];
 
     public function __construct(
@@ -42,6 +45,7 @@ class ProductStyleController extends Controller
         protected ErpContext $erp,
         protected BranchStockService $branchStock,
         protected SalesRepStockAllocationService $repStock,
+        protected OpeningStockService $openingStock,
     ) {}
 
     public function options(Request $request)
@@ -103,6 +107,102 @@ class ProductStyleController extends Controller
         ]);
 
         return response()->json(['data' => $rows]);
+    }
+
+    public function addSize(Request $request, string $styleCode)
+    {
+        $org = $this->organization($request);
+        $this->styles->assertStyleSizeEnabled($org);
+        /** @var User $user */
+        $user = $request->user();
+        $styleCode = strtoupper(trim($styleCode));
+        $visibleRows = $this->visibleStyleProducts($request, $org, $styleCode);
+        abort_unless($visibleRows->isNotEmpty(), 404, 'Style not found.');
+        $this->assertStyleFullyVisible($org, $styleCode, $visibleRows->count());
+        $template = $visibleRows->first();
+
+        $openingStockInput = $request->input('opening_stock');
+        $hasOpeningQuantity = is_array($openingStockInput)
+            && (
+                (float) ($openingStockInput['shop_quantity'] ?? 0) > 0
+                || (float) ($openingStockInput['store_quantity'] ?? 0) > 0
+            );
+        $inventorySettings = $this->erp->gateForUser($user)->moduleSettings('inventory');
+        $tracksBatches = filter_var(
+            $inventorySettings['enable_receive_batch_tracking'] ?? false,
+            FILTER_VALIDATE_BOOLEAN,
+        );
+        $rules = [
+            'size_label' => 'required|string|max:40',
+            'opening_stock' => 'nullable|array',
+            'opening_stock.branch_id' => 'required_with:opening_stock|integer|exists:branches,id',
+            'opening_stock.shop_quantity' => 'nullable|numeric|min:0',
+            'opening_stock.store_quantity' => 'nullable|numeric|min:0',
+            'opening_stock.batch_no' => 'prohibited',
+            'opening_stock.expiry_date' => 'prohibited',
+        ];
+        if ($tracksBatches && (bool) $template->track_batch_expiry) {
+            $rules['opening_stock.batch_no'] = $hasOpeningQuantity
+                ? 'required|string|max:100'
+                : 'sometimes|nullable|string|max:100';
+            $rules['opening_stock.expiry_date'] = $hasOpeningQuantity
+                ? 'required|date_format:Y-m-d'
+                : 'sometimes|nullable|date_format:Y-m-d';
+        }
+        $data = $request->validate($rules);
+        $sizeLabel = trim($data['size_label']);
+        $opening = $data['opening_stock'] ?? null;
+        $shopQuantity = (float) ($opening['shop_quantity'] ?? 0);
+        $storeQuantity = (float) ($opening['store_quantity'] ?? 0);
+
+        if ($shopQuantity <= 0 && $storeQuantity <= 0) {
+            $opening = null;
+        } elseif (! (bool) $template->manage_stock) {
+            throw ValidationException::withMessages([
+                'opening_stock' => ['Enable stock management to record opening stock.'],
+            ]);
+        }
+        if (
+            $opening !== null
+            && $template->branch_id !== null
+            && (int) $opening['branch_id'] !== (int) $template->branch_id
+        ) {
+            throw ValidationException::withMessages([
+                'opening_stock.branch_id' => ['Opening stock must use this style’s assigned branch.'],
+            ]);
+        }
+
+        $product = DB::transaction(function () use ($org, $user, $styleCode, $sizeLabel, $opening) {
+            $lockedRows = Product::query()
+                ->where('organization_id', $org->id)
+                ->where('style_code', $styleCode)
+                ->lockForUpdate()
+                ->get();
+            abort_unless($lockedRows->isNotEmpty(), 404, 'Style not found.');
+            $template = $lockedRows->first();
+
+            $product = $this->styles->createSizeSku($org, $user, $template, $sizeLabel);
+            if ($opening !== null) {
+                $this->openingStock->applyOnProductCreate(
+                    $user,
+                    (string) $product->product_code,
+                    (int) $product->id,
+                    $opening,
+                );
+            }
+            $this->styles->ensureSizeOptions($org, [$sizeLabel], $user);
+
+            return $product;
+        });
+
+        $match = $this->styles->groupStyleProducts(
+            $this->visibleStyleProducts($request, $org, $styleCode),
+        )[0] ?? null;
+
+        return response()->json([
+            'data' => $match,
+            'product' => $product,
+        ], 201);
     }
 
     public function store(Request $request)

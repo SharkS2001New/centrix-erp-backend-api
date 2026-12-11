@@ -361,6 +361,8 @@ class ProductStyleCatalogueService
         'branch_id',
         'stock_in_shop',
         'stock_in_store',
+        'manage_stock',
+        'track_batch_expiry',
     ];
 
     /**
@@ -436,6 +438,8 @@ class ProductStyleCatalogueService
                     'vat_id' => $product->vat_id,
                     'supplier_id' => $product->supplier_id,
                     'branch_id' => $product->branch_id,
+                    'manage_stock' => (bool) $product->manage_stock,
+                    'track_batch_expiry' => (bool) $product->track_batch_expiry,
                     'sizes' => [],
                 ];
             }
@@ -511,6 +515,60 @@ class ProductStyleCatalogueService
         $sizePart = strtoupper(preg_replace('/[^A-Za-z0-9]+/', '', $size) ?? $size);
 
         return strtoupper($styleCode).'-'.$sizePart;
+    }
+
+    public function createSizeSku(
+        Organization $org,
+        User $user,
+        Product $template,
+        string $sizeLabel,
+    ): Product {
+        $size = trim($sizeLabel);
+        $styleCode = strtoupper(trim((string) $template->style_code));
+        if ($styleCode === '' || $size === '') {
+            throw ValidationException::withMessages([
+                'size_label' => ['A style and size are required.'],
+            ]);
+        }
+        if (preg_replace('/[^A-Za-z0-9]+/', '', $size) === '') {
+            throw ValidationException::withMessages([
+                'size_label' => ['Enter a size containing at least one letter or number.'],
+            ]);
+        }
+
+        $duplicateSize = Product::query()
+            ->where('organization_id', $org->id)
+            ->where('style_code', $styleCode)
+            ->whereRaw('UPPER(size_label) = ?', [strtoupper($size)])
+            ->exists();
+        if ($duplicateSize) {
+            throw ValidationException::withMessages([
+                'size_label' => ['This size already exists for the selected style.'],
+            ]);
+        }
+
+        $unitPrice = (float) $template->unit_price;
+
+        return Product::query()->create([
+            'organization_id' => $org->id,
+            'product_code' => $this->uniqueSku((int) $org->id, $styleCode, $size),
+            'product_name' => $template->product_name,
+            'style_code' => $styleCode,
+            'size_label' => $size,
+            'unit_price' => $unitPrice,
+            'last_selling_price' => $template->last_selling_price ?? $unitPrice,
+            'last_cost_price' => $template->last_cost_price,
+            'subcategory_id' => $template->subcategory_id,
+            'unit_id' => $template->unit_id,
+            'vat_id' => $template->vat_id,
+            'supplier_id' => $template->supplier_id,
+            'branch_id' => $template->branch_id,
+            'manage_stock' => (bool) $template->manage_stock,
+            'sell_on_retail' => (bool) $template->sell_on_retail,
+            'track_batch_expiry' => (bool) $template->track_batch_expiry,
+            'reorder_point' => $template->reorder_point,
+            'created_by' => $user->id,
+        ]);
     }
 
     protected function uniqueSku(int $organizationId, string $styleCode, string $size): string

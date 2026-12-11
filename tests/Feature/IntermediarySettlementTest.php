@@ -102,7 +102,8 @@ class IntermediarySettlementTest extends TestCase
             'line_no' => 1,
             'quantity' => $factor * 2,
             'selling_price' => 50,
-            'discount_given' => 0,
+            'display_unit_price' => 55,
+            'discount_given' => 10,
             'product_vat' => 0,
             'amount' => 100,
         ]);
@@ -185,6 +186,7 @@ class IntermediarySettlementTest extends TestCase
                 'user_id' => $this->intermediary->id,
                 'from_date' => now()->toDateString(),
                 'to_date' => now()->toDateString(),
+                'include_items' => true,
             ]),
         )->assertOk()
             ->assertJsonPath('summary.transfer_value_total', 60)
@@ -194,6 +196,19 @@ class IntermediarySettlementTest extends TestCase
         $saleLine = collect($statement->json('lines'))->firstWhere('activity_type', 'sale');
         $this->assertSame(40.0, (float) $saleLine['intermediary_profit']);
         $this->assertSame(40.0, (float) $saleLine['wholesaler_gross_profit']);
+        $this->assertSame($this->product->product_code, $saleLine['items'][0]['product_code']);
+        $this->assertSame(55.0, (float) $saleLine['items'][0]['customer_unit_price']);
+        $this->assertSame(100.0, (float) $saleLine['items'][0]['line_total']);
+        $stockIssue = collect($statement->json('lines'))->firstWhere('activity_type', 'stock_issue');
+        $this->assertEqualsWithDelta(
+            round((3 / $factor) * 30, 2),
+            (float) $stockIssue['allocation_value_estimate'],
+            0.01,
+        );
+        $this->assertSame(
+            'current_intermediary_price_estimate',
+            $statement->json('stock_valuation_basis'),
+        );
         $this->assertSame(
             ['remittance', 'sale', 'stock_issue'],
             collect($statement->json('lines'))
@@ -255,6 +270,13 @@ class IntermediarySettlementTest extends TestCase
 
     public function test_statement_uses_historical_dates_for_sales_and_held_stock(): void
     {
+        DB::table('products')
+            ->where('organization_id', $this->admin->organization_id)
+            ->where('product_code', $this->product->product_code)
+            ->update([
+                'unit_price' => 20,
+                'intermediary_wholesale_price' => 30,
+            ]);
         $issueDate = now()->subDays(12)->setTime(8, 0);
         $saleDate = now()->subDays(11)->setTime(9, 0);
         $returnDate = now()->subDays(2)->setTime(10, 0);
@@ -324,12 +346,28 @@ class IntermediarySettlementTest extends TestCase
                 'user_id' => $this->intermediary->id,
                 'from_date' => $issueDate->toDateString(),
                 'to_date' => $saleDate->toDateString(),
+                'include_items' => true,
             ]),
         )->assertOk()
             ->assertJsonPath('summary.retail_sales_total', 60)
             ->assertJsonPath('summary.held_quantity_at_period_end', 5)
             ->assertJsonPath('held_stock_as_of.0.product_code', $this->product->product_code)
             ->assertJsonPath('held_stock_as_of.0.quantity', 5);
+        $this->assertEqualsWithDelta(
+            round((5 / $factor) * 30, 2),
+            (float) $statement->json('held_stock_as_of.0.estimated_value'),
+            0.01,
+        );
+        $this->assertEqualsWithDelta(
+            round((8 / $factor) * 30, 2),
+            (float) collect($statement->json('lines'))
+                ->firstWhere('activity_type', 'stock_issue')['allocation_value_estimate'],
+            0.01,
+        );
+        $saleLine = collect($statement->json('lines'))
+            ->firstWhere('activity_type', 'sale');
+        $this->assertSame(20.0, (float) $saleLine['items'][0]['customer_unit_price']);
+        $this->assertSame(60.0, (float) $saleLine['items'][0]['line_total']);
 
         $this->assertSame(
             ['sale', 'stock_issue'],

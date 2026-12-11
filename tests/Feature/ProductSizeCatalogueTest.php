@@ -238,6 +238,60 @@ class ProductSizeCatalogueTest extends TestCase
         );
     }
 
+    public function test_add_size_generates_sku_and_records_initial_stock(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureActiveSubscription($admin);
+        $this->enableStyleSize($admin);
+        Sanctum::actingAs($admin);
+        $branchId = (int) $admin->branch_id;
+        $this->createStyleProduct($admin, 'UNIFORM-22', '22', $branchId, 'UNIFORM');
+
+        $response = $this->postJson('/api/v1/product-styles/UNIFORM/sizes', [
+            'size_label' => '24',
+            'opening_stock' => [
+                'branch_id' => $branchId,
+                'shop_quantity' => 6,
+                'store_quantity' => 2,
+            ],
+        ])->assertCreated();
+
+        $productCode = 'UNIFORM-24';
+        $productId = (int) $response->json('product.id');
+        $this->assertSame($productCode, $response->json('product.product_code'));
+        $response->assertJsonPath('data.style_code', 'UNIFORM');
+        $response->assertJsonCount(2, 'data.sizes');
+        $response->assertJsonPath('data.sizes.1.product_code', $productCode);
+        $this->assertDatabaseHas('products', [
+            'product_code' => $productCode,
+            'product_name' => 'Scoped size product',
+            'style_code' => 'UNIFORM',
+            'size_label' => '24',
+        ]);
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $productCode,
+            'transaction_type' => 'ADJUSTMENT',
+            'reference_type' => 'opening_balance',
+            'reference_id' => $productId,
+            'stock_location' => 'shop',
+            'quantity_change' => 6,
+        ]);
+        $this->assertDatabaseHas('current_stock', [
+            'product_code' => $productCode,
+            'branch_id' => $branchId,
+            'shop_quantity' => 6,
+            'store_quantity' => 2,
+        ]);
+
+        $this->postJson('/api/v1/product-styles/UNIFORM/sizes', [
+            'size_label' => '24',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['size_label']);
+
+        $this->postJson('/api/v1/product-styles/UNIFORM/sizes', [
+            'size_label' => '---',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['size_label']);
+    }
+
     public function test_lean_product_catalogue_includes_style_and_size_metadata(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();

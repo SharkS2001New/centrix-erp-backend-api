@@ -369,7 +369,10 @@ class MobileSalesService
         $query = $this->mobileSalesQuery($user, $allChannels, $allCashiers)
             ->select($this->orderListColumns())
             ->withCount('items')
-            ->with(['customer:customer_num,customer_name,organization_id']);
+            ->with([
+                'customer:customer_num,customer_name,organization_id',
+                'branch:id,branch_name,branch_address,branch_phone,branch_email',
+            ]);
         $cashierId = $allCashiers ? max(0, (int) ($filters['cashier_id'] ?? 0)) : 0;
         if ($cashierId > 0) {
             $query->where('sales.cashier_id', $cashierId);
@@ -759,6 +762,7 @@ class MobileSalesService
             'items.serialUnit.identifiers',
             'cashier:id,username',
             'customer:customer_num,customer_name,organization_id',
+            'branch:id,branch_name,branch_address,branch_phone,branch_email',
         ]);
 
         $flags = $this->orderCapabilityFlags($sale, $user);
@@ -1056,7 +1060,10 @@ class MobileSalesService
         return $this->mobileSalesQuery($user, $allChannels)
             ->select($this->orderListColumns())
             ->withCount('items')
-            ->with(['customer:customer_num,customer_name,organization_id'])
+            ->with([
+                'customer:customer_num,customer_name,organization_id',
+                'branch:id,branch_name,branch_address,branch_phone,branch_email',
+            ])
             ->tap(fn (Builder $q) => $this->applyCreatedAtDayRange($q, $from, $to))
             ->where('status', '!=', 'cancelled')
             ->whereNotIn('status', ['pending_approval', 'editable'])
@@ -1339,7 +1346,10 @@ class MobileSalesService
         ?User $viewer = null,
         ?SaleOrderPresentationService $presentation = null,
     ): array {
-        $sale->loadMissing(['customer:customer_num,customer_name,organization_id']);
+        $sale->loadMissing([
+            'customer:customer_num,customer_name,organization_id',
+            'branch:id,branch_name,branch_address,branch_phone,branch_email',
+        ]);
         if (! $viewer || (int) ($sale->cashier_id ?? 0) !== (int) $viewer->id) {
             $sale->loadMissing(['cashier:id,username']);
         }
@@ -1356,6 +1366,14 @@ class MobileSalesService
 
         return [
             'id' => $sale->id,
+            'branch_id' => $sale->branch_id !== null ? (int) $sale->branch_id : null,
+            'branch' => $sale->branch ? [
+                'id' => (int) $sale->branch->id,
+                'branch_name' => (string) $sale->branch->branch_name,
+                'branch_address' => (string) ($sale->branch->branch_address ?? ''),
+                'branch_phone' => (string) ($sale->branch->branch_phone ?? ''),
+                'branch_email' => (string) ($sale->branch->branch_email ?? ''),
+            ] : null,
             'order_no' => (int) $sale->order_num,
             'item_count' => (int) $sale->items_count,
             'customer_num' => $sale->customer_num ? (int) $sale->customer_num : null,

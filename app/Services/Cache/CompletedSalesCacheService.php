@@ -378,6 +378,15 @@ class CompletedSalesCacheService
         $mobileService = app(MobileSalesService::class);
         $sale->loadMissing('items');
         $cached['items'] = $mobileService->mapOrderItems($sale);
+        $sale->loadMissing('branch:id,branch_name,branch_address,branch_phone,branch_email');
+        $cached['branch_id'] = $sale->branch_id !== null ? (int) $sale->branch_id : null;
+        $cached['branch'] = $sale->branch ? [
+            'id' => (int) $sale->branch->id,
+            'branch_name' => (string) $sale->branch->branch_name,
+            'branch_address' => (string) ($sale->branch->branch_address ?? ''),
+            'branch_phone' => (string) ($sale->branch->branch_phone ?? ''),
+            'branch_email' => (string) ($sale->branch->branch_email ?? ''),
+        ] : null;
 
         // Prefer live eTIMS payload over a stale cached kra_response (failed/empty row).
         $sale->loadMissing('kraResponse');

@@ -146,7 +146,9 @@ class IntermediarySettlementController extends Controller
             'user_id' => ['required', 'integer', 'min:1'],
             'from_date' => ['nullable', 'date_format:Y-m-d'],
             'to_date' => ['nullable', 'date_format:Y-m-d'],
+            'include_items' => ['nullable', 'boolean'],
         ]);
+        $includeItems = (bool) ($filters['include_items'] ?? false);
         $from = $filters['from_date'] ?? now()->startOfMonth()->toDateString();
         $to = $filters['to_date'] ?? now()->toDateString();
         if ($from > $to) {
@@ -224,12 +226,41 @@ class IntermediarySettlementController extends Controller
             ->orderBy('s.created_at')
             ->orderBy('s.id');
 
+        $saleRows = $sales->get();
+        $saleItemsBySale = collect();
+        if ($includeItems && $saleRows->isNotEmpty()) {
+            $saleItemsBySale = DB::table('sale_items as si')
+                ->join('sales as s', 's.id', '=', 'si.sale_id')
+                ->leftJoin('products as p', function ($join) {
+                    $join->on('p.organization_id', '=', 's.organization_id')
+                        ->whereRaw('BINARY p.product_code = BINARY si.product_code');
+                })
+                ->where('s.organization_id', $organizationId)
+                ->whereIn('si.sale_id', $saleRows->pluck('id'))
+                ->select([
+                    'si.sale_id',
+                    'si.product_code',
+                    'si.quantity',
+                    'si.selling_price',
+                    'si.display_unit_price',
+                    'si.amount',
+                    'si.discount_given',
+                    'p.size_label',
+                ])
+                ->selectRaw("COALESCE(NULLIF(si.product_name, ''), p.product_name, si.product_code) as product_name")
+                ->orderBy('si.sale_id')
+                ->orderBy('si.line_no')
+                ->orderBy('si.id')
+                ->get()
+                ->groupBy('sale_id');
+        }
+
         $lines = [];
         $retailTotal = 0.0;
         $transferTotal = 0.0;
         $costTotal = 0.0;
         $estimatedSales = 0;
-        foreach ($sales->get() as $sale) {
+        foreach ($saleRows as $sale) {
             $retail = (float) $sale->retail_sales_total;
             $transfer = (float) $sale->transfer_value;
             $retailTotal += $retail;
@@ -238,7 +269,7 @@ class IntermediarySettlementController extends Controller
             if ($sale->snapshot_sale_id === null) {
                 $estimatedSales++;
             }
-            $lines[] = [
+            $saleLine = [
                 'id' => 'sale-'.$sale->id,
                 'date' => $sale->activity_date,
                 'sort_date' => $sale->activity_date,
@@ -255,6 +286,28 @@ class IntermediarySettlementController extends Controller
                 'credit' => 0.0,
                 'is_estimated' => $sale->snapshot_sale_id === null,
             ];
+            if ($includeItems) {
+                $saleLine['items'] = ($saleItemsBySale->get($sale->id) ?? collect())
+                    ->map(static fn ($item) => [
+                        'product_code' => (string) $item->product_code,
+                        'product_name' => (string) $item->product_name,
+                        'size_label' => $item->size_label,
+                        'quantity' => (float) $item->quantity,
+                        'selling_price' => round((float) $item->selling_price, 4),
+                        'display_unit_price' => $item->display_unit_price === null
+                            ? null
+                            : round((float) $item->display_unit_price, 4),
+                        'customer_unit_price' => round(
+                            (float) ($item->display_unit_price ?? $item->selling_price),
+                            4,
+                        ),
+                        'line_total' => round((float) $item->amount, 2),
+                        'discount' => round((float) $item->discount_given, 2),
+                    ])
+                    ->values()
+                    ->all();
+            }
+            $lines[] = $saleLine;
         }
 
         $remittances = DB::table('intermediary_remittances as r')
@@ -300,11 +353,17 @@ class IntermediarySettlementController extends Controller
             ];
         }
 
+        $movementValueExpression = StockCostCalculation::costValueSqlExpression(
+            'ABS(m.quantity_change)',
+            'COALESCE(p.intermediary_wholesale_price, p.unit_price, 0)',
+            'uom',
+        );
         $movements = DB::table('sales_rep_stock_allocation_movements as m')
             ->leftJoin('products as p', function ($join) {
                 $join->on('p.organization_id', '=', 'm.organization_id')
                     ->whereRaw('BINARY p.product_code = BINARY m.product_code');
             })
+            ->leftJoin('uoms as uom', 'uom.id', '=', 'p.unit_id')
             ->leftJoin('sales as s', function ($join) {
                 $join->on('s.id', '=', 'm.sale_id')
                     ->on('s.organization_id', '=', 'm.organization_id');
@@ -326,6 +385,7 @@ class IntermediarySettlementController extends Controller
                 'm.movement_type',
                 'm.product_code',
                 'p.product_name',
+                'p.size_label',
                 'm.quantity_change',
                 'm.return_reason',
                 'm.return_note',
@@ -333,6 +393,12 @@ class IntermediarySettlementController extends Controller
                 's.order_num',
                 'm.created_at',
             ])
+            ->selectRaw("
+                CASE WHEN m.movement_type IN ('allocation', 'transfer_in')
+                    THEN {$movementValueExpression}
+                    ELSE 0
+                END as allocation_value_estimate
+            ")
             ->orderBy('m.created_at')
             ->orderBy('m.id')
             ->get();
@@ -381,7 +447,9 @@ class IntermediarySettlementController extends Controller
                     : ($movement->order_num === null ? 'Sale #'.$movement->sale_id : (string) $movement->order_num),
                 'description' => $description,
                 'product_code' => $movement->product_code,
+                'size_label' => $movement->size_label,
                 'quantity' => abs((float) $movement->quantity_change),
+                'allocation_value_estimate' => round((float) $movement->allocation_value_estimate, 2),
                 'return_reason' => $movement->return_reason,
                 'return_reason_label' => $reasonLabel,
                 'return_note' => $movement->return_note,
@@ -455,8 +523,14 @@ class IntermediarySettlementController extends Controller
                     (float) collect($heldStockAsOf)->sum('quantity'),
                     4,
                 ),
+                'held_stock_value_estimate' => round(
+                    (float) collect($heldStockAsOf)->sum('estimated_value'),
+                    2,
+                ),
+                'held_stock_valuation_basis' => 'current_intermediary_price_estimate',
             ],
             'held_stock_as_of' => $heldStockAsOf,
+            'stock_valuation_basis' => 'current_intermediary_price_estimate',
             'lines' => $lines,
         ]);
     }
@@ -464,7 +538,7 @@ class IntermediarySettlementController extends Controller
     /**
      * Reconstruct the intermediary's unsold holdings at the selected period end.
      *
-     * @return list<array{product_code: string, product_name: ?string, stock_location: string, quantity: float}>
+     * @return list<array{product_code: string, product_name: ?string, stock_location: string, quantity: float, estimated_value: float}>
      */
     private function heldStockAsOfDate(
         int $organizationId,
@@ -472,11 +546,18 @@ class IntermediarySettlementController extends Controller
         ?int $branchId,
         string $toDate,
     ): array {
+        $valueExpression = StockCostCalculation::costValueSqlExpression(
+            'SUM(m.quantity_change)',
+            'COALESCE(p.intermediary_wholesale_price, p.unit_price, 0)',
+            'uom',
+        );
+
         return DB::table('sales_rep_stock_allocation_movements as m')
             ->leftJoin('products as p', function ($join) {
                 $join->on('p.organization_id', '=', 'm.organization_id')
                     ->whereRaw('BINARY p.product_code = BINARY m.product_code');
             })
+            ->leftJoin('uoms as uom', 'uom.id', '=', 'p.unit_id')
             ->where('m.organization_id', $organizationId)
             ->where('m.user_id', $userId)
             ->when($branchId !== null, fn ($query) => $query->where('m.branch_id', $branchId))
@@ -489,13 +570,23 @@ class IntermediarySettlementController extends Controller
                 'transfer_out',
             ])
             ->whereDate('m.created_at', '<=', $toDate)
-            ->groupBy('m.product_code', 'm.stock_location', 'p.product_name')
+            ->groupBy(
+                'm.product_code',
+                'm.stock_location',
+                'p.product_name',
+                'p.size_label',
+                'p.intermediary_wholesale_price',
+                'p.unit_price',
+                'uom.conversion_factor',
+            )
             ->select([
                 'm.product_code',
                 'm.stock_location',
                 'p.product_name',
+                'p.size_label',
             ])
             ->selectRaw('COALESCE(SUM(m.quantity_change), 0) as quantity')
+            ->selectRaw("COALESCE({$valueExpression}, 0) as estimated_value")
             ->havingRaw('SUM(m.quantity_change) > 0.0001')
             ->orderBy('p.product_name')
             ->orderBy('m.product_code')
@@ -503,8 +594,10 @@ class IntermediarySettlementController extends Controller
             ->map(static fn ($row) => [
                 'product_code' => (string) $row->product_code,
                 'product_name' => $row->product_name,
+                'size_label' => $row->size_label,
                 'stock_location' => (string) $row->stock_location,
                 'quantity' => round((float) $row->quantity, 4),
+                'estimated_value' => round((float) $row->estimated_value, 2),
             ])
             ->values()
             ->all();

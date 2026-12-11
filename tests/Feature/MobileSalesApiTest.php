@@ -541,6 +541,56 @@ class MobileSalesApiTest extends TestCase
             ->assertJsonPath('can_edit', true);
     }
 
+    public function test_mobile_order_responses_include_branch_receipt_details(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $branch = \App\Models\Branch::create([
+            'organization_id' => $admin->organization_id,
+            'branch_name' => 'Receipt Branch '.uniqid(),
+            'branch_code' => 'RB'.substr(uniqid(), -4),
+            'branch_address' => '45 Branch Road',
+            'branch_phone' => '+254700123456',
+            'branch_email' => 'branch@example.test',
+            'is_active' => true,
+        ]);
+        $user = $this->makeMobileUser([
+            'username' => 'mobile_receipt_branch_'.uniqid(),
+            'access_scope' => 'org',
+            'assigned_route_id' => null,
+            'branch_id' => $branch->id,
+        ]);
+        $template = Sale::query()->where('channel', 'mobile')->firstOrFail();
+        $sale = Sale::create([
+            'order_num' => random_int(800000, 899999),
+            'branch_id' => $branch->id,
+            'organization_id' => $admin->organization_id,
+            'channel' => 'mobile',
+            'cashier_id' => $user->id,
+            'customer_num' => $template->customer_num,
+            'status' => 'paid',
+            'total_vat' => 0,
+            'order_total' => 100,
+            'payment_status' => 'paid',
+            'amount_paid' => 100,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $token = $this->loginMobile($user);
+
+        $this->withToken($token)
+            ->getJson('/api/v1/mobile/orders?status=all&per_page=200')
+            ->assertOk()
+            ->assertJsonFragment(['branch_name' => $branch->branch_name]);
+
+        $this->withToken($token)
+            ->getJson("/api/v1/mobile/orders/{$sale->id}")
+            ->assertOk()
+            ->assertJsonPath('branch.branch_name', $branch->branch_name)
+            ->assertJsonPath('branch.branch_address', '45 Branch Road')
+            ->assertJsonPath('branch.branch_phone', '+254700123456')
+            ->assertJsonPath('branch.branch_email', 'branch@example.test');
+    }
+
     public function test_mobile_order_receipt_only_shows_its_sale_lines_and_uses_its_product_snapshot(): void
     {
         $rep = $this->makeMobileUser();
