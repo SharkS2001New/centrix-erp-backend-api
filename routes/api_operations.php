@@ -171,7 +171,7 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     // ---- Sales ----
-    Route::middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create')->prefix('sales')->group(function () {
+    Route::middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.orders_card.create')->prefix('sales')->group(function () {
         Route::post('carts', [CartOperationsController::class, 'store']);
         Route::get('carts/{cartId}', [CartOperationsController::class, 'show']);
         Route::patch('carts/{cartId}', [CartOperationsController::class, 'update']);

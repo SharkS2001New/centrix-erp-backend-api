@@ -20,6 +20,80 @@ class MobileSalesWritePolicyTest extends TestCase
 {
     use RefreshesErpDatabase;
 
+    public function test_orders_card_create_permission_allows_mobile_cart_checkout_routes(): void
+    {
+        $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::findOrFail($admin->organization_id);
+        $organization->forceFill([
+            'enabled_modules' => ModuleRegistry::cascade([
+                'sales' => true,
+                'sales.pos' => true,
+                'sales.backend' => true,
+                'inventory' => true,
+            ]),
+        ])->save();
+        app(\App\Services\Platform\OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $organization->id);
+
+        PermissionMatrixService::ensure();
+        $role = Role::query()->create([
+            'role_name' => 'Orders Card Create '.uniqid(),
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        $permissionIds = Permission::query()
+            ->whereIn('permission_code', [
+                'centrix_as_mobile.orders_card.view',
+                'centrix_as_mobile.orders_card.create',
+            ])
+            ->pluck('id')
+            ->all();
+        $this->assertCount(2, $permissionIds);
+        foreach ($permissionIds as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
+
+        $user = User::query()->create([
+            'organization_id' => $organization->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $role->id,
+            'username' => 'orders_card_create_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Orders Card Creator',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+        $issued = $user->createToken('ORDERS_CARD_CREATE', ['*']);
+        $issued->accessToken->forceFill([
+            'organization_id' => $user->organization_id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+
+        $cart = $this->withToken($issued->plainTextToken)
+            ->postJson('/api/v1/sales/carts', [
+                'channel' => 'pos',
+                'order_source' => 'mobile',
+                'branch_id' => $user->branch_id,
+            ])
+            ->assertCreated()
+            ->json();
+
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/checkout", [
+            'sales_workspace' => 'centrix_as_mobile',
+        ])->assertUnprocessable();
+
+        $this->patchJson("/api/v1/sales/carts/{$cart['id']}", [])
+            ->assertForbidden()
+            ->assertJsonPath('code', 'mobile_card_permission_required')
+            ->assertJsonPath('action', 'update');
+    }
+
     public function test_mobile_sales_user_can_create_orders_and_customers_but_cannot_manage_products(): void
     {
         $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);

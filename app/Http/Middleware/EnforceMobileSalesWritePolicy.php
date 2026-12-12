@@ -118,13 +118,16 @@ class EnforceMobileSalesWritePolicy
         $gate = $this->erpContext->gateForOrganization($user->organization);
         $path = $this->apiPath($request);
         $cards = $this->cardForPath($path, $request, $user);
-        $hasCardViewPermission = false;
+        $hasCardPermission = false;
         foreach ($cards ?? [] as $card) {
             $viewPermission = self::CARD_PERMISSION_CODES[$card]
                 ?? "centrix_as_mobile.{$card}_card.view";
-            if ($this->permissions->hasPermission($user, $viewPermission, $gate)) {
-                $hasCardViewPermission = true;
-                break;
+            foreach (['view', 'create', 'edit', 'delete'] as $action) {
+                $permission = str_replace('.view', ".{$action}", $viewPermission);
+                if ($this->permissions->hasPermission($user, $permission, $gate)) {
+                    $hasCardPermission = true;
+                    break 2;
+                }
             }
         }
 
@@ -132,7 +135,7 @@ class EnforceMobileSalesWritePolicy
             || $this->permissions->hasPermission($user, 'mobile_sales.orders.create', $gate)
             || $this->permissions->hasPermission($user, 'sales.orders.create', $gate)
             || $this->permissions->hasPermission($user, 'centrix_as_mobile.app.access', $gate)
-            || $hasCardViewPermission;
+            || $hasCardPermission;
 
         return $isMobileSalesUser ? $user : null;
     }
