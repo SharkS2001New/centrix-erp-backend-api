@@ -23,6 +23,9 @@ trait HandlesPricing
 
     protected function isRetailLine(Product $product, bool $onWholesaleRetailFlag): bool
     {
-        return (bool) $product->sell_on_retail && $onWholesaleRetailFlag;
+        return (
+            (bool) $product->sell_on_retail
+            || (bool) $product->sell_by_amount
+        ) && $onWholesaleRetailFlag;
     }
 }

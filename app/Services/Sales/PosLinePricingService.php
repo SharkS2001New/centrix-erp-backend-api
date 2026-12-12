@@ -32,7 +32,7 @@ class PosLinePricingService
         $conversion = max(1.0, (float) ($product->unit?->conversion_factor ?? 1));
 
         if ($product->sell_by_amount) {
-            $this->assertSellByAmountRetail($product, $isRetailLine);
+            $this->assertSellByAmountMode($isRetailLine);
             $referenceQuantity = (float) $product->sell_by_amount_quantity;
             $referencePrice = (float) $product->sell_by_amount_price;
             if ($referenceQuantity <= 0 || $referencePrice <= 0) {
@@ -107,7 +107,7 @@ class PosLinePricingService
     ): array {
         $product->loadMissing('unit');
         if ($product->sell_by_amount) {
-            $this->assertSellByAmountRetail($product, $isRetailLine);
+            $this->assertSellByAmountMode($isRetailLine);
             if ($discountGiven > 0) {
                 throw ValidationException::withMessages([
                     'discount_given' => ['A customer-entered amount is the final line total and cannot have an additional discount.'],
@@ -309,11 +309,11 @@ class PosLinePricingService
         }
     }
 
-    protected function assertSellByAmountRetail(Product $product, bool $isRetailLine): void
+    protected function assertSellByAmountMode(bool $isRetailLine): void
     {
-        if (! $product->sell_on_retail || ! $isRetailLine) {
+        if (! $isRetailLine) {
             throw ValidationException::withMessages([
-                'on_wholesale_retail' => ['This product can only be sold on retail.'],
+                'on_wholesale_retail' => ['Use the amount-sale option for this product.'],
             ]);
         }
     }

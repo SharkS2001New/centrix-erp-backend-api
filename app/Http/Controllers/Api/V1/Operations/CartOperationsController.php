@@ -341,7 +341,7 @@ class CartOperationsController extends Controller
                 $seenCodes[$code] = true;
                 $product->loadMissing(['unit', 'vat']);
 
-                if (! $product->sell_by_amount || ! $product->sell_on_retail) {
+                if (! $product->sell_by_amount) {
                     throw new InvalidArgumentException('Mixtures can only contain products sold by amount.');
                 }
                 $referenceQuantity = (float) $product->sell_by_amount_quantity;
@@ -2197,7 +2197,7 @@ class CartOperationsController extends Controller
                 $seenCodes[$code] = true;
                 $product->loadMissing(['unit', 'vat']);
 
-                if (! $product->sell_by_amount || ! $product->sell_on_retail) {
+                if (! $product->sell_by_amount) {
                     throw new InvalidArgumentException('Mixtures can only contain products sold by amount.');
                 }
                 if ((float) ($line['discount_given'] ?? 0) > 0) {

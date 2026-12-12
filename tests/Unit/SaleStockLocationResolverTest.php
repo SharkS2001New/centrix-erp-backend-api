@@ -8,11 +8,12 @@ use Tests\TestCase;
 
 class SaleStockLocationResolverTest extends TestCase
 {
-    protected function product(bool $sellOnRetail = true): Product
+    protected function product(bool $sellOnRetail = true, bool $sellByAmount = false): Product
     {
         return new Product([
             'product_code' => 'P1',
             'sell_on_retail' => $sellOnRetail,
+            'sell_by_amount' => $sellByAmount,
         ]);
     }
 
@@ -74,6 +75,22 @@ class SaleStockLocationResolverTest extends TestCase
         $this->assertSame(
             'store',
             SaleStockLocationResolver::forLine('mobile', $inventory, $sales, $wholesaleOnly, false),
+        );
+    }
+
+    public function test_amount_only_product_uses_retail_stock_route_for_amount_sales(): void
+    {
+        $sales = ['retail_shop_wholesale_store_stock' => true];
+        $inventory = [];
+        $amountOnly = $this->product(sellOnRetail: false, sellByAmount: true);
+
+        $this->assertSame(
+            'shop',
+            SaleStockLocationResolver::forLine('pos', $inventory, $sales, $amountOnly, true),
+        );
+        $this->assertSame(
+            'store',
+            SaleStockLocationResolver::forLine('pos', $inventory, $sales, $amountOnly, false),
         );
     }
 

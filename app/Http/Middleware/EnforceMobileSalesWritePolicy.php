@@ -196,6 +196,14 @@ class EnforceMobileSalesWritePolicy
             return ['sales'];
         }
 
+        if ($path === 'erp/settings/sales') {
+            return $this->isSafeMethod($request) ? null : ['settings'];
+        }
+
+        if ($this->hasPrefix($path, ['payment-methods'])) {
+            return $this->isSafeMethod($request) ? null : ['settings'];
+        }
+
         if (preg_match('#^sales/delivery-orders(?:/|$)#', $path) === 1) {
             return ['deliveries', 'reprint'];
         }

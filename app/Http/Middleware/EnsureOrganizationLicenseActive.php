@@ -2,8 +2,10 @@
 
 namespace App\Http\Middleware;
 
+use App\Services\Auth\UserLoginChannelService;
 use App\Services\Platform\FreePlanAccess;
 use App\Services\Platform\OrganizationLicenseService;
+use App\Support\SanctumTokenResolver;
 use Closure;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
@@ -40,6 +42,25 @@ class EnsureOrganizationLicenseActive
 
         $license = $this->licenses->resolveForOrganization($org);
         $mode = $this->licenses->accessMode($license);
+
+        $token = SanctumTokenResolver::fromRequest($request);
+        $isAsMobile = $token?->login_channel === UserLoginChannelService::CENTRIX_AS_MOBILE;
+        $isCapabilitiesRequest = in_array(
+            $path,
+            ['api/v1/erp/capabilities', 'api/v1/erp/capabilities/version'],
+            true,
+        );
+        $isAdminPaymentRecoveryRequest = (bool) $user->is_admin && (
+            ($path === 'api/v1/erp/organization/billing' &&
+                $request->boolean('payment_options'))
+            || in_array($path, [
+                'api/v1/erp/organization/licence/stk',
+                'api/v1/erp/organization/licence/status',
+            ], true)
+        );
+        if ($isAsMobile && ($isCapabilitiesRequest || $isAdminPaymentRecoveryRequest)) {
+            return $next($request);
+        }
 
         if ($this->licenses->blocksUnpaidAccess($license)) {
             $missing = ! $license || ($license['status'] ?? '') === 'missing';

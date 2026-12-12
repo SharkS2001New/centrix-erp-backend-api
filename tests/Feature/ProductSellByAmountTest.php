@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Models\CurrentStock;
+use App\Models\Organization;
 use App\Models\Product;
 use App\Models\User;
 use App\Models\Uom;
@@ -178,25 +180,90 @@ class ProductSellByAmountTest extends TestCase
             ->assertJsonValidationErrors('unit_price');
     }
 
-    public function test_amount_sales_require_retail_enabled(): void
+    public function test_amount_only_product_can_be_created_sold_and_filtered_without_retail_flag(): void
     {
         $user = User::where('username', 'admin')->firstOrFail();
         Sanctum::actingAs($user);
         $uom = $this->createLiquidUom($user);
+        $code = 'AMOUNT-ONLY-'.uniqid();
 
         $this->postJson('/api/v1/products', [
-            'product_code' => 'AMOUNT-WHOLESALE-'.uniqid(),
-            'product_name' => 'Wholesale perfume',
+            'product_code' => $code,
+            'product_name' => 'Amount-only perfume',
             'subcategory_id' => 1,
             'unit_id' => $uom->id,
-            'unit_price' => 5000,
+            'unit_price' => null,
             'vat_id' => 1,
             'sell_on_retail' => false,
             'sell_by_amount' => true,
             'sell_by_amount_quantity' => 3,
             'sell_by_amount_price' => 100,
-        ])->assertUnprocessable()
-            ->assertJsonValidationErrors('sell_by_amount');
+            'branch_id' => $user->branch_id,
+            'manage_stock' => true,
+        ])->assertCreated()
+            ->assertJsonPath('sell_on_retail', false)
+            ->assertJsonPath('sell_by_amount', true)
+            ->assertJsonPath('manage_stock', true);
+
+        $this->putJson("/api/v1/products/{$code}", [
+            'sell_on_retail' => false,
+            'sell_by_amount' => true,
+            'sell_by_amount_quantity' => 3,
+            'sell_by_amount_price' => 100,
+        ])->assertOk()
+            ->assertJsonPath('sell_on_retail', false)
+            ->assertJsonPath('sell_by_amount', true);
+
+        $this->getJson('/api/v1/products?pricing=retail&fields=lean')
+            ->assertOk()
+            ->assertJsonFragment(['product_code' => $code]);
+        $this->getJson('/api/v1/products?pricing=wholesale&fields=lean')
+            ->assertOk()
+            ->assertJsonMissing(['product_code' => $code]);
+
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['retail_shop_wholesale_store_stock'] = true;
+        $organization->update(['module_settings' => $settings]);
+        CurrentStock::query()->updateOrCreate(
+            [
+                'product_code' => $code,
+                'branch_id' => $user->branch_id,
+            ],
+            ['shop_quantity' => 10, 'store_quantity' => 0],
+        );
+
+        $cart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $user->branch_id,
+        ])->assertCreated()->json();
+
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            'product_code' => $code,
+            'quantity' => 3,
+            'on_wholesale_retail' => true,
+        ])->assertCreated()
+            ->assertJsonPath('lines.0.amount', 100);
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$cart['id']}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()
+            ->assertJsonPath('items.0.amount', 100)
+            ->json();
+
+        $this->assertDatabaseHas('sale_items', [
+            'sale_id' => $sale['id'],
+            'product_code' => $code,
+            'on_wholesale_retail' => 1,
+            'amount' => 100,
+        ]);
+        $this->assertDatabaseHas('current_stock', [
+            'product_code' => $code,
+            'branch_id' => $user->branch_id,
+            'shop_quantity' => 7,
+            'store_quantity' => 0,
+        ]);
     }
 
     public function test_amount_sales_require_a_reference_quantity_and_price(): void

@@ -311,10 +311,17 @@ class ProductController extends BaseResourceController
 
         if ($pricing = (string) $request->input('pricing', '')) {
             if ($pricing === 'retail') {
-                $query->where('sell_on_retail', true);
+                $query->where(function ($inner) {
+                    $inner->where('sell_on_retail', true)
+                        ->orWhere('sell_by_amount', true);
+                });
             } elseif ($pricing === 'wholesale') {
                 $query->where(function ($inner) {
-                    $inner->where('sell_on_retail', false)->orWhereNull('sell_on_retail');
+                    $inner->where(function ($retail) {
+                        $retail->where('sell_on_retail', false)->orWhereNull('sell_on_retail');
+                    })->where(function ($amount) {
+                        $amount->where('sell_by_amount', false)->orWhereNull('sell_by_amount');
+                    });
                 });
             } elseif ($pricing === 'bar') {
                 $query->where('sell_on_bar', true);
@@ -1642,7 +1649,7 @@ class ProductController extends BaseResourceController
     }
 
     /**
-     * Amount-based retail dispensing requires a liquid base unit.
+     * Amount-based dispensing requires a liquid base unit.
      *
      * @param  array<string, mixed>  $data
      */
@@ -1653,15 +1660,6 @@ class ProductController extends BaseResourceController
             : (bool) $existing?->sell_by_amount;
         if (! $enabled) {
             return;
-        }
-
-        $sellOnRetail = array_key_exists('sell_on_retail', $data)
-            ? (bool) $data['sell_on_retail']
-            : (bool) $existing?->sell_on_retail;
-        if (! $sellOnRetail) {
-            throw ValidationException::withMessages([
-                'sell_by_amount' => ['Sell by amount is only available for retail products.'],
-            ]);
         }
 
         $unitId = array_key_exists('unit_id', $data) ? $data['unit_id'] : $existing?->unit_id;

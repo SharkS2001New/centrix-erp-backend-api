@@ -11,7 +11,10 @@ class SaleStockLocationResolver
         bool $onWholesaleRetailFlag,
         array $salesSettings,
     ): bool {
-        return (bool) $product->sell_on_retail && $onWholesaleRetailFlag;
+        return (
+            (bool) $product->sell_on_retail
+            || (bool) $product->sell_by_amount
+        ) && $onWholesaleRetailFlag;
     }
 
     /**
