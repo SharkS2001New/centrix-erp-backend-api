@@ -9,7 +9,6 @@ use App\Services\Platform\PlatformInvoiceBillingService;
 use App\Services\Platform\PlatformInvoiceDocumentService;
 use App\Services\Platform\PlatformMailboxService;
 use App\Services\Platform\SubscriptionRenewalReminderService;
-use Carbon\Carbon;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
 
@@ -21,7 +20,7 @@ class SubscriptionRenewalReminderServiceTest extends TestCase
     {
         $service = $this->makeService();
 
-        $this->assertSame([7, 14, 30], $service->reminderDays([
+        $this->assertSame([0, 7, 14, 30], $service->reminderDays([
             'subscription_reminder_days' => '30, 14,7',
         ]));
         $this->assertSame([0, 3], $service->reminderDays([
@@ -107,13 +106,6 @@ class SubscriptionRenewalReminderServiceTest extends TestCase
         $this->assertEquals(15000.0, (float) $invoice->total);
         $this->assertSame($invoice->id, $sub->fresh()->invoice_id);
         $this->assertNotEmpty($invoice->template_id);
-    }
-
-    public function test_skips_when_reminders_disabled(): void
-    {
-        $result = $this->makeService()->processDueReminders(Carbon::today());
-        $this->assertSame(0, $result['sent']);
-        $this->assertNotEmpty($result['errors']);
     }
 
     protected function makeService(): SubscriptionRenewalReminderService

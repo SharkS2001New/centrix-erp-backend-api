@@ -26,15 +26,8 @@ class SubscriptionRenewalReminderService
     public function processDueReminders(?Carbon $today = null): array
     {
         $settings = PlatformMailSettingsResolver::resolve();
-        if (! ($settings['subscription_reminder_enabled'] ?? false)) {
-            return ['sent' => 0, 'skipped' => 0, 'errors' => ['Subscription renewal reminders are disabled.']];
-        }
-
-        if (! ($settings['enabled'] ?? false)) {
-            return ['sent' => 0, 'skipped' => 0, 'errors' => ['Platform email delivery is disabled.']];
-        }
-
-        $daysList = $this->reminderDays($settings);
+        $remindersEnabled = (bool) ($settings['subscription_reminder_enabled'] ?? false);
+        $daysList = $remindersEnabled ? $this->reminderDays($settings) : [0];
         if ($daysList === []) {
             return ['sent' => 0, 'skipped' => 0, 'errors' => ['No reminder day offsets configured.']];
         }
@@ -69,12 +62,29 @@ class SubscriptionRenewalReminderService
                 continue;
             }
 
+            $emailError = null;
             try {
-                $this->sendReminder($sub, $daysRemaining, $expiresAt, $settings);
+                $notified = $this->sendInAppReminder($sub, $daysRemaining, $expiresAt);
+                $emailed = false;
+                if ($remindersEnabled && ($settings['enabled'] ?? false)) {
+                    try {
+                        $this->sendReminder($sub, $daysRemaining, $expiresAt, $settings);
+                        $emailed = true;
+                    } catch (\Throwable $e) {
+                        $emailError = $e->getMessage();
+                    }
+                }
+                if (! $notified && ! $emailed) {
+                    throw new \RuntimeException($emailError ?: 'No organisation admin is available for in-app reminders.');
+                }
+
                 $already[] = $daysRemaining;
                 $log[$periodKey] = array_values(array_unique(array_map('intval', $already)));
                 $sub->forceFill(['reminder_log' => $log])->save();
                 $sent++;
+                if ($emailError !== null) {
+                    $errors[] = "Subscription #{$sub->id}: ".$emailError;
+                }
             } catch (\Throwable $e) {
                 $errors[] = "Subscription #{$sub->id}: ".$e->getMessage();
                 Log::warning('Subscription renewal reminder failed', [
@@ -334,6 +344,40 @@ class SubscriptionRenewalReminderService
         }
     }
 
+    protected function sendInAppReminder(
+        PlatformSubscription $sub,
+        int $daysRemaining,
+        Carbon $expiresAt,
+    ): bool {
+        $org = $sub->organization;
+        if (! $org) {
+            throw new \RuntimeException('Missing organization.');
+        }
+
+        $admins = User::query()
+            ->where('organization_id', $org->id)
+            ->where('is_admin', true)
+            ->where('is_active', true)
+            ->get();
+        $planName = (string) ($sub->plan?->name ?: 'your Centrix ERP subscription');
+        $message = $daysRemaining === 0
+            ? "Payment for {$planName} is due today ({$expiresAt->toDateString()})."
+            : "Payment for {$planName} is due in {$daysRemaining} day(s), on {$expiresAt->toDateString()}.";
+
+        foreach ($admins as $admin) {
+            app(\App\Services\Notifications\InAppNotificationService::class)->createForUser($admin, [
+                'organization_id' => $org->id,
+                'type' => 'info',
+                'severity' => $daysRemaining <= 0 ? 'warning' : 'default',
+                'title' => $daysRemaining <= 0 ? 'Subscription payment due' : 'Subscription payment reminder',
+                'message' => $message,
+                'action_url' => '/billing',
+            ]);
+        }
+
+        return $admins->isNotEmpty();
+    }
+
     /**
      * Send a preview renewal reminder (sample invoice PDF) to a platform admin.
      *
@@ -522,6 +566,7 @@ class SubscriptionRenewalReminderService
             }
         }
 
+        $days[] = 0;
         $days = array_values(array_unique($days));
         sort($days);
 

@@ -83,7 +83,7 @@ class PlatformMailSettingsResolver
             'auth_smtp_encryption' => 'tls',
             'auth_smtp_password_set' => false,
             'subscription_reminder_enabled' => false,
-            'subscription_reminder_days' => '30,14,7',
+            'subscription_reminder_days' => '30,14,7,0',
             'renewal_email_subject' => 'Centrix ERP licence renewal reminder — {company_code}',
             'renewal_email_body' => "Dear {customer_name},\n\nYour Centrix ERP licence for {company_code} ({plan_name}) expires on {expires_on} ({days_remaining} day(s) remaining).\n\nPlease find attached invoice {invoice_number} for {total} to renew your subscription.\n\nIf you have already paid, you can ignore this message.\n\nRegards,\n{from_name}",
             'renewal_invoice_design_id' => 'modern',

@@ -84,6 +84,101 @@ class PlatformPaybillLicenceTest extends TestCase
         $this->assertSame($subscription->plan_id, $checkout->plan_id);
     }
 
+    public function test_platform_admin_manual_payment_uses_configured_renewal_and_records_coverage(): void
+    {
+        [$org] = $this->seedLicensedOrg('MANUALRENEW', '0712000190', '2026-10-07');
+        $subscription = PlatformSubscription::query()
+            ->where('organization_id', $org->id)
+            ->firstOrFail();
+        $subscription->update([
+            'status' => 'active',
+            'is_trial' => false,
+            'trial_ends_at' => null,
+            'current_period_end' => '2026-10-07',
+            'renewal_price' => 1500,
+            'amount' => 1500,
+            'billing_cycle' => 'monthly',
+        ]);
+        $org->update(['billing_cycle_preference' => 'monthly']);
+
+        Sanctum::actingAs($this->userForOrg($org));
+        $this->postJson('/api/v1/admin/platform-licence-payments/manual', [
+            'organization_id' => $org->id,
+            'reference' => 'OFFLINE-REC-190',
+        ])->assertForbidden();
+
+        Sanctum::actingAs(User::query()->where('username', 'superadmin')->firstOrFail());
+        $response = $this->postJson('/api/v1/admin/platform-licence-payments/manual', [
+            'organization_id' => $org->id,
+            'reference' => 'OFFLINE-REC-190',
+            'note' => 'Bank transfer',
+        ])->assertCreated()
+            ->assertJsonPath('data.status', 'applied')
+            ->assertJsonPath('data.product', 'monthly')
+            ->assertJsonPath('data.match_method', 'manual_admin')
+            ->assertJsonPath('data.manual_reference', 'OFFLINE-REC-190');
+
+        $payment = PlatformLicencePayment::query()->where('manual_reference', 'OFFLINE-REC-190')->firstOrFail();
+        $this->assertSame(1500.0, (float) $payment->amount);
+        $this->assertSame('Bank transfer', $payment->manual_note);
+        $this->assertSame((int) User::query()->where('username', 'superadmin')->value('id'), (int) $payment->recorded_by);
+        $this->assertSame('2026-10-08', $payment->coverage_period_start->toDateString());
+        $this->assertSame('2026-11-07', $payment->coverage_period_end->toDateString());
+
+        $this->postJson('/api/v1/admin/platform-licence-payments/manual', [
+            'organization_id' => $org->id,
+            'reference' => 'OFFLINE-REC-190',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('reference');
+
+        Sanctum::actingAs($this->userForOrg($org));
+        $this->getJson('/api/v1/erp/organization/billing')
+            ->assertOk()
+            ->assertJsonPath('data.subscription.next_payment_expected_at', '2026-11-07')
+            ->assertJsonPath('data.subscription.next_payment_amount', 1500)
+            ->assertJsonPath('data.payments.0.reference', 'OFFLINE-REC-190')
+            ->assertJsonPath('data.payments.0.coverage_period_start', '2026-10-08')
+            ->assertJsonPath('data.payments.0.coverage_period_end', '2026-11-07');
+    }
+
+    public function test_manual_renewal_respects_configured_installment_amount_and_interval(): void
+    {
+        [$org, $plan] = $this->seedLicensedOrg('MANUALINSTALL', '0712000191', '2026-10-07');
+        $plan->update([
+            'interval' => 'annual',
+            'yearly_billing' => 'installments',
+            'yearly_price' => 12000,
+            'installment_interval_months' => 3,
+            'installment_amount' => 3000,
+        ]);
+        $org->update(['billing_cycle_preference' => 'yearly']);
+        PlatformSubscription::query()
+            ->where('organization_id', $org->id)
+            ->update([
+                'status' => 'active',
+                'is_trial' => false,
+                'trial_ends_at' => null,
+                'current_period_end' => '2026-10-07',
+                'billing_cycle' => 'yearly',
+                'renewal_price' => 3000,
+                'amount' => 3000,
+            ]);
+
+        $payment = app(PlatformPaybillLicenceService::class)->recordManualRenewal(
+            $org,
+            'OFFLINE-INSTALL-191',
+            null,
+            User::query()->where('username', 'superadmin')->firstOrFail(),
+        );
+
+        $this->assertSame('applied', $payment->status);
+        $this->assertSame('installment', $payment->product);
+        $this->assertSame(3000.0, (float) $payment->amount);
+        $this->assertSame(90, (int) $payment->days_added);
+        $this->assertSame('2026-10-08', $payment->coverage_period_start->toDateString());
+        $this->assertSame('2027-01-06', $payment->coverage_period_end->toDateString());
+    }
+
     public function test_yearly_one_time_checkout_charges_annual_price_and_keeps_agreed_renewal(): void
     {
         [$org, $plan] = $this->seedLicensedOrg('ANNUALONCE', '0712000120', '2026-09-01');
@@ -189,6 +284,11 @@ class PlatformPaybillLicenceTest extends TestCase
         $renewal = $service->startRenewalCheckout($org);
         $this->assertSame(12, (int) $renewal->months);
         $this->assertSame(8000.0, (float) $renewal->amount);
+
+        $renewalPayment = $service->acceptC2b($this->payload('INSTALLFULL-RENEWAL', 8000, 'INSTALLFULL'));
+        $this->assertSame('applied', $renewalPayment->status);
+        $this->assertSame('yearly', $renewalPayment->product);
+        $this->assertSame(365, (int) $renewalPayment->days_added);
     }
 
     public function test_yearly_checkout_without_yearly_price_uses_monthly_times_twelve(): void
@@ -417,6 +517,43 @@ class PlatformPaybillLicenceTest extends TestCase
             ->assertJsonPath('data.subscription.plan.description', 'Configured for this organization.')
             ->assertJsonPath('data.subscription.plan.features.0', 'Inventory: Multi-branch stock')
             ->assertJsonPath('data.subscription.billing_cycle', 'monthly');
+    }
+
+    public function test_due_day_reminders_create_one_in_app_notification_even_without_email_delivery(): void
+    {
+        [$org] = $this->seedLicensedOrg('DUENOTICE', '0712000192', '2026-10-08');
+        $admin = $this->userForOrg($org);
+        PlatformSubscription::query()
+            ->where('organization_id', $org->id)
+            ->update([
+                'status' => 'active',
+                'is_trial' => false,
+                'trial_ends_at' => null,
+                'current_period_end' => '2026-10-08',
+            ]);
+
+        $platformOrg = Organization::query()
+            ->where('company_code', config('erp.platform_company_code', 'PLATFORM'))
+            ->firstOrFail();
+        $moduleSettings = is_array($platformOrg->module_settings) ? $platformOrg->module_settings : [];
+        $moduleSettings['platform_mail'] = array_merge(
+            is_array($moduleSettings['platform_mail'] ?? null) ? $moduleSettings['platform_mail'] : [],
+            [
+                'subscription_reminder_enabled' => false,
+                'subscription_reminder_days' => '30,14,7',
+                'enabled' => false,
+            ],
+        );
+        $platformOrg->update(['module_settings' => $moduleSettings]);
+
+        $service = app(\App\Services\Platform\SubscriptionRenewalReminderService::class);
+        $first = $service->processDueReminders(Carbon::today());
+        $this->assertSame(1, $first['sent']);
+        $this->assertSame(1, InAppNotification::query()->where('user_id', $admin->id)->count());
+
+        $second = $service->processDueReminders(Carbon::today());
+        $this->assertSame(0, $second['sent']);
+        $this->assertSame(1, InAppNotification::query()->where('user_id', $admin->id)->count());
     }
 
     public function test_organization_billing_exposes_manual_payment_when_paybill_is_configured(): void

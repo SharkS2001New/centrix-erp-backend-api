@@ -23,6 +23,11 @@ class PlatformLicencePayment extends Model
         'balance_after',
         'period_end_before',
         'period_end_after',
+        'coverage_period_start',
+        'coverage_period_end',
+        'manual_reference',
+        'manual_note',
+        'recorded_by',
         'note',
     ];
 
@@ -32,11 +37,18 @@ class PlatformLicencePayment extends Model
         'balance_after' => 'decimal:2',
         'period_end_before' => 'date',
         'period_end_after' => 'date',
+        'coverage_period_start' => 'date',
+        'coverage_period_end' => 'date',
         'days_added' => 'integer',
     ];
 
     public function organization(): BelongsTo
     {
         return $this->belongsTo(Organization::class);
+    }
+
+    public function recordedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'recorded_by');
     }
 }

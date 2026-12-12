@@ -157,6 +157,72 @@ class OrderWorkflowTransitionTest extends TestCase
         $this->assertSame('unpaid', $sale->payment_status);
     }
 
+    public function test_centrix_as_mobile_app_pending_process_action_moves_order_to_unpaid_sales_queue(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $token = $admin->createToken('Centrix AS Mobile order processing', ['*']);
+        $token->accessToken->forceFill([
+            'organization_id' => $admin->organization_id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+
+        $sale = Sale::query()->create([
+            'order_num' => 992016,
+            'branch_id' => $admin->branch_id,
+            'organization_id' => $admin->organization_id,
+            'channel' => 'mobile',
+            'cashier_id' => $admin->id,
+            'status' => 'pending',
+            'payment_status' => 'unpaid',
+            'order_total' => 1250,
+            'amount_paid' => 0,
+            'archived' => 0,
+        ]);
+
+        $this->withToken($token->plainTextToken)
+            ->withHeader('X-Centrix-Client', 'centrixerpasmobileapp')
+            ->postJson("/api/v1/sales/orders/{$sale->id}/transition", [
+                'status' => 'processed',
+            ])
+            ->assertOk()
+            ->assertJsonPath('status', 'unpaid')
+            ->assertJsonPath('payment_status', 'unpaid');
+
+        $sale->refresh();
+        $this->assertSame('unpaid', $sale->status);
+
+        $salesQueue = $this->getJson(
+            '/api/v1/sales?filter[payment_status]=unpaid&outstanding_balance=1'
+            .'&exclude_statuses=cancelled,expired,draft,held,booked,pending,pending_approval,editable'
+            .'&per_page=200',
+        );
+        $salesQueue->assertOk();
+        $this->assertTrue(
+            collect($salesQueue->json('data'))->pluck('id')->contains($sale->id),
+            'Processed Centrix AS Mobile pending orders must be available in the unpaid POS/Sale queue.',
+        );
+
+        $otherClientSale = Sale::query()->create([
+            'order_num' => 992017,
+            'branch_id' => $admin->branch_id,
+            'organization_id' => $admin->organization_id,
+            'channel' => 'mobile',
+            'cashier_id' => $admin->id,
+            'status' => 'pending',
+            'payment_status' => 'unpaid',
+            'order_total' => 750,
+            'amount_paid' => 0,
+            'archived' => 0,
+        ]);
+
+        $this->withHeader('X-Centrix-Client', 'another-mobile-app')
+            ->postJson("/api/v1/sales/orders/{$otherClientSale->id}/transition", [
+                'status' => 'processed',
+            ])
+            ->assertOk()
+            ->assertJsonPath('status', 'processed');
+    }
+
     public function test_partially_paid_order_can_advance_to_processed(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();

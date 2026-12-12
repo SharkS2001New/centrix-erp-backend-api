@@ -18,6 +18,7 @@ use App\Services\Hospitality\HospitalityServices;
 use App\Services\Mobile\MobileAppModuleAccessService;
 use App\Services\Platform\OrganizationLicenseService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
 
@@ -954,5 +955,90 @@ class MobileAppModuleAccessTest extends TestCase
             ->getJson('/api/v1/mobile/expense-options')
             ->assertOk()
             ->assertJsonStructure(['data', 'payment_methods']);
+    }
+
+    public function test_centrix_as_mobile_can_import_when_enabled_and_other_mobile_channels_remain_masked(): void
+    {
+        PermissionMatrixService::ensure();
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $org = $admin->organization;
+        $settings = $org->module_settings ?? [];
+        $settings['admin'] = array_merge($settings['admin'] ?? [], [
+            'enable_advanced_data_import' => true,
+            'advanced_data_import_pages' => ['vats' => true],
+        ]);
+        $org->forceFill(['module_settings' => $settings])->save();
+        app(OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $org->id);
+
+        $codes = [
+            'products.manage',
+            'centrix_as_mobile.app.access',
+            'centrix_as_mobile.products_card.view',
+            'centrix_as_mobile.products_card.create',
+        ];
+        $permissions = Permission::query()
+            ->whereIn('permission_code', $codes)
+            ->pluck('id', 'permission_code');
+        $this->assertCount(count($codes), $permissions);
+
+        $role = Role::query()->create([
+            'role_name' => 'Advanced Import '.uniqid(),
+            'scope' => 'branch',
+            'is_active' => true,
+        ]);
+        foreach ($codes as $code) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => $permissions[$code],
+            ]);
+        }
+        $user = User::query()->create([
+            'organization_id' => $org->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $role->id,
+            'username' => 'advanced_import_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Advanced Import User',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['centrix_as_mobile', 'mobile'],
+        ]);
+        $issueToken = function (string $channel) use ($user): string {
+            $issued = $user->createToken('ADVANCED_IMPORT_'.strtoupper($channel), ['*']);
+            $issued->accessToken->forceFill([
+                'organization_id' => $user->organization_id,
+                'login_channel' => $channel,
+            ])->save();
+
+            return $issued->plainTextToken;
+        };
+        $asMobileToken = $issueToken('centrix_as_mobile');
+        $fieldMobileToken = $issueToken('mobile');
+
+        $this->withToken($asMobileToken)
+            ->getJson('/api/v1/erp/capabilities')
+            ->assertOk()
+            ->assertJsonPath('platform_advanced_data_import_enabled', true)
+            ->assertJsonPath('advanced_data_import_pages.vats', true);
+
+        $this->withToken($fieldMobileToken)
+            ->getJson('/api/v1/erp/capabilities')
+            ->assertOk()
+            ->assertJsonPath('platform_advanced_data_import_enabled', false)
+            ->assertJsonPath('advanced_data_import_pages', []);
+
+        Queue::fake();
+        $this->withToken($asMobileToken)
+            ->postJson('/api/v1/vats/import-batch', [
+                'rows' => [[
+                    'vat_code' => 'VAT16',
+                    'vat_name' => 'Standard VAT',
+                    'vat_percentage' => '16',
+                    'is_active' => 'true',
+                ]],
+            ])
+            ->assertAccepted()
+            ->assertJsonStructure(['task_id']);
     }
 }

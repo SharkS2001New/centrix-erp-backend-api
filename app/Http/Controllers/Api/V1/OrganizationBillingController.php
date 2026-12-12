@@ -72,6 +72,9 @@ class OrganizationBillingController extends Controller
                     'renewal_price' => $subscription->renewal_price !== null ? (float) $subscription->renewal_price : null,
                     'currency' => $subscription->currency ?: 'KES',
                     'billing_cycle' => $licenses->billingCycle($subscription),
+                    'next_payment_expected_at' => $subscription->current_period_end?->toDateString(),
+                    'next_payment_amount' => $licenses->renewalAmount($subscription),
+                    'next_payment_interval_months' => $licenses->renewalIntervalMonths($subscription),
                     'interval' => $plan?->interval ?? $subscription->contract?->interval,
                     'plan_name' => $plan?->name ?: $subscription->contract?->title,
                     'plan' => $plan ? [
@@ -139,15 +142,31 @@ class OrganizationBillingController extends Controller
                     ->where('organization_id', $org->id)
                     ->orderByDesc('id')
                     ->limit(8)
-                    ->get(['id', 'created_at', 'amount', 'status', 'product', 'mpesa_transaction_id', 'note'])
+                    ->get([
+                        'id',
+                        'created_at',
+                        'amount',
+                        'status',
+                        'product',
+                        'mpesa_transaction_id',
+                        'manual_reference',
+                        'manual_note',
+                        'match_method',
+                        'coverage_period_start',
+                        'coverage_period_end',
+                        'note',
+                    ])
                     ->map(fn (PlatformLicencePayment $payment) => [
                         'id' => $payment->id,
                         'at' => $payment->created_at?->toDateTimeString(),
                         'amount' => (float) $payment->amount,
                         'status' => $payment->status,
                         'product' => $payment->product,
-                        'reference' => $payment->mpesa_transaction_id,
-                        'note' => $payment->note,
+                        'reference' => $payment->manual_reference ?: $payment->mpesa_transaction_id,
+                        'note' => $payment->manual_note ?: $payment->note,
+                        'method' => $payment->match_method,
+                        'coverage_period_start' => $payment->coverage_period_start?->toDateString(),
+                        'coverage_period_end' => $payment->coverage_period_end?->toDateString(),
                     ])
                     ->all(),
             ],

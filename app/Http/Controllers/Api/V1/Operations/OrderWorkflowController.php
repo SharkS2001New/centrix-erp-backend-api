@@ -13,6 +13,7 @@ use App\Models\SaleItem;
 use App\Models\User;
 use App\Services\Accounting\CustomerInvoiceService;
 use App\Services\Accounting\ReferenceJournalReversalService;
+use App\Services\Auth\UserLoginChannelService;
 use App\Services\Erp\CapabilityGate;
 use App\Services\Erp\ErpContext;
 use App\Services\Erp\OrderWorkflowService;
@@ -25,6 +26,7 @@ use App\Services\Fulfillment\LoadingListBuilder;
 use App\Services\Fulfillment\PodService;
 use App\Services\Notifications\AdminNotificationService;
 use App\Services\Notifications\InAppNotificationEvents;
+use App\Support\SanctumTokenResolver;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -73,9 +75,24 @@ class OrderWorkflowController extends Controller
 
         $sale = $this->findScopedSale($saleId, $request->user());
         $gate = $this->erp->gateForUser($request->user());
+        $status = $data['status'];
+        $client = strtolower(trim((string) $request->header('X-Centrix-Client')));
+        $loginChannel = strtolower(trim((string) (
+            SanctumTokenResolver::fromRequest($request)?->login_channel ?? ''
+        )));
+        if (
+            $client === 'centrixerpasmobileapp'
+            && $loginChannel === UserLoginChannelService::CENTRIX_AS_MOBILE
+            && $sale->status === 'pending'
+            && OrderWorkflowService::forGate($gate)->normalizeSalesChannel((string) $sale->channel) === 'mobile'
+            && $status === 'processed'
+        ) {
+            $status = 'unpaid';
+        }
+
         $updated = $this->transitionSale(
             $sale,
-            $data['status'],
+            $status,
             $request->user(),
             $data['fulfillment_meta'] ?? [],
             $gate,

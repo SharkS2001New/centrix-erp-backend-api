@@ -192,6 +192,10 @@ class EnforceMobileSalesWritePolicy
 
     protected function cardForPath(string $path, Request $request, User $user): ?array
     {
+        if ($path === 'sales/import-batch') {
+            return ['sales'];
+        }
+
         if (preg_match('#^sales/delivery-orders(?:/|$)#', $path) === 1) {
             return ['deliveries', 'reprint'];
         }
@@ -303,6 +307,15 @@ class EnforceMobileSalesWritePolicy
         }
         if ($this->hasPrefix($path, ['suppliers', 'reference/suppliers'])) {
             return ['suppliers'];
+        }
+        if ($this->hasPrefix($path, ['vats', 'sub-categories'])) {
+            return ['products'];
+        }
+        if ($this->hasPrefix($path, ['routes'])) {
+            return ['deliveries'];
+        }
+        if ($this->hasPrefix($path, ['employees'])) {
+            return ['staff'];
         }
         if ($this->hasPrefix($path, ['customers', 'mobile/customers'])) {
             return ['customers'];

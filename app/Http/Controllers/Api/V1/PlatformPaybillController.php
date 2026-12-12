@@ -134,7 +134,10 @@ class PlatformPaybillController extends Controller
     public function payments(Request $request)
     {
         $query = PlatformLicencePayment::query()
-            ->with('organization:id,company_code,org_name,primary_tel')
+            ->with([
+                'organization:id,company_code,org_name,primary_tel',
+                'recordedBy:id,full_name,username',
+            ])
             ->orderByDesc('id');
 
         $status = trim((string) $request->query('status', ''));
@@ -143,7 +146,7 @@ class PlatformPaybillController extends Controller
         }
 
         $product = trim((string) $request->query('product', ''));
-        if (in_array($product, ['monthly', 'yearly', 'token'], true)) {
+        if (in_array($product, ['monthly', 'yearly', 'installment', 'token'], true)) {
             $query->where('product', $product);
         }
 
@@ -159,6 +162,8 @@ class PlatformPaybillController extends Controller
             $like = '%'.$q.'%';
             $query->where(function ($inner) use ($like) {
                 $inner->where('mpesa_transaction_id', 'like', $like)
+                    ->orWhere('manual_reference', 'like', $like)
+                    ->orWhere('manual_note', 'like', $like)
                     ->orWhere('phone_number', 'like', $like)
                     ->orWhere('bill_ref_number', 'like', $like)
                     ->orWhere('account_reference', 'like', $like)
@@ -182,8 +187,37 @@ class PlatformPaybillController extends Controller
             'message' => $payment->status === 'applied'
                 ? 'Payment applied to the organisation licence.'
                 : 'Payment is still unmatched. Check the account number and the plan price.',
-            'data' => $payment->load('organization:id,company_code,org_name,primary_tel'),
+            'data' => $payment->load([
+                'organization:id,company_code,org_name,primary_tel',
+                'recordedBy:id,full_name,username',
+            ]),
         ]);
+    }
+
+    public function recordManualPayment(Request $request)
+    {
+        $data = $request->validate([
+            'organization_id' => 'required|integer|exists:organizations,id',
+            'reference' => 'required|string|max:120',
+            'note' => 'nullable|string|max:1000',
+        ]);
+        $organization = Organization::query()->findOrFail((int) $data['organization_id']);
+        $actor = $request->user();
+        if (! $actor) {
+            return response()->json(['message' => 'Authentication is required.'], 401);
+        }
+
+        $payment = $this->paybill->recordManualRenewal(
+            $organization,
+            $data['reference'],
+            $data['note'] ?? null,
+            $actor,
+        );
+
+        return response()->json([
+            'message' => 'Manual licence payment recorded and applied.',
+            'data' => $payment->load('organization:id,company_code,org_name,primary_tel'),
+        ], 201);
     }
 
     public function oneTimeQuote(Request $request)

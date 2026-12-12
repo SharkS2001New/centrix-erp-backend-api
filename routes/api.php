@@ -1147,6 +1147,8 @@ Route::prefix('v1')->group(function () {
             ->middleware(['erp.super_admin']);
         Route::get('admin/platform-licence-payments', [PlatformPaybillController::class, 'payments'])
             ->middleware(['erp.super_admin']);
+        Route::post('admin/platform-licence-payments/manual', [PlatformPaybillController::class, 'recordManualPayment'])
+            ->middleware(['erp.super_admin']);
         Route::post('admin/platform-licence-payments/{payment}/retry', [PlatformPaybillController::class, 'retry'])
             ->middleware(['erp.super_admin']);
 

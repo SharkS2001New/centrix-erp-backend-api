@@ -223,7 +223,7 @@ class ErpCapabilitiesController extends Controller
         $payload['platform_equity_bank_enabled'] = $gate->equityBankPlatformEnabled();
         $payload['platform_kra_integration_enabled'] = $gate->kraIntegrationPlatformEnabled();
         $payload['platform_ai_enabled'] = $gate->aiPlatformEnabled();
-        if (! $isMobileChannel) {
+        if (! $isMobileChannel || $loginChannel === 'centrix_as_mobile') {
             $payload['platform_advanced_data_import_enabled'] = $gate->advancedDataImportPlatformEnabled();
             $payload['advanced_data_import_pages'] = $gate->advancedDataImportPagesEnabled();
         } else {
@@ -299,8 +299,6 @@ class ErpCapabilitiesController extends Controller
                 $payload['channels'],
                 $payload['platform_whatsapp_enabled'],
                 $payload['platform_tab_workspace_enabled'],
-                $payload['platform_advanced_data_import_enabled'],
-                $payload['advanced_data_import_pages'],
                 $payload['ai_assistant'],
             );
 

@@ -24,6 +24,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 /**
  * Centrix SaaS Paybill. Shop paybills stay on sale matching.
@@ -455,6 +456,7 @@ class PlatformPaybillLicenceService
         if ($quoted) {
             return $quoted;
         }
+
         if ($checkoutId !== null) {
             throw ValidationException::withMessages([
                 'checkout_id' => ['This Equity payment could not be matched to the selected plan checkout.'],
@@ -473,7 +475,8 @@ class PlatformPaybillLicenceService
             fn (array $row) => in_array($row['product'], ['monthly', 'yearly'], true),
         ));
 
-        $periodBefore = ($subscription->current_period_end ?? $subscription->trial_ends_at)?->toDateString();
+        $periodBefore = ($subscription?->current_period_end ?? $subscription?->trial_ends_at)?->toDateString();
+        $coverageStart = $subscription ? $this->coverageStartFor($subscription) : now()->toDateString();
         $appliedAmount = 0.0;
         $daysAdded = 0;
         $products = [];
@@ -512,6 +515,10 @@ class PlatformPaybillLicenceService
             'period_end_after' => $products !== []
                 ? $subscription->current_period_end?->toDateString()
                 : null,
+            'coverage_period_start' => $products !== [] ? $coverageStart : null,
+            'coverage_period_end' => $products !== []
+                ? $subscription->current_period_end?->toDateString()
+                : null,
             'note' => $products === [] ? null : (count($products) > 1 ? 'stacked' : null),
         ])->save();
 
@@ -520,6 +527,46 @@ class PlatformPaybillLicenceService
         }
 
         return $payment->fresh();
+    }
+
+    public function recordManualRenewal(
+        Organization $org,
+        string $reference,
+        ?string $note,
+        User $actor,
+    ): PlatformLicencePayment {
+        $reference = trim($reference);
+        $note = trim((string) $note);
+
+        return DB::transaction(function () use ($org, $reference, $note, $actor) {
+            Organization::query()->whereKey($org->id)->lockForUpdate()->firstOrFail();
+            $existing = PlatformLicencePayment::query()
+                ->where('organization_id', $org->id)
+                ->where('manual_reference', $reference)
+                ->lockForUpdate()
+                ->first();
+
+            if ($existing) {
+                throw ValidationException::withMessages([
+                    'reference' => ['This payment reference has already been recorded for the organisation.'],
+                ]);
+            }
+
+            $checkout = $this->startRenewalCheckout($org);
+            $payment = PlatformLicencePayment::query()->create([
+                'organization_id' => $org->id,
+                'mpesa_transaction_id' => 'MANUAL-'.Str::uuid(),
+                'amount' => $checkout->amount,
+                'account_reference' => $org->company_code,
+                'status' => 'unmatched',
+                'match_method' => 'manual_admin',
+                'manual_reference' => $reference,
+                'manual_note' => $note !== '' ? $note : null,
+                'recorded_by' => $actor->id,
+            ]);
+
+            return $this->applyCredit($payment, $org, (float) $checkout->amount, (int) $checkout->id);
+        });
     }
 
     protected function creditTokensFromBalance(PlatformLicencePayment $payment, PlatformLicenceBalance $balanceRow, float $moneyBalance): PlatformLicencePayment
@@ -960,6 +1007,11 @@ class PlatformPaybillLicenceService
         if ($amount === null || $amount <= 0) {
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'amount' => ['A platform administrator has not set the renew amount for this organisation.'],
+            ]);
+        }
+        if (! $org->allowsBillingCycle($licenses->billingCycle($subscription))) {
+            throw ValidationException::withMessages([
+                'billing' => ['This billing period is not enabled for the organisation.'],
             ]);
         }
 
@@ -1452,10 +1504,14 @@ class PlatformPaybillLicenceService
         }
 
         $annualPlan = in_array(strtolower((string) $plan->interval), ['annual', 'yearly'], true);
-        $installment = $annualPlan && strtolower((string) $plan->yearly_billing) === 'installments';
+        $installment = $annualPlan
+            && strtolower((string) $plan->yearly_billing) === 'installments'
+            && (int) $checkout->months < 12;
         $yearly = $annualPlan
             || (int) $checkout->months >= 12;
         $licenses = app(OrganizationLicenseService::class);
+        $periodBefore = ($subscription->current_period_end ?? $subscription->trial_ends_at)?->toDateString();
+        $coverageStart = $this->coverageStartFor($subscription);
         $terms = $licenses->commercialTermsFromPlan($plan);
         $days = $installment
             ? max(1, (int) $checkout->months) * 30
@@ -1513,8 +1569,15 @@ class PlatformPaybillLicenceService
             'days_added' => $days,
             'amount_applied' => $amount,
             'balance_after' => 0,
+            'period_end_before' => $periodBefore,
             'period_end_after' => $subscription->fresh()?->current_period_end?->toDateString(),
-            'note' => $payment->match_method === 'equity_checkout' ? $payment->note : 'plan_checkout',
+            'coverage_period_start' => $coverageStart,
+            'coverage_period_end' => $subscription->fresh()?->current_period_end?->toDateString(),
+            'note' => match ($payment->match_method) {
+                'equity_checkout' => $payment->note,
+                'manual_admin' => 'manual_admin',
+                default => 'plan_checkout',
+            },
         ])->save();
 
         return $payment->fresh();
@@ -1543,6 +1606,7 @@ class PlatformPaybillLicenceService
         $yearly = (int) $checkout->months >= 12;
         $days = $yearly ? 365 : max(1, (int) $checkout->months) * 30;
         $periodBefore = ($subscription->current_period_end ?? $subscription->trial_ends_at)?->toDateString();
+        $coverageStart = $this->coverageStartFor($subscription);
         $subscription->status = 'active';
         $subscription->is_trial = false;
         $subscription->trial_ends_at = null;
@@ -1568,6 +1632,8 @@ class PlatformPaybillLicenceService
             'balance_after' => 0,
             'period_end_before' => $periodBefore,
             'period_end_after' => $subscription->fresh()?->current_period_end?->toDateString(),
+            'coverage_period_start' => $coverageStart,
+            'coverage_period_end' => $subscription->fresh()?->current_period_end?->toDateString(),
             'note' => 'contract_renewal',
         ])->save();
 
@@ -1775,6 +1841,16 @@ class PlatformPaybillLicenceService
                 : $now->format('Y-m-d H:i:s'),
             'current_period_end' => $end->format('Y-m-d H:i:s'),
         ])->save();
+    }
+
+    protected function coverageStartFor(PlatformSubscription $subscription): string
+    {
+        $current = $subscription->current_period_end ?? $subscription->trial_ends_at;
+        if ($current && Carbon::parse($current)->gte(now())) {
+            return Carbon::parse($current)->addDay()->toDateString();
+        }
+
+        return now()->toDateString();
     }
 
     protected function isPlatform(Organization $org): bool
