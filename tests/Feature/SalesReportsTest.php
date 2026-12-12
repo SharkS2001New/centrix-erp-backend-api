@@ -9,6 +9,7 @@ use App\Models\PlatformSubscription;
 use App\Models\RouteModel;
 use App\Models\Sale;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -656,10 +657,14 @@ class SalesReportsTest extends TestCase
             'reference_number' => 'RPT-TEST-2',
         ]);
 
-        $wrongBranchId = ((int) ($customer->branch_id ?? $this->admin->branch_id)) + 99;
+        $otherBranchId = DB::table('branches')->insertGetId([
+            'organization_id' => $this->admin->organization_id,
+            'branch_code' => 'RPT-OTHER-'.uniqid(),
+            'branch_name' => 'Invoice payment report branch filter',
+        ]);
 
         $response = $this->getJson(
-            "/api/v1/reports/invoice-payments?from_date={$today}&to_date={$today}&branch_id={$wrongBranchId}&per_page=50",
+            "/api/v1/reports/invoice-payments?from_date={$today}&to_date={$today}&branch_id={$otherBranchId}&per_page=50",
         )->assertOk();
 
         $this->assertFalse(

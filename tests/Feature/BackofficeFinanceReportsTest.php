@@ -48,10 +48,19 @@ class BackofficeFinanceReportsTest extends TestCase
     {
         $modules = ModuleRegistry::reportAccessModulesForSlug('profit-loss');
 
-        $this->assertSame(['sales.reports', 'accounting.reports'], $modules);
-        $this->assertSame(['sales.reports', 'accounting.reports'], ModuleRegistry::reportAccessModulesForSlug('kra-receipts'));
-        $this->assertSame(['sales.reports', 'accounting.reports'], ModuleRegistry::reportAccessModulesForSlug('kra-invoices'));
-        $this->assertSame(['sales.reports'], ModuleRegistry::reportAccessModulesForSlug('daily-sales'));
+        $this->assertSame(['sales.reports', 'accounting.reports', 'hospitality.reports'], $modules);
+        $this->assertSame(
+            ['sales.reports', 'accounting.reports', 'hospitality.reports'],
+            ModuleRegistry::reportAccessModulesForSlug('kra-receipts'),
+        );
+        $this->assertSame(
+            ['sales.reports', 'accounting.reports', 'hospitality.reports'],
+            ModuleRegistry::reportAccessModulesForSlug('kra-invoices'),
+        );
+        $this->assertSame(
+            ['sales.reports', 'hospitality.reports'],
+            ModuleRegistry::reportAccessModulesForSlug('daily-sales'),
+        );
     }
 
     public function test_profit_loss_accessible_with_sales_reports_only(): void
@@ -86,7 +95,7 @@ class BackofficeFinanceReportsTest extends TestCase
             ->assertOk()
             ->json('data.0');
 
-        Sale::create([
+        $sale = Sale::create([
             'order_num' => 99110,
             'branch_id' => $admin->branch_id,
             'organization_id' => $admin->organization_id,
@@ -102,6 +111,7 @@ class BackofficeFinanceReportsTest extends TestCase
             'completed_at' => null,
             'created_at' => '2026-06-15 10:00:00',
         ]);
+        $sale->forceFill(['created_at' => '2026-06-15 10:00:00'])->save();
 
         $current = $this->getJson('/api/v1/reports/profit-loss?from_date=2026-06-01&to_date=2026-06-30')
             ->assertOk()
@@ -300,14 +310,20 @@ class BackofficeFinanceReportsTest extends TestCase
     public function test_profit_loss_forbidden_without_sales_or_accounting_reports(): void
     {
         $org = Organization::where('company_code', 'DEMO')->firstOrFail();
-        $org->enabled_modules = ModuleRegistry::cascade([
+        $org->enabled_modules = [
             'sales' => true,
             'sales.backend' => true,
             'sales.reports' => false,
             'accounting' => false,
             'accounting.reports' => false,
-        ]);
+            'hospitality' => false,
+            'hospitality.reports' => false,
+        ];
         $org->save();
+        $gate = app(CapabilityGate::class)->forOrganization($org->fresh());
+        $this->assertFalse($gate->reportModuleEnabled('sales.reports'));
+        $this->assertFalse($gate->reportModuleEnabled('accounting.reports'));
+        $this->assertFalse($gate->reportModuleEnabled('hospitality.reports'));
 
         $admin = User::where('username', 'admin')->firstOrFail();
         Sanctum::actingAs($admin);
@@ -338,10 +354,10 @@ class BackofficeFinanceReportsTest extends TestCase
     public function test_hr_reports_respect_explicit_org_disable(): void
     {
         $org = Organization::where('company_code', 'DEMO')->firstOrFail();
-        $org->enabled_modules = ModuleRegistry::cascade([
+        $org->enabled_modules = [
             'hr_payroll' => true,
             'hr_payroll.reports' => false,
-        ]);
+        ];
         $org->save();
 
         $gate = app(CapabilityGate::class)->forOrganization($org->fresh());

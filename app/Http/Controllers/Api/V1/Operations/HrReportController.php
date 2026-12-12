@@ -126,14 +126,82 @@ class HrReportController extends Controller
     public function hrDashboardKpi(Request $request)
     {
         $filters = $this->filters($request);
-        $q = DB::table('v_hr_dashboard_kpi');
+        $organizationId = (int) ($filters['organization_id'] ?? 0);
+        $branchId = isset($filters['branch_id']) ? (int) $filters['branch_id'] : null;
 
-        if (! empty($filters['organization_id'])) {
-            $q->where('organization_id', $filters['organization_id']);
+        if ($organizationId > 0 && $branchId !== null) {
+            $employees = fn () => DB::table('employees')
+                ->where('organization_id', $organizationId)
+                ->where('branch_id', $branchId);
+            $activeEmployees = fn () => $employees()
+                ->where('is_active', 1)
+                ->where('employment_status', 'active');
+
+            $departmentCount = DB::table('departments as d')
+                ->where('d.organization_id', $organizationId)
+                ->where('d.is_active', 1)
+                ->whereExists(function ($query) use ($organizationId, $branchId) {
+                    $query->selectRaw('1')
+                        ->from('employees as e')
+                        ->whereColumn('e.department_id', 'd.id')
+                        ->where('e.organization_id', $organizationId)
+                        ->where('e.branch_id', $branchId);
+                })
+                ->selectRaw('COUNT(*)');
+
+            $processedPayrollRuns = DB::table('payroll_runs as pr')
+                ->join('pay_periods as pp', 'pp.id', '=', 'pr.pay_period_id')
+                ->where('pp.organization_id', $organizationId)
+                ->whereIn('pr.status', ['processed', 'paid'])
+                ->where(function ($query) use ($organizationId, $branchId) {
+                    $query->where('pr.branch_id', $branchId)
+                        ->orWhere(function ($globalRun) use ($organizationId, $branchId) {
+                            $globalRun->whereNull('pr.branch_id')
+                                ->whereExists(function ($line) use ($organizationId, $branchId) {
+                                    $line->selectRaw('1')
+                                        ->from('payroll_lines as pl')
+                                        ->join('employees as e', 'e.id', '=', 'pl.employee_id')
+                                        ->whereColumn('pl.payroll_run_id', 'pr.id')
+                                        ->where('e.organization_id', $organizationId)
+                                        ->where('e.branch_id', $branchId);
+                                });
+                        });
+                })
+                ->selectRaw('COUNT(DISTINCT pr.id)');
+
+            $query = DB::table('organizations as o')
+                ->where('o.id', $organizationId)
+                ->select('o.id as organization_id')
+                ->selectSub($employees()->selectRaw('COUNT(*)'), 'total_employees')
+                ->selectSub($activeEmployees()->selectRaw('COUNT(*)'), 'active_employees')
+                ->selectSub($departmentCount, 'department_count')
+                ->selectSub($activeEmployees()->selectRaw('COALESCE(SUM(base_salary), 0)'), 'monthly_base_payroll')
+                ->selectSub(
+                    $activeEmployees()
+                        ->whereNotNull('contract_end_date')
+                        ->whereRaw('contract_end_date >= CURDATE()')
+                        ->whereRaw('contract_end_date <= DATE_ADD(CURDATE(), INTERVAL 90 DAY)')
+                        ->selectRaw('COUNT(*)'),
+                    'contracts_expiring_90d',
+                )
+                ->selectSub(
+                    $employees()
+                        ->whereIn('employment_status', ['terminated', 'retired'])
+                        ->selectRaw('COUNT(*)'),
+                    'separated_employees',
+                )
+                ->selectSub($processedPayrollRuns, 'processed_payroll_runs');
+
+            return response()->json(
+                $query->paginate(min((int) ($filters['per_page'] ?? 50), 200)),
+            );
         }
 
-        // v_hr_dashboard_kpi is org-level (no branch_id column). Branch isolation
-        // for transactional HR lists is enforced on employees / attendance / leave APIs.
+        $q = DB::table('v_hr_dashboard_kpi');
+
+        if ($organizationId > 0) {
+            $q->where('organization_id', $organizationId);
+        }
 
         return response()->json(
             $q->paginate(min((int) ($filters['per_page'] ?? 50), 200))

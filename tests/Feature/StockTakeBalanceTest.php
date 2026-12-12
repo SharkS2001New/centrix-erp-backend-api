@@ -143,6 +143,58 @@ class StockTakeBalanceTest extends TestCase
         ])->assertUnprocessable()->assertJsonValidationErrors(['status']);
     }
 
+    public function test_store_stock_take_saves_and_applies_multiple_product_counts(): void
+    {
+        $products = Product::query()
+            ->where('organization_id', $this->user->organization_id)
+            ->where('manage_stock', true)
+            ->limit(2)
+            ->get();
+        $this->assertCount(2, $products);
+
+        $session = StockTakeSession::create([
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'session_code' => 'ST-STORE-MULTI-'.uniqid(),
+            'status' => 'in_progress',
+            'stock_location' => 'store',
+            'started_by' => $this->user->id,
+        ]);
+        $countLines = [];
+        foreach ($products->values() as $index => $product) {
+            CurrentStock::query()->updateOrCreate(
+                ['product_code' => $product->product_code, 'branch_id' => $this->user->branch_id],
+                ['shop_quantity' => 11, 'store_quantity' => 2],
+            );
+            $line = StockTakeLine::create([
+                'session_id' => $session->id,
+                'product_code' => $product->product_code,
+                'stock_location' => 'store',
+                'system_quantity' => 2,
+                'counted_quantity' => 2,
+                'is_counted' => false,
+            ]);
+            $countLines[] = [
+                'id' => $line->id,
+                'counted_quantity' => 7 + $index,
+            ];
+        }
+
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/save-counts", [
+            'lines' => $countLines,
+        ])->assertOk()->assertJsonPath('updated', 2);
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/complete")->assertOk();
+
+        foreach ($products->values() as $index => $product) {
+            $stock = CurrentStock::query()
+                ->where('product_code', $product->product_code)
+                ->where('branch_id', $this->user->branch_id)
+                ->firstOrFail();
+            $this->assertSame(11.0, (float) $stock->shop_quantity);
+            $this->assertSame((float) (7 + $index), (float) $stock->store_quantity);
+        }
+    }
+
     public function test_generic_stock_take_creation_cannot_start_as_completed(): void
     {
         $sessionCode = 'ST-DIRECT-COMPLETE-'.uniqid();

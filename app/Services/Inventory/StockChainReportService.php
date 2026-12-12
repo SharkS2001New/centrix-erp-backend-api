@@ -10,6 +10,10 @@ class StockChainReportService
 {
     private const SALE_TYPES = ['POS_SALE', 'MOBILE_SALE', 'BACKEND_SALE'];
 
+    public function __construct(
+        private StockValuationService $valuation,
+    ) {}
+
     /**
      * @param  int|null  $branchId  Branch already resolved AND authorized by the
      *                              controller (null = all-branches view). The raw
@@ -45,7 +49,8 @@ class StockChainReportService
 
         $saleTypeList = implode(', ', array_map(fn ($t) => "'{$t}'", self::SALE_TYPES));
 
-        // Lifecycle is period-scoped (default 90d) so we do not scan all-time history.
+        // Lifecycle dates are historical through the report end date; totals and
+        // product inclusion remain scoped to the selected period.
         $lifecycleSub = DB::table('inventory_transactions as it')
             ->join('products as p', function ($join) use ($organizationId) {
                 $join->on('p.product_code', '=', 'it.product_code')
@@ -53,7 +58,6 @@ class StockChainReportService
                     ->whereNull('p.deleted_at');
             })
             ->whereIn('it.branch_id', $branchIds)
-            ->whereDate('it.created_at', '>=', $fromDate)
             ->whereDate('it.created_at', '<=', $toDate)
             ->groupBy('it.branch_id', 'it.product_code')
             ->select([
@@ -123,6 +127,10 @@ class StockChainReportService
 
         $query = DB::query()
             ->fromSub($keysSub, 'k')
+            ->join('branches as b', function ($join) use ($organizationId) {
+                $join->on('b.id', '=', 'k.branch_id')
+                    ->where('b.organization_id', '=', $organizationId);
+            })
             ->join('products as p', function ($join) use ($organizationId) {
                 $join->on('p.product_code', '=', 'k.product_code')
                     ->where('p.organization_id', '=', $organizationId)
@@ -140,36 +148,41 @@ class StockChainReportService
             ->leftJoin('current_stock as cs', function ($join) {
                 $join->on('cs.product_code', '=', 'k.product_code')
                     ->on('cs.branch_id', '=', 'k.branch_id');
-            })
-            ->select([
-                'k.branch_id',
-                'k.product_code',
-                'p.product_name',
-                'p.style_code',
-                'p.size_label',
-                'p.unit_id',
-                'u.full_name as uom_name',
-                'u.conversion_factor',
-                'u.small_packaging_label',
-                'u.middle_packaging_label',
-                'u.middle_factor',
-                'u.uom_type',
-                'lc.first_received_at',
-                'lc.first_adjustment_at',
-                'lc.first_entered_at',
-                'lc.first_sold_at',
-                'lc.last_movement_at',
-                DB::raw('COALESCE(pt.total_received, 0) AS total_received'),
-                DB::raw('COALESCE(pt.total_sold, 0) AS total_sold'),
-                DB::raw('COALESCE(cs.shop_quantity, 0) AS current_shop_stock'),
-                DB::raw('COALESCE(cs.store_quantity, 0) AS current_store_stock'),
-                DB::raw('ROUND(
-                    (COALESCE(cs.shop_quantity, 0) + COALESCE(cs.store_quantity, 0))
-                    / NULLIF(GREATEST(COALESCE(u.conversion_factor, 1), 1), 0)
-                    * COALESCE(NULLIF(p.last_cost_price, 0), 0),
-                    2
-                ) AS total_cost_value'),
-            ]);
+            });
+
+        $this->valuation->joinLatestReceiptCosts($query, $organizationId, 'p', 'b', 'lrc');
+        $totalCostValueSql = $this->valuation->stockCostValueSql(
+            '(COALESCE(cs.shop_quantity, 0) + COALESCE(cs.store_quantity, 0))',
+            'p',
+            'b',
+            'u',
+            'lrc',
+        );
+
+        $query->select([
+            'k.branch_id',
+            'k.product_code',
+            'p.product_name',
+            'p.style_code',
+            'p.size_label',
+            'p.unit_id',
+            'u.full_name as uom_name',
+            'u.conversion_factor',
+            'u.small_packaging_label',
+            'u.middle_packaging_label',
+            'u.middle_factor',
+            'u.uom_type',
+            'lc.first_received_at',
+            'lc.first_adjustment_at',
+            'lc.first_entered_at',
+            'lc.first_sold_at',
+            'lc.last_movement_at',
+            DB::raw('COALESCE(pt.total_received, 0) AS total_received'),
+            DB::raw('COALESCE(pt.total_sold, 0) AS total_sold'),
+            DB::raw('COALESCE(cs.shop_quantity, 0) AS current_shop_stock'),
+            DB::raw('COALESCE(cs.store_quantity, 0) AS current_store_stock'),
+            DB::raw("ROUND({$totalCostValueSql}, 2) AS total_cost_value"),
+        ]);
 
         if ($request->filled('product_code')) {
             $query->where('k.product_code', $request->input('product_code'));

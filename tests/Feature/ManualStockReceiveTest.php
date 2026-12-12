@@ -34,6 +34,10 @@ class ManualStockReceiveTest extends TestCase
         $receiptRef = 'GRN-MULTI-TEST-001';
 
         foreach ($products as $index => $product) {
+            CurrentStock::query()->updateOrCreate(
+                ['product_code' => $product->product_code, 'branch_id' => $this->user->branch_id],
+                ['shop_quantity' => 0, 'store_quantity' => 0],
+            );
             $this->postJson('/api/v1/inventory/receive', [
                 'product_code' => $product->product_code,
                 'branch_id' => $this->user->branch_id,
@@ -56,7 +60,14 @@ class ManualStockReceiveTest extends TestCase
             $rows->pluck('product_code')->all(),
         );
 
-        foreach ($products as $product) {
+        foreach ($products as $index => $product) {
+            $stock = CurrentStock::query()
+                ->where('product_code', $product->product_code)
+                ->where('branch_id', $this->user->branch_id)
+                ->firstOrFail();
+            $this->assertSame(0.0, (float) $stock->shop_quantity);
+            $this->assertSame((float) (5 + $index), (float) $stock->store_quantity);
+
             $this->assertSame(
                 100.0,
                 (float) Product::query()

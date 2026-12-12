@@ -137,6 +137,30 @@ could have flipped a grant to a deny) and fixed before merge.
   values and UOM conversion.
 - No production data was queried or changed. No commit or deployment was made.
 
+## 2026-12-12 — Web receiving continuation and Store inventory recheck
+
+- Rechecked Store stock receiving and stock-take paths across mobile, web, and
+  backend. The backend receipt service posts the requested `stock_location` to
+  the inventory ledger and mirrors the resulting balance into the matching
+  `current_stock` location column. Stock-take completion likewise applies
+  counted lines against each line's location; no backend behavior change was
+  indicated by the code review.
+- Found both web LPO receiving flows stopped on the first failed line, leaving
+  later selected products unattempted. They now continue line-by-line, report
+  partial results, refresh the LPO after successes, preserve failed line input,
+  and clear already-received quantities to prevent duplicate retries. Authorization
+  failures stop further requests.
+- Added web helper coverage for continuation after a line failure and stopping
+  after authorization failure. Added backend regression assertions for multiple
+  Store receipts and multiple Store stock-take counts.
+- Web receiving helper tests passed (17 tests), targeted ESLint passed with one
+  pre-existing hook-dependency warning, and the production web build passed.
+  Backend PHP syntax checks passed. Backend feature tests could not run because
+  the explicitly selected `pos_erp_test` database is missing required tables
+  (`organization_holidays`, `platform_subscriptions`, and others); no production
+  database was targeted.
+- No production data was queried or changed. No commit or deployment was made.
+
 ## 2026-12-10 — Intermediary POS allocation debit recheck
 
 - Rechecked the mobile and backend allocation stock path after a completed POS sale.

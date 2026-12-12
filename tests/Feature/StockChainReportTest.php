@@ -29,7 +29,7 @@ class StockChainReportTest extends TestCase
             'branch_id' => $branchId,
         ])->delete();
 
-        InventoryTransaction::query()->create([
+        InventoryTransaction::query()->forceCreate([
             'organization_id' => $user->organization_id,
             'branch_id' => $branchId,
             'product_code' => $product->product_code,
@@ -71,7 +71,7 @@ class StockChainReportTest extends TestCase
             'amount' => 50,
         ]);
 
-        InventoryTransaction::query()->create([
+        InventoryTransaction::query()->forceCreate([
             'organization_id' => $user->organization_id,
             'branch_id' => $branchId,
             'product_code' => $product->product_code,
@@ -107,6 +107,61 @@ class StockChainReportTest extends TestCase
         $this->assertNotNull($row['last_movement_at']);
     }
 
+    public function test_stock_chain_uses_latest_receipt_cost_when_product_cost_is_zero(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+
+        $product = Product::query()->with('unit')->firstOrFail();
+        $product->forceFill(['last_cost_price' => 0])->save();
+        $product->unit->update(['conversion_factor' => 10]);
+        $branchId = (int) $user->branch_id;
+        $createdAt = now()->subMinutes(1);
+
+        DB::table('stock_receipts')->insert([
+            'product_code' => $product->product_code,
+            'branch_id' => $branchId,
+            'organization_id' => $user->organization_id,
+            'units_received' => 10,
+            'stock_location' => 'store',
+            'cost_price' => 80,
+            'received_by' => $user->id,
+            'created_at' => $createdAt,
+        ]);
+
+        DB::table('current_stock')->updateOrInsert(
+            ['product_code' => $product->product_code, 'branch_id' => $branchId],
+            ['shop_quantity' => 0, 'store_quantity' => 100],
+        );
+
+        InventoryTransaction::query()->create([
+            'organization_id' => $user->organization_id,
+            'branch_id' => $branchId,
+            'product_code' => $product->product_code,
+            'stock_location' => 'store',
+            'transaction_type' => 'PURCHASE',
+            'reference_type' => 'manual',
+            'reference_id' => 10,
+            'quantity_change' => 100,
+            'quantity_before' => 0,
+            'quantity_after' => 100,
+            'unit_cost' => 80,
+            'created_by' => $user->id,
+            'created_at' => $createdAt,
+        ]);
+
+        $from = now()->subDays(7)->toDateString();
+        $to = now()->toDateString();
+        $row = collect(
+            $this->getJson("/api/v1/reports/stock-chain?branch_id={$branchId}&from_date={$from}&to_date={$to}&q={$product->product_code}")
+                ->assertOk()
+                ->json('data') ?? [],
+        )->firstWhere('product_code', $product->product_code);
+
+        $this->assertNotNull($row);
+        $this->assertSame(800.0, (float) $row['total_cost_value']);
+    }
+
     public function test_stock_chain_shows_first_adjustment_for_opening_stock_only_product(): void
     {
         $user = User::where('username', 'admin')->firstOrFail();
@@ -121,15 +176,15 @@ class StockChainReportTest extends TestCase
             'product_code' => $productCode,
             'product_name' => 'Chain Adjustment Test',
             'unit_id' => Product::query()->value('unit_id'),
+            'vat_id' => Product::query()->value('vat_id'),
             'unit_price' => 100,
             'last_cost_price' => 50,
-            'is_active' => 1,
             'created_at' => now(),
             'updated_at' => now(),
         ]);
 
         $adjustedAt = now()->subDays(10);
-        InventoryTransaction::query()->create([
+        InventoryTransaction::query()->forceCreate([
             'organization_id' => $user->organization_id,
             'branch_id' => $branchId,
             'product_code' => $productCode,
@@ -173,7 +228,7 @@ class StockChainReportTest extends TestCase
         $branchId = (int) $user->branch_id;
         $firstReceiveAt = now()->subDays(90);
 
-        InventoryTransaction::query()->create([
+        InventoryTransaction::query()->forceCreate([
             'organization_id' => $user->organization_id,
             'branch_id' => $branchId,
             'product_code' => $product->product_code,
@@ -189,7 +244,7 @@ class StockChainReportTest extends TestCase
             'created_at' => $firstReceiveAt,
         ]);
 
-        InventoryTransaction::query()->create([
+        InventoryTransaction::query()->forceCreate([
             'organization_id' => $user->organization_id,
             'branch_id' => $branchId,
             'product_code' => $product->product_code,

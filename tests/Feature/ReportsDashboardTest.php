@@ -2,8 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Models\Branch;
 use App\Models\Sale;
 use App\Models\User;
+use App\Services\Cache\OrganizationCache;
+use Carbon\Carbon;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -26,7 +29,7 @@ class ReportsDashboardTest extends TestCase
         $admin = User::where('username', 'admin')->firstOrFail();
         Sanctum::actingAs($admin);
 
-        \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2026-06-20 12:00:00', 'Africa/Nairobi'));
+        Carbon::setTestNow(Carbon::parse('2026-06-20 12:00:00', 'Africa/Nairobi'));
 
         $response = $this->getJson('/api/v1/reports/dashboard')
             ->assertOk()
@@ -35,7 +38,7 @@ class ReportsDashboardTest extends TestCase
         $this->assertSame('2026-06-20', $response['period']['from_date'] ?? null);
         $this->assertSame('2026-06-20', $response['period']['to_date'] ?? null);
 
-        \Carbon\Carbon::setTestNow();
+        Carbon::setTestNow();
     }
 
     public function test_reports_dashboard_returns_kpis_and_charts(): void
@@ -62,7 +65,7 @@ class ReportsDashboardTest extends TestCase
     public function test_reports_dashboard_returns_effective_branch_for_selected_and_branch_locked_users(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
-        $branchName = \App\Models\Branch::query()
+        $branchName = Branch::query()
             ->whereKey($admin->branch_id)
             ->value('branch_name');
 
@@ -101,7 +104,7 @@ class ReportsDashboardTest extends TestCase
         $template = Sale::query()->firstOrFail();
         $saleDate = '2026-06-15 10:00:00';
 
-        Sale::create([
+        $backofficeSale = Sale::create([
             'order_num' => 99001,
             'branch_id' => $template->branch_id,
             'organization_id' => $template->organization_id,
@@ -117,8 +120,9 @@ class ReportsDashboardTest extends TestCase
             'completed_at' => $saleDate,
             'created_at' => $saleDate,
         ]);
+        $backofficeSale->forceFill(['created_at' => $saleDate])->save();
 
-        Sale::create([
+        $mobileSale = Sale::create([
             'order_num' => 99002,
             'branch_id' => $template->branch_id,
             'organization_id' => $template->organization_id,
@@ -134,6 +138,7 @@ class ReportsDashboardTest extends TestCase
             'completed_at' => null,
             'created_at' => $saleDate,
         ]);
+        $mobileSale->forceFill(['created_at' => $saleDate])->save();
 
         $channels = collect(
             $this->getJson('/api/v1/reports/dashboard?from_date=2026-06-01&to_date=2026-06-30')
@@ -160,7 +165,7 @@ class ReportsDashboardTest extends TestCase
             ->assertOk()
             ->json('kpis.total_sales.value');
 
-        Sale::create([
+        $sale = Sale::create([
             'order_num' => 99003,
             'branch_id' => $template->branch_id,
             'organization_id' => $template->organization_id,
@@ -176,6 +181,8 @@ class ReportsDashboardTest extends TestCase
             'completed_at' => null,
             'created_at' => '2026-06-16 10:00:00',
         ]);
+        $sale->forceFill(['created_at' => '2026-06-16 10:00:00'])->save();
+        OrganizationCache::invalidateReportsDashboard((int) $template->organization_id);
 
         $after = $this->getJson('/api/v1/reports/dashboard?from_date=2026-06-01&to_date=2026-06-30')
             ->assertOk()
