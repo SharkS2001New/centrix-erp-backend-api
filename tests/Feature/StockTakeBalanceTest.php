@@ -84,6 +84,83 @@ class StockTakeBalanceTest extends TestCase
         $this->assertSame(40.0, (float) $txn->unit_cost);
     }
 
+    public function test_generic_stock_take_updates_apply_store_count_through_completion_workflow(): void
+    {
+        CurrentStock::query()->updateOrCreate(
+            ['product_code' => $this->product->product_code, 'branch_id' => $this->user->branch_id],
+            ['shop_quantity' => 0, 'store_quantity' => 0],
+        );
+
+        $session = StockTakeSession::create([
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'session_code' => 'ST-STORE-'.uniqid(),
+            'status' => 'in_progress',
+            'stock_location' => 'store',
+            'started_by' => $this->user->id,
+        ]);
+        $line = StockTakeLine::create([
+            'session_id' => $session->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'store',
+            'system_quantity' => 0,
+            'counted_quantity' => 0,
+            'is_counted' => false,
+        ]);
+
+        $this->patchJson("/api/v1/stock-take-lines/{$line->id}", [
+            'counted_quantity' => 7,
+        ])->assertOk()->assertJsonPath('is_counted', true);
+
+        $this->patchJson("/api/v1/stock-take-sessions/{$session->id}", [
+            'status' => 'completed',
+        ])->assertOk()->assertJsonPath('status', 'completed');
+
+        $this->assertSame(0.0, (float) CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->value('shop_quantity'));
+        $this->assertSame(7.0, (float) CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->value('store_quantity'));
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $this->product->product_code,
+            'branch_id' => $this->user->branch_id,
+            'stock_location' => 'store',
+            'transaction_type' => 'STOCK_TAKE',
+            'reference_type' => 'stock_take_session',
+            'reference_id' => $session->id,
+            'quantity_change' => 7,
+            'quantity_after' => 7,
+        ]);
+
+        $this->patchJson("/api/v1/stock-take-lines/{$line->id}", [
+            'counted_quantity' => 9,
+        ])->assertUnprocessable()->assertJsonValidationErrors(['session_id']);
+        $this->patchJson("/api/v1/stock-take-sessions/{$session->id}", [
+            'status' => 'in_progress',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['status']);
+    }
+
+    public function test_generic_stock_take_creation_cannot_start_as_completed(): void
+    {
+        $sessionCode = 'ST-DIRECT-COMPLETE-'.uniqid();
+
+        $this->postJson('/api/v1/stock-take-sessions', [
+            'branch_id' => $this->user->branch_id,
+            'session_code' => $sessionCode,
+            'status' => 'completed',
+            'stock_location' => 'store',
+            'started_by' => $this->user->id,
+        ])->assertUnprocessable()->assertJsonValidationErrors(['status']);
+
+        $this->assertDatabaseMissing('stock_take_sessions', [
+            'session_code' => $sessionCode,
+            'organization_id' => $this->user->organization_id,
+        ]);
+    }
+
     public function test_uncounted_lines_do_not_rewrite_live_stock_after_sales(): void
     {
         CurrentStock::query()->updateOrCreate(

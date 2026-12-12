@@ -68,21 +68,30 @@ class OperationalAutoJournalTest extends TestCase
 
     public function test_stock_receive_posts_inventory_and_ap_journal(): void
     {
-        $productCode = Product::first()->product_code;
+        $product = Product::query()->with('unit')->firstOrFail();
+        $this->assertNotNull($product->unit);
+        $product->unit->update(['conversion_factor' => 10]);
 
         $receipt = $this->postJson('/api/v1/inventory/receive', [
-            'product_code' => $productCode,
+            'product_code' => $product->product_code,
             'branch_id' => $this->user->branch_id,
             'units_received' => 10,
             'cost_price' => 50,
             'stock_location' => 'store',
         ])->assertCreated()->json();
 
-        $this->assertDatabaseHas('journal_entries', [
-            'reference_type' => 'stock_receipt',
-            'reference_id' => $receipt['id'],
-            'status' => 'posted',
-        ]);
+        $entry = JournalEntry::query()
+            ->where('reference_type', 'stock_receipt')
+            ->where('reference_id', $receipt['id'])
+            ->where('status', 'posted')
+            ->firstOrFail();
+
+        $this->assertSame(50.0, (float) \Illuminate\Support\Facades\DB::table('journal_entry_lines')
+            ->where('journal_entry_id', $entry->id)
+            ->sum('debit'));
+        $this->assertSame(50.0, (float) \Illuminate\Support\Facades\DB::table('journal_entry_lines')
+            ->where('journal_entry_id', $entry->id)
+            ->sum('credit'));
     }
 
     public function test_damage_write_off_posts_inventory_shrinkage_journal(): void

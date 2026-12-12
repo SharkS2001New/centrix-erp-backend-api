@@ -1,0 +1,158 @@
+# Work log — Stock flow balance audit
+
+Date: 2026-12-12
+Topic: Stock take, receiving, sales deductions, and inventory balances
+
+## Scope and method
+
+- Read-only code trace of receiving, stock-take completion, checkout deduction,
+  adjustments, damage write-offs, serialized stock, and the shared inventory
+  ledger/current-stock synchronization path.
+- Read-only aggregate checks against the configured local MySQL database
+  `centrix_erp`; no product, branch, sale, or customer identifiers were
+  collected in the audit output.
+- Feature tests ran against the dedicated `pos_erp_test` database. No code,
+  stock, or accounting records were changed.
+- Prior serialized-inventory context: [2026-11-29 serial inventory work log](./WORKLOG_2026-11-29_SERIAL-INVENTORY.md).
+
+## Findings
+
+### Receipt journals do not convert base quantity to package quantity
+
+`StockReceiveService` posts stock quantities in base units, while
+`StockCostCalculation` documents receipt cost as per purchase/package unit and
+values base quantities as `base_qty / conversion_factor * unit_cost`.
+`PurchaseReceiveJournalService` currently journals
+`units_received * cost_price` without that conversion. For a product with a
+conversion factor greater than one, the receipt journal value is overstated by
+that factor even though its debit and credit still balance each other.
+`StockChainReportService` uses the same unconverted quantity-times-cost pattern
+for `total_received`.
+
+No journal or report data was changed. A correction needs focused accounting
+tests for both ordinary and converted UOM receipts before release.
+
+### Live ledger snapshots need reconciliation
+
+Read-only aggregate checks on `centrix_erp` found:
+
+- 575 current-stock rows; every location with a corresponding ledger movement
+  matches its latest `quantity_after`.
+- 9 nonzero Store balances have no Store ledger history; no nonzero Shop
+  balance was missing ledger history.
+- No current location balance exceeded 1,000,000; the maximum was 266,752.
+- 151,371 inventory transactions contained 1,154 rows where
+  `quantity_after != quantity_before + quantity_change` (tolerance 0.0001),
+  and 61 rows where `quantity_before` did not match the previous movement's
+  `quantity_after` for that branch/product/location.
+- 202 historical snapshots exceeded 1,000,000,000, concentrated in two stock
+  keys from 2026-07-25 through 2026-08-13; the maximum snapshot was about
+  4.62e37. Later current-stock rows are not at those magnitudes.
+- The database has movements through 2026-11; it does not establish balances
+  after that point.
+
+The latest-ledger/current-stock agreement alone is therefore insufficient to
+certify the inventory history. Root cause and whether the 9 Store balances are
+intentional legacy openings remain unverified. Do not repair these rows
+automatically; identify the affected products/branches with an authorized
+operator, compare against physical counts and source documents, then use
+approved stock-take/adjustment workflows.
+
+## Verification
+
+Command:
+
+```text
+DB_DATABASE=pos_erp_test php artisan test tests/Feature/StockTakeBalanceTest.php tests/Feature/StockReceiptLedgerTest.php tests/Feature/ManualStockReceiveTest.php tests/Feature/DamageStockTest.php tests/Feature/StockAdjustTest.php tests/Feature/StockReceiveBranchScopeTest.php tests/Feature/SerializedInventoryTest.php
+```
+
+Result: 37 passed, 3 failed, 1 skipped. The failures were:
+
+- Combined receipt/take/adjustment test: `CurrentStock::refresh()` queried a
+  nonexistent `id` column on the composite-key table after its HTTP operations.
+- Amount-product stock-take test: response encoded `sell_by_amount` as `1`,
+  while the assertion requires boolean `true`.
+- Damage test expected 404 for POST `/current-stock`; the route returned 405.
+- One second-branch product-scope test was skipped because the seeded
+  organization has no second branch.
+
+Targeted sale command:
+
+```text
+DB_DATABASE=pos_erp_test php artisan test tests/Feature/SalesCartCheckoutStockTest.php --filter='test_checkout_completes_sale_and_deducts_ledger|test_mobile_save_order_deducts_ledger_when_timing_is_order_created'
+```
+
+The POS checkout/deduction test passed. The mobile case did not reach stock
+deduction: checkout returned 422 because its fixture omitted a route required
+by the current mobile workflow.
+
+## Next steps
+
+- Reconcile the historical ledger arithmetic/continuity anomalies and the
+  9 Store balances with no movement history; retain source-document evidence.
+- Correct receipt-journal and stock-chain report UOM conversion with tests.
+- Fix or update the stale test assertions separately, then rerun the complete
+  inventory flow gate.
+- No code changes were made during the initial audit; implementation details
+  from the follow-up are recorded below.
+
+## 2026-12-12 follow-up — Store stock take and UOM valuation
+
+### Store stock-take root cause
+
+The configured local database contains the screenshot organization and products,
+but not a stock-take session matching the screenshot title. Its latest completed
+session has 514 lines per location, no lines marked counted, 124 Store lines
+with a nonzero counted/system delta, and no stock-take ledger entries. Current
+Store balances exist for the matching products, so Store is a supported and
+populated location in this database snapshot.
+
+The backend exposed generic resource writes alongside the intended stock-take
+workflow:
+
+- Generic session create/update accepted `status=completed`, bypassing the
+  completion operation that posts variance transactions.
+- Generic line writes could change `counted_quantity` without setting
+  `is_counted`; completion intentionally ignores lines whose `is_counted` is
+  false.
+
+### Changes
+
+- Generic session updates requesting completion now delegate to the normal
+  stock-take completion path, preserving approval checks, async handling, and
+  ledger posting. Creating a session directly as completed is rejected.
+- Generic line writes that submit a count mark the line counted. Writes to
+  completed sessions/lines and attempts to reopen a completed session are
+  rejected. Line writes also validate the parent session against the active
+  organization/branch and prevent moving a line between sessions.
+- Purchase receipt journal amounts and stock-chain `total_received` now
+  convert base quantity to package quantity using the product UOM factor.
+- Added regressions for Store count posting/current balance, generic completion
+  routing and guards, converted receipt journals, and converted stock-chain
+  totals.
+
+### Verification
+
+`php -l` passed on all changed PHP files; `git diff --check` passed.
+
+Focused run against `pos_erp_test`:
+
+```text
+DB_DATABASE=pos_erp_test php artisan test tests/Feature/StockTakeBalanceTest.php tests/Feature/StockReceiptLedgerTest.php tests/Feature/OperationalAutoJournalTest.php tests/Feature/StockChainReportTest.php --filter='test_generic_stock_take_updates_apply_store_count_through_completion_workflow|test_generic_stock_take_creation_cannot_start_as_completed|test_stock_receipt_crud_store_posts_inventory_ledger|test_stock_receive_posts_inventory_and_ap_journal|test_stock_chain_returns_monetary_totals_and_current_stock'
+```
+
+Result: 5 passed, 35 assertions. The earlier unfiltered inventory run still
+has unrelated stale assertions recorded above.
+
+After adding the organization/branch guard to generic line writes, the two
+focused stock-take regressions were rerun: 2 passed, 17 assertions.
+
+### Remaining
+
+- No live stock or accounting records were changed. Previously completed
+  sessions with unposted counts require an authorized physical/source-document
+  reconciliation; deploy-time code cannot safely infer which old counts are
+  authoritative.
+- Historical ledger arithmetic/continuity anomalies and the nine Store
+  balances without ledger history remain open from the initial audit.
+- No commit or push was made.

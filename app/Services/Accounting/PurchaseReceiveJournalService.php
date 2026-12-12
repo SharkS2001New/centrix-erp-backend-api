@@ -7,6 +7,7 @@ use App\Models\JournalEntry;
 use App\Models\StockReceipt;
 use App\Models\User;
 use App\Services\Erp\CapabilityGate;
+use App\Services\Inventory\StockCostCalculation;
 
 class PurchaseReceiveJournalService
 {
@@ -21,14 +22,18 @@ class PurchaseReceiveJournalService
             return null;
         }
 
+        $orgId = (int) ($receipt->organization_id ?: $user->organization_id);
         $qty = (float) $receipt->units_received;
         $unitCost = (float) ($receipt->cost_price ?? 0);
-        $amount = round($qty * $unitCost, 2);
+        $conversionFactor = StockCostCalculation::conversionFactorForOrganizationProduct(
+            $orgId,
+            (string) $receipt->product_code,
+        );
+        $amount = StockCostCalculation::lineCostFromBaseQuantity($qty, $unitCost, $conversionFactor);
         if ($amount <= 0) {
             return null;
         }
 
-        $orgId = (int) ($receipt->organization_id ?: $user->organization_id);
         $chart = app(StandardChartOfAccounts::class);
         if ($orgId > 0 && ! $chart->isSeeded($orgId)) {
             $organization = \App\Models\Organization::find($orgId);

@@ -3,8 +3,10 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Concerns\ScopesViaParentOrganization;
 use App\Models\StockTakeLine;
+use App\Models\StockTakeSession;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class StockTakeLineController extends BaseResourceController
 {
@@ -18,6 +20,64 @@ class StockTakeLineController extends BaseResourceController
     protected function parentOrganizationScope(): array
     {
         return ['relation' => 'session', 'column' => 'organization_id'];
+    }
+
+    public function store(Request $request)
+    {
+        if ($request->filled('session_id')) {
+            $this->findWritableSession($request, (int) $request->input('session_id'));
+        }
+        $this->markSubmittedCountAsCounted($request);
+
+        return parent::store($request);
+    }
+
+    public function update(Request $request, string $id)
+    {
+        $line = $this->findScopedModel($request, $id);
+        $sessionId = (int) $line->session_id;
+        if ($request->exists('session_id') && (int) $request->input('session_id') !== $sessionId) {
+            throw ValidationException::withMessages([
+                'session_id' => ['A stock-take line cannot be moved to another session.'],
+            ]);
+        }
+        $this->findWritableSession($request, $sessionId);
+        $this->markSubmittedCountAsCounted($request);
+
+        return parent::update($request, $id);
+    }
+
+    private function findWritableSession(Request $request, int $sessionId): StockTakeSession
+    {
+        $query = StockTakeSession::query()->whereKey($sessionId);
+        if ($user = $request->user()) {
+            $organizationId = $this->access()->organizationId($user, $request);
+            if (! $organizationId) {
+                abort(403, 'You do not have access to this stock take.');
+            }
+            $query->where('organization_id', $organizationId);
+        }
+
+        $session = $query->firstOrFail();
+        if ($user) {
+            $this->access()->assertBranchInOrganization($user, (int) $session->branch_id, $request);
+            $this->access()->assertBranchAccess($user, (int) $session->branch_id);
+        }
+
+        if ($session->status === 'completed') {
+            throw ValidationException::withMessages([
+                'session_id' => ['Counts cannot be changed after a stock take is completed.'],
+            ]);
+        }
+
+        return $session;
+    }
+
+    private function markSubmittedCountAsCounted(Request $request): void
+    {
+        if ($request->exists('counted_quantity') && $request->input('counted_quantity') !== null) {
+            $request->merge(['is_counted' => true]);
+        }
     }
 
     public function index(Request $request)

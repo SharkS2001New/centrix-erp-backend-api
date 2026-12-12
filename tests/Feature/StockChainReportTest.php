@@ -19,7 +19,9 @@ class StockChainReportTest extends TestCase
         $user = User::where('username', 'admin')->firstOrFail();
         Sanctum::actingAs($user);
 
-        $product = Product::query()->firstOrFail();
+        $product = Product::query()->with('unit')->firstOrFail();
+        $this->assertNotNull($product->unit);
+        $product->unit->update(['conversion_factor' => 10]);
         $branchId = (int) $user->branch_id;
 
         DB::table('current_stock')->where([
@@ -28,6 +30,7 @@ class StockChainReportTest extends TestCase
         ])->delete();
 
         InventoryTransaction::query()->create([
+            'organization_id' => $user->organization_id,
             'branch_id' => $branchId,
             'product_code' => $product->product_code,
             'stock_location' => 'store',
@@ -69,6 +72,7 @@ class StockChainReportTest extends TestCase
         ]);
 
         InventoryTransaction::query()->create([
+            'organization_id' => $user->organization_id,
             'branch_id' => $branchId,
             'product_code' => $product->product_code,
             'stock_location' => 'shop',
@@ -94,7 +98,7 @@ class StockChainReportTest extends TestCase
             ->firstWhere('product_code', $product->product_code);
 
         $this->assertNotNull($row);
-        $this->assertSame(1000.0, (float) $row['total_received']);
+        $this->assertSame(100.0, (float) $row['total_received']);
         $this->assertSame(50.0, (float) $row['total_sold']);
         $this->assertSame(0.0, (float) $row['current_shop_stock']);
         $this->assertSame(100.0, (float) $row['current_store_stock']);
@@ -126,6 +130,7 @@ class StockChainReportTest extends TestCase
 
         $adjustedAt = now()->subDays(10);
         InventoryTransaction::query()->create([
+            'organization_id' => $user->organization_id,
             'branch_id' => $branchId,
             'product_code' => $productCode,
             'stock_location' => 'store',
@@ -169,6 +174,7 @@ class StockChainReportTest extends TestCase
         $firstReceiveAt = now()->subDays(90);
 
         InventoryTransaction::query()->create([
+            'organization_id' => $user->organization_id,
             'branch_id' => $branchId,
             'product_code' => $product->product_code,
             'stock_location' => 'store',
@@ -184,6 +190,7 @@ class StockChainReportTest extends TestCase
         ]);
 
         InventoryTransaction::query()->create([
+            'organization_id' => $user->organization_id,
             'branch_id' => $branchId,
             'product_code' => $product->product_code,
             'stock_location' => 'store',

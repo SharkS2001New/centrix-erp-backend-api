@@ -70,12 +70,18 @@ class StockChainReportService
                 DB::raw('MAX(it.created_at) AS last_movement_at'),
             ]);
 
+        $receivedCostExpression = StockCostCalculation::costValueSqlExpression(
+            'it.quantity_change',
+            'COALESCE(it.unit_cost, p.last_cost_price, 0)',
+        );
+
         $periodTotalsSub = DB::table('inventory_transactions as it')
             ->join('products as p', function ($join) use ($organizationId) {
                 $join->on('p.product_code', '=', 'it.product_code')
                     ->where('p.organization_id', '=', $organizationId)
                     ->whereNull('p.deleted_at');
             })
+            ->leftJoin('uoms as u', 'u.id', '=', 'p.unit_id')
             ->leftJoin('sale_items as si', function ($join) {
                 $join->on('si.sale_id', '=', 'it.reference_id')
                     ->on('si.product_code', '=', 'it.product_code')
@@ -90,7 +96,7 @@ class StockChainReportService
                 'it.product_code',
                 DB::raw("SUM(CASE
                     WHEN it.transaction_type = 'PURCHASE' AND it.quantity_change > 0
-                    THEN it.quantity_change * COALESCE(it.unit_cost, p.last_cost_price, 0)
+                    THEN {$receivedCostExpression}
                     ELSE 0
                 END) AS total_received"),
                 DB::raw("SUM(CASE
