@@ -120,6 +120,24 @@ Topic: Login failures from Redis maxmemory and Pint security advisory
 - The Docker image, K3s chart defaults, production overlay, and standalone
   environment examples now use the same policy.
 
+## Remaining live Redis exception diagnosis
+
+- A Redis Lua-script exception is not evidence that login bypass is inactive.
+  Laravel Redis cache operations and locks execute Lua scripts. While Redis
+  is at maxmemory, even a script-based lock/add can return
+  `OOM command not allowed`.
+- The application cache now uses the `failover` store, which attempts Redis
+  first and catches a Redis OOM before retrying the database cache. The
+  database-cache test passed with an unavailable Redis port.
+- Direct Redis calls remain only for Redis-specific health/telemetry and
+  Redis-specific operations. They are not used for login credential issuance;
+  authentication already stores throttle counters and challenges in MySQL.
+- Updated queue worker, scheduler, and Reverb chart helpers so those pods no
+  longer override the application to Redis cache/session settings. Queue
+  worker and scheduler queues now default to database. Reverb can continue to
+  lose Redis-specific real-time transport during the incident, but core ERP
+  login/API operations no longer depend on it.
+
 ## Full temporary Redis bypass — 2026-12-13
 
 - The production Helm overlay now sets the API cache, Laravel sessions, and
@@ -147,3 +165,19 @@ Topic: Login failures from Redis maxmemory and Pint security advisory
   dependency until restored.
 - The Helm chart change is not deployed because Helm and cluster tooling/access
   are unavailable in this environment.
+
+## Migration Job PodSecurity fix
+
+- GitHub Actions reported that the restricted namespace policy would reject
+  the migrate container unless it set `allowPrivilegeEscalation=false`,
+  dropped all Linux capabilities, ran as a non-root user, and used a
+  RuntimeDefault seccomp profile.
+- The migration Job template now sets the pod and migrate container to UID/GID
+  33 (`www-data`), with `runAsNonRoot`, `fsGroup=33`,
+  `fsGroupChangePolicy=OnRootMismatch`, dropped capabilities, and
+  `seccompProfile.type=RuntimeDefault`.
+- This is migration-specific; the Apache API Deployment security context was
+  not changed.
+- The chart diff and values YAML passed local whitespace/YAML checks. Kubernetes
+  Helm rendering and live Job logs were unavailable locally because Helm and
+  cluster credentials are not installed in this environment.
