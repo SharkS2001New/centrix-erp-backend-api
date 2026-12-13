@@ -1,7 +1,7 @@
 <?php
 
 return [
-    'default' => env('CACHE_STORE', 'failover'),
+    'default' => env('CACHE_STORE', 'database'),
 
     'organization_ttl' => (int) env('CACHE_ORGANIZATION_TTL', 3600),
 

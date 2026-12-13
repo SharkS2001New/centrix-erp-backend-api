@@ -181,3 +181,15 @@ Topic: Login failures from Redis maxmemory and Pint security advisory
 - The chart diff and values YAML passed local whitespace/YAML checks. Kubernetes
   Helm rendering and live Job logs were unavailable locally because Helm and
   cluster credentials are not installed in this environment.
+
+## No-Redis cache mode
+
+- ERP cache is now database-only. `CACHE_STORE=database` is the default in the
+  application Dockerfile and K3s API, worker, scheduler, and Reverb charts.
+- Redis remains configured only as an optional external connection.
+- ERP Speed Redis telemetry is disabled unless
+  `PLATFORM_SPEED_REDIS_ENABLED=true`; it no longer probes Redis merely because
+  `REDIS_HOST` exists.
+- Login, sessions, queues, cache, and core ERP database operations no longer
+  execute Redis cache Lua or lock scripts. Redis can be unreachable or OOM
+  without blocking these ERP paths.

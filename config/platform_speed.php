@@ -41,6 +41,7 @@ return [
 
     /** Redis key prefix for hot minute buckets. */
     'redis_prefix' => 'platform_speed:',
+    'redis_enabled' => filter_var(env('PLATFORM_SPEED_REDIS_ENABLED', false), FILTER_VALIDATE_BOOL),
 
     'synthetic' => [
         'enabled' => filter_var(env('PLATFORM_SPEED_SYNTHETIC_ENABLED', true), FILTER_VALIDATE_BOOL),

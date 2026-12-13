@@ -318,10 +318,10 @@ class PlatformSpeedMetricsRecorder
         if ($ok !== null) {
             return $ok;
         }
+        if (! filter_var(config('platform_speed.redis_enabled', false), FILTER_VALIDATE_BOOLEAN)) {
+            return $ok = false;
+        }
         try {
-            if (config('cache.default') !== 'redis' && ! env('REDIS_HOST')) {
-                return $ok = false;
-            }
             Redis::connection()->ping();
 
             return $ok = true;
