@@ -6,7 +6,9 @@ use App\Models\Organization;
 use App\Models\PlatformSubscription;
 use App\Models\User;
 use App\Services\Auth\PinLoginService;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\ValidationException;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -14,6 +16,28 @@ use Tests\TestCase;
 class PinLoginTest extends TestCase
 {
     use RefreshesErpDatabase;
+
+    public function test_pin_login_lockout_uses_database_cache_when_default_is_not_database(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        $service = app(PinLoginService::class);
+        $service->assignPin($user, '2580');
+        $lockKey = 'pin-login:lock:'.$user->organization_id.':'.$user->id;
+        Cache::store('database')->forget($lockKey);
+        config(['cache.default' => 'array']);
+        $failures = 0;
+
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            try {
+                $service->assertPinMatches($user, '0000');
+            } catch (ValidationException) {
+                $failures++;
+            }
+        }
+
+        $this->assertSame(5, $failures);
+        $this->assertTrue(Cache::store('database')->has($lockKey));
+    }
 
     public function test_pin_length_is_saved_and_legacy_length_is_recorded_after_login(): void
     {

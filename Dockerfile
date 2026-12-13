@@ -136,8 +136,9 @@ RUN sed -ri -e 's!/var/www/html!${APACHE_DOCUMENT_ROOT}!g' /etc/apache2/sites-av
 ENV LOG_CHANNEL=stderr
 ENV LOG_LEVEL=info
 ENV REDIS_CLIENT=phpredis
-ENV CACHE_STORE=redis
-ENV SESSION_DRIVER=redis
+ENV CACHE_STORE=failover
+ENV SESSION_DRIVER=database
+ENV QUEUE_CONNECTION=database
 # Image build is production-only — PHPUnit/tests never run here (local machine only).
 ENV APP_ENV=production
 ENV APP_DEBUG=false

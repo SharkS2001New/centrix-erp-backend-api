@@ -207,25 +207,25 @@ Route::prefix('v1')->group(function () {
         });
     });
     Route::post('auth/login', [AuthController::class, 'login'])
-        ->middleware('throttle:auth-login');
+        ->middleware('throttle.database:auth-login');
     Route::post('auth/pin-login', [AuthController::class, 'loginWithPin'])
-        ->middleware('throttle:auth-login');
+        ->middleware('throttle.database:auth-login');
     Route::post('auth/passkeys/login/options', [AuthController::class, 'passkeyLoginOptions'])
-        ->middleware('throttle:auth-login');
+        ->middleware('throttle.database:auth-login');
     Route::post('auth/passkeys/login/availability', [AuthController::class, 'passkeyLoginAvailability'])
-        ->middleware('throttle:auth-login');
+        ->middleware('throttle.database:auth-login');
     Route::post('auth/passkeys/login', [AuthController::class, 'passkeyLogin'])
-        ->middleware('throttle:auth-login');
+        ->middleware('throttle.database:auth-login');
     Route::post('auth/2fa/verify', [AuthController::class, 'verifyTwoFactor'])
-        ->middleware('throttle:auth-login');
+        ->middleware('throttle.database:auth-login');
     Route::post('auth/2fa/resend', [AuthController::class, 'resendTwoFactorEmail'])
-        ->middleware('throttle:auth-login');
+        ->middleware('throttle.database:auth-login');
     Route::post('auth/2fa/passkey/options', [AuthController::class, 'passkeyTwoFactorOptions'])
-        ->middleware('throttle:auth-login');
+        ->middleware('throttle.database:auth-login');
     Route::post('auth/2fa/passkey/verify', [AuthController::class, 'passkeyTwoFactorVerify'])
-        ->middleware('throttle:auth-login');
+        ->middleware('throttle.database:auth-login');
     Route::post('auth/logout', [AuthController::class, 'logout'])
-        ->middleware('throttle:auth-login');
+        ->middleware('throttle.database:auth-login');
     Route::post('auth/forgot-password', [AuthController::class, 'forgotPassword'])
         ->middleware('throttle:auth-password');
     Route::post('auth/reset-password', [AuthController::class, 'resetPassword'])
@@ -293,9 +293,9 @@ Route::prefix('v1')->group(function () {
         Route::post('auth/verify-password', [AuthController::class, 'verifyPassword']);
         Route::get('auth/pin-operators', [AuthController::class, 'pinOperators']);
         Route::post('auth/unlock-pin', [AuthController::class, 'unlockPin'])
-            ->middleware('throttle:auth-login');
+            ->middleware('throttle.database:auth-login');
         Route::post('auth/switch-operator', [AuthController::class, 'switchOperator'])
-            ->middleware('throttle:auth-login');
+            ->middleware('throttle.database:auth-login');
         Route::post('auth/me/pin', [AuthController::class, 'updateMyPin']);
 
         Route::prefix('driving-school')->middleware('erp.module:driving')->group(function () {

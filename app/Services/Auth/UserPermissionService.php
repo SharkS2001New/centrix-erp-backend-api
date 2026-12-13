@@ -14,6 +14,7 @@ use App\Services\Platform\OrganizationLicenseService;
 use App\Services\Platform\PackageFeatureCatalog;
 use App\Support\SalesOrderQueuePermissions;
 use App\Support\ShopDebtorsPermissions;
+use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -31,14 +32,14 @@ class UserPermissionService
     }
 
     /** @return list<int> */
-    public function rolePermissionIds(?int $roleId): array
+    public function rolePermissionIds(?int $roleId, ?Repository $cache = null): array
     {
         if (! $roleId) {
             return [];
         }
 
-        return $this->rememberRequest('role_permission_ids.'.$roleId, function () use ($roleId) {
-            return Cache::remember(
+        return $this->rememberRequest('role_permission_ids.'.$roleId, function () use ($roleId, $cache) {
+            return ($cache ?? Cache::store())->remember(
                 'role_permission_ids:'.$roleId,
                 300,
                 fn () => DB::table('role_permissions')
@@ -52,22 +53,22 @@ class UserPermissionService
     }
 
     /** @return list<int> */
-    public function grantIds(int $userId): array
+    public function grantIds(int $userId, ?Repository $cache = null): array
     {
-        return $this->overrideIds($userId, 'grant');
+        return $this->overrideIds($userId, 'grant', $cache);
     }
 
     /** @return list<int> */
-    public function denyIds(int $userId): array
+    public function denyIds(int $userId, ?Repository $cache = null): array
     {
-        return $this->overrideIds($userId, 'deny');
+        return $this->overrideIds($userId, 'deny', $cache);
     }
 
     /** @return list<int> */
-    protected function overrideIds(int $userId, string $effect): array
+    protected function overrideIds(int $userId, string $effect, ?Repository $cache = null): array
     {
-        return $this->rememberRequest('user_permission_overrides.'.$userId.'.'.$effect, function () use ($userId, $effect) {
-            return Cache::remember(
+        return $this->rememberRequest('user_permission_overrides.'.$userId.'.'.$effect, function () use ($userId, $effect, $cache) {
+            return ($cache ?? Cache::store())->remember(
                 'user_permission_overrides:'.$userId.':'.$effect,
                 120,
                 fn () => DB::table('user_permission_overrides')
@@ -82,12 +83,12 @@ class UserPermissionService
     }
 
     /** @return list<int> */
-    public function roleAssignedPermissionIds(User $user): array
+    public function roleAssignedPermissionIds(User $user, ?Repository $cache = null): array
     {
-        return $this->rememberRequest('role_assigned_permission_ids.'.$user->id, function () use ($user) {
-            $roleIds = collect($this->rolePermissionIds($user->role_id));
-            $grants = collect($this->grantIds((int) $user->id));
-            $denies = collect($this->denyIds((int) $user->id));
+        return $this->rememberRequest('role_assigned_permission_ids.'.$user->id, function () use ($user, $cache) {
+            $roleIds = collect($this->rolePermissionIds($user->role_id, $cache));
+            $grants = collect($this->grantIds((int) $user->id, $cache));
+            $denies = collect($this->denyIds((int) $user->id, $cache));
 
             return $roleIds
                 ->merge($grants)
@@ -100,18 +101,18 @@ class UserPermissionService
     }
 
     /** @return list<int> */
-    public function effectivePermissionIds(User $user): array
+    public function effectivePermissionIds(User $user, ?Repository $cache = null): array
     {
-        return $this->rememberRequest('effective_permission_ids.'.$user->id, function () use ($user) {
+        return $this->rememberRequest('effective_permission_ids.'.$user->id, function () use ($user, $cache) {
             // Platform super-admins bypass RBAC. Org admins (`is_admin`) do not — their
             // feature access comes from the role matrix (plus Administration auto-grants).
             if ($user->is_super_admin) {
                 return $this->catalog()->allIds();
             }
 
-            $roleIds = collect($this->rolePermissionIds($user->role_id));
-            $grants = collect($this->grantIds((int) $user->id));
-            $denies = collect($this->denyIds((int) $user->id));
+            $roleIds = collect($this->rolePermissionIds($user->role_id, $cache));
+            $grants = collect($this->grantIds((int) $user->id, $cache));
+            $denies = collect($this->denyIds((int) $user->id, $cache));
 
             return $roleIds
                 ->merge($grants)
@@ -160,6 +161,7 @@ class UserPermissionService
         string $permissionCode,
         ?CapabilityGate $gate = null,
         bool $allowMobileCardOverride = true,
+        ?Repository $cache = null,
     ): bool
     {
         if ($user->is_super_admin) {
@@ -176,14 +178,14 @@ class UserPermissionService
             return $this->permissionAllowedByGate($user, $permissionCode, $gate);
         }
 
-        if ($this->hasDirectPermission($user, $permissionCode)) {
+        if ($this->hasDirectPermission($user, $permissionCode, $cache)) {
             return $this->permissionAllowedByGate($user, $permissionCode, $gate);
         }
 
         foreach (config('permission_aliases', []) as $capability => $capabilityAliases) {
             if (
                 in_array($permissionCode, $capabilityAliases, true)
-                && $this->hasDirectPermission($user, (string) $capability)
+                && $this->hasDirectPermission($user, (string) $capability, $cache)
             ) {
                 return $this->permissionAllowedByGate($user, $permissionCode, $gate);
             }
@@ -191,14 +193,14 @@ class UserPermissionService
 
         if (
             preg_match('/^shop_debtors\.(unpaid|partial|paid)\.view$/', $permissionCode, $matches) === 1
-            && $this->hasLegacyShopDebtorsGrant($user, (string) $matches[1])
+            && $this->hasLegacyShopDebtorsGrant($user, (string) $matches[1], $cache)
         ) {
             return $this->permissionAllowedByGate($user, $permissionCode, $gate);
         }
 
         if (
             preg_match('/^sales\.order_queue_.+\.view$/', $permissionCode) === 1
-            && $this->hasDirectPermission($user, 'sales.orders.view')
+            && $this->hasDirectPermission($user, 'sales.orders.view', $cache)
         ) {
             return $this->permissionAllowedByGate($user, 'sales.orders.view', $gate);
         }
@@ -206,7 +208,7 @@ class UserPermissionService
         $aliases = config('permission_aliases', []);
 
         foreach ($aliases[$permissionCode] ?? [] as $aliasCode) {
-            if ($this->hasDirectPermission($user, $aliasCode)) {
+            if ($this->hasDirectPermission($user, $aliasCode, $cache)) {
                 return $this->permissionAllowedByGate($user, $aliasCode, $gate);
             }
         }
@@ -572,7 +574,7 @@ class UserPermissionService
         return $this->hasRoleAssignedPermission($user, 'sales.discounts.give');
     }
 
-    protected function hasDirectPermission(User $user, string $permissionCode): bool
+    protected function hasDirectPermission(User $user, string $permissionCode, ?Repository $cache = null): bool
     {
         // Route through byCode() rather than idByCode() so the model is cached.
         // The gated call site (permissionAllowedByGate -> catalog->byCode) hits
@@ -583,10 +585,10 @@ class UserPermissionService
             return false;
         }
 
-        return in_array((int) $permission->id, $this->effectivePermissionIds($user), true);
+        return in_array((int) $permission->id, $this->effectivePermissionIds($user, $cache), true);
     }
 
-    protected function hasLegacyShopDebtorsGrant(User $user, string $bucket): bool
+    protected function hasLegacyShopDebtorsGrant(User $user, string $bucket, ?Repository $cache = null): bool
     {
         $bucket = ShopDebtorsPermissions::normalizeBucket($bucket);
         $legacyCodes = [
@@ -598,7 +600,7 @@ class UserPermissionService
         ];
 
         foreach (array_unique($legacyCodes) as $code) {
-            if ($this->hasDirectPermission($user, $code)) {
+            if ($this->hasDirectPermission($user, $code, $cache)) {
                 return true;
             }
         }

@@ -42,6 +42,7 @@ return Application::configure(basePath: dirname(__DIR__))
             return null;
         });
         $middleware->alias([
+            'throttle.database' => \App\Http\Middleware\DatabaseAuthThrottleRequests::class,
             'erp.module' => \App\Http\Middleware\EnsureErpModule::class,
             'erp.module_any' => \App\Http\Middleware\EnsureAnyErpModule::class,
             'erp.till_float' => \App\Http\Middleware\EnsureTillFloatWorkflowEnabled::class,

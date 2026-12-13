@@ -11,6 +11,7 @@ use App\Services\Auth\TwoFactorService;
 use App\Services\Erp\CapabilityGate;
 use App\Services\Erp\IndustryRegistry;
 use App\Services\Platform\PlatformMailSettingsResolver;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 
@@ -629,7 +630,11 @@ class AuthSessionService
             return;
         }
 
-        if ($this->permissions->hasPermission($user, 'pos.terminal.view')) {
+        if ($this->permissions->hasPermission(
+            $user,
+            'pos.terminal.view',
+            cache: Cache::store('database'),
+        )) {
             return;
         }
 

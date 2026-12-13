@@ -220,7 +220,7 @@ class PasskeyService
         );
 
         $token = Str::random(64);
-        Cache::put($this->loginCacheKey($token), [
+        AuthChallengeCache::put($this->loginCacheKey($token), [
             'options' => $this->serialize($options),
             'hint_user_id' => (int) $user->id,
         ], now()->addMinutes(10));
@@ -265,7 +265,7 @@ class PasskeyService
         );
 
         $token = Str::random(64);
-        Cache::put($this->unlockCacheKey($token), [
+        AuthChallengeCache::put($this->unlockCacheKey($token), [
             'options' => $this->serialize($options),
             'user_id' => (int) $user->id,
         ], now()->addMinutes(10));
@@ -278,7 +278,7 @@ class PasskeyService
 
     public function completeUnlockAssertion(User $user, string $challengeToken, array $credentialJson): void
     {
-        $cached = Cache::pull($this->unlockCacheKey($challengeToken));
+        $cached = AuthChallengeCache::pull($this->unlockCacheKey($challengeToken));
         if (! is_array($cached) || (int) ($cached['user_id'] ?? 0) !== (int) $user->id) {
             throw ValidationException::withMessages([
                 'credential' => ['Passkey unlock expired. Try again.'],
@@ -315,7 +315,7 @@ class PasskeyService
      */
     public function completeLogin(string $challengeToken, array $credentialJson): array
     {
-        $cached = Cache::pull($this->loginCacheKey($challengeToken));
+        $cached = AuthChallengeCache::pull($this->loginCacheKey($challengeToken));
         if (! is_array($cached)) {
             throw ValidationException::withMessages([
                 'credential' => ['Passkey sign-in expired. Try again.'],
@@ -417,7 +417,7 @@ class PasskeyService
         );
 
         $token = Str::random(64);
-        Cache::put($this->mfaPasskeyCacheKey($token), [
+        AuthChallengeCache::put($this->mfaPasskeyCacheKey($token), [
             'mfa_challenge_token' => $mfaChallengeToken,
             'options' => $this->serialize($options),
             'user_id' => $userId,
@@ -434,7 +434,7 @@ class PasskeyService
      */
     public function completeTwoFactorAssertion(string $passkeyChallengeToken, array $credentialJson): array
     {
-        $cached = Cache::pull($this->mfaPasskeyCacheKey($passkeyChallengeToken));
+        $cached = AuthChallengeCache::pull($this->mfaPasskeyCacheKey($passkeyChallengeToken));
         if (! is_array($cached)) {
             throw ValidationException::withMessages([
                 'credential' => ['Passkey verification expired. Try again.'],

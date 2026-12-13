@@ -2,8 +2,8 @@
 
 namespace App\Services\Auth;
 
-use App\Models\PersonalAccessToken;
 use App\Models\Organization;
+use App\Models\PersonalAccessToken;
 use App\Models\User;
 use App\Services\Erp\IndustryRegistry;
 use Illuminate\Support\Facades\Cache;
@@ -273,7 +273,7 @@ class PinLoginService
 
     protected function assertNotLocked(User $user, string $field): void
     {
-        $until = Cache::get($this->lockCacheKey($user));
+        $until = Cache::store('database')->get($this->lockCacheKey($user));
         if (! $until) {
             return;
         }
@@ -287,18 +287,18 @@ class PinLoginService
     protected function recordFailure(User $user): void
     {
         $key = $this->failCacheKey($user);
-        $attempts = (int) Cache::get($key, 0) + 1;
-        Cache::put($key, $attempts, self::LOCK_SECONDS);
+        $attempts = (int) Cache::store('database')->get($key, 0) + 1;
+        Cache::store('database')->put($key, $attempts, self::LOCK_SECONDS);
         if ($attempts >= self::MAX_ATTEMPTS) {
-            Cache::put($this->lockCacheKey($user), time() + self::LOCK_SECONDS, self::LOCK_SECONDS);
-            Cache::forget($key);
+            Cache::store('database')->put($this->lockCacheKey($user), time() + self::LOCK_SECONDS, self::LOCK_SECONDS);
+            Cache::store('database')->forget($key);
         }
     }
 
     protected function clearFailures(User $user): void
     {
-        Cache::forget($this->failCacheKey($user));
-        Cache::forget($this->lockCacheKey($user));
+        Cache::store('database')->forget($this->failCacheKey($user));
+        Cache::store('database')->forget($this->lockCacheKey($user));
     }
 
     protected function failCacheKey(User $user): string

@@ -1,9 +1,7 @@
 <?php
 
-use Illuminate\Support\Str;
-
 return [
-    'default' => env('CACHE_STORE', 'database'),
+    'default' => env('CACHE_STORE', 'failover'),
 
     'organization_ttl' => (int) env('CACHE_ORGANIZATION_TTL', 3600),
 
@@ -20,6 +18,13 @@ return [
     'mobile_today_orders_ttl' => (int) env('CACHE_MOBILE_TODAY_ORDERS_TTL', 45),
 
     'stores' => [
+        'failover' => [
+            'driver' => 'failover',
+            'stores' => [
+                'redis',
+                'database',
+            ],
+        ],
         'array' => [
             'driver' => 'array',
             'serialize' => false,
