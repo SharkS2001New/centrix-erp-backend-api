@@ -23,7 +23,7 @@ class AsMobilePosModeTest extends TestCase
             'as_mobile_show_order_items_by_line' => true,
         ]));
         self::assertSame('line_items', OrganizationPlatformConfigService::resolveAsMobilePosMode([]));
-        self::assertSame('modern', OrganizationPlatformConfigService::resolveAsMobilePosMode([
+        self::assertSame('line_items', OrganizationPlatformConfigService::resolveAsMobilePosMode([
             'as_mobile_show_order_items_by_line' => false,
         ]));
     }

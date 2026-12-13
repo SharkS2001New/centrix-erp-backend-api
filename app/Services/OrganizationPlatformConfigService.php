@@ -24,9 +24,7 @@ class OrganizationPlatformConfigService
             return 'legacy';
         }
 
-        return (bool) ($sales['as_mobile_show_order_items_by_line'] ?? true)
-            ? 'line_items'
-            : 'modern';
+        return 'line_items';
     }
 
     /** @return list<string> */
@@ -135,6 +133,9 @@ class OrganizationPlatformConfigService
                 $nextSales[$key] = $salesPlatform[$key];
             }
         }
+
+        // Sold-order line items are mandatory for every organization.
+        $nextSales['as_mobile_show_order_items_by_line'] = true;
 
         if (array_key_exists('as_mobile_pos_mode', $salesPlatform)) {
             $nextSales['as_mobile_legacy_pos_mode'] = $salesPlatform['as_mobile_pos_mode'] === 'legacy';
@@ -905,7 +906,7 @@ class OrganizationPlatformConfigService
             'as_mobile_allow_price_update' => (bool) ($sales['as_mobile_allow_price_update'] ?? false),
             'as_mobile_pos_mode' => self::resolveAsMobilePosMode($sales),
             'as_mobile_legacy_pos_mode' => (bool) ($sales['as_mobile_legacy_pos_mode'] ?? false),
-            'as_mobile_show_order_items_by_line' => (bool) ($sales['as_mobile_show_order_items_by_line'] ?? true),
+            'as_mobile_show_order_items_by_line' => true,
             'as_mobile_post_login_screen' => in_array(
                 (string) ($sales['as_mobile_post_login_screen'] ?? 'module_home'),
                 ['module_home', 'operations_dashboard'],

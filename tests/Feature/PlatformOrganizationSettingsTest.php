@@ -418,7 +418,7 @@ class PlatformOrganizationSettingsTest extends TestCase
             ->assertJsonPath('sales_platform.as_mobile_home_cards.my_intermediary_sales', false)
             ->assertJsonPath('sales_platform.as_mobile_auto_generate_product_code', false)
             ->assertJsonPath('sales_platform.as_mobile_legacy_pos_mode', true)
-            ->assertJsonPath('sales_platform.as_mobile_show_order_items_by_line', false)
+            ->assertJsonPath('sales_platform.as_mobile_show_order_items_by_line', true)
             ->assertJsonPath('sales_platform.as_mobile_allow_org_switch', true)
             ->assertJsonPath('sales_platform.as_mobile_show_images', true)
             ->assertJsonPath('sales_platform.require_product_images', true)
@@ -434,7 +434,7 @@ class PlatformOrganizationSettingsTest extends TestCase
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['my_intermediary_sales'] ?? true));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_auto_generate_product_code'] ?? true));
         $this->assertTrue((bool) ($org->module_settings['sales']['as_mobile_legacy_pos_mode'] ?? false));
-        $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_show_order_items_by_line'] ?? true));
+        $this->assertTrue((bool) ($org->module_settings['sales']['as_mobile_show_order_items_by_line'] ?? false));
         $this->assertTrue((bool) ($org->module_settings['sales']['as_mobile_allow_org_switch'] ?? false));
         $this->assertTrue((bool) ($org->module_settings['sales']['require_product_images'] ?? false));
         $this->assertSame(
@@ -452,7 +452,7 @@ class PlatformOrganizationSettingsTest extends TestCase
             ->assertOk()
             ->assertJsonPath('as_mobile_auto_generate_product_code', false)
             ->assertJsonPath('module_settings.sales.as_mobile_legacy_pos_mode', true)
-            ->assertJsonPath('module_settings.sales.as_mobile_show_order_items_by_line', false);
+            ->assertJsonPath('module_settings.sales.as_mobile_show_order_items_by_line', true);
 
         Sanctum::actingAs(User::where('username', 'superadmin')->firstOrFail());
         $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
