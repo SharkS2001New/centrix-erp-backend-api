@@ -193,3 +193,13 @@ Topic: Login failures from Redis maxmemory and Pint security advisory
 - Login, sessions, queues, cache, and core ERP database operations no longer
   execute Redis cache Lua or lock scripts. Redis can be unreachable or OOM
   without blocking these ERP paths.
+
+## Redis-primary cache restoration
+
+- Restored Redis as the primary Laravel cache tier. The default cache is now
+  `failover`, with `redis` attempted first and `database` used if Redis is
+  unavailable or rejects writes such as under `maxmemory`.
+- API, queue worker, scheduler, Reverb, Docker, environment examples, and Helm
+  chart cache settings now use `failover`.
+- Sessions and queues remain database-backed; this is a cache-policy
+  restoration, not a restoration of Redis sessions or Redis queues.
