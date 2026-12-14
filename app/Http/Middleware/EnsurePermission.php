@@ -4,6 +4,8 @@ namespace App\Http\Middleware;
 
 use App\Services\Auth\UserPermissionService;
 use App\Services\Erp\ErpContext;
+use App\Services\Auth\UserLoginChannelService;
+use App\Support\SanctumTokenResolver;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -26,6 +28,22 @@ class EnsurePermission
         foreach ($codes as $code) {
             if ($service->hasPermission($user, $code, $gate)) {
                 return $next($request);
+            }
+            $mobileCardPermission = match ($code) {
+                'catalogue.products.create' => 'centrix_as_mobile.products_card.create',
+                'catalogue.products.edit' => 'centrix_as_mobile.products_card.edit',
+                'catalogue.products.delete' => 'centrix_as_mobile.products_card.delete',
+                default => null,
+            };
+            if ($mobileCardPermission !== null) {
+                $token = SanctumTokenResolver::fromRequest($request);
+                if (
+                    $token !== null
+                    && $token->login_channel === UserLoginChannelService::CENTRIX_AS_MOBILE
+                    && $service->hasPermission($user, $mobileCardPermission, $gate)
+                ) {
+                    return $next($request);
+                }
             }
         }
 

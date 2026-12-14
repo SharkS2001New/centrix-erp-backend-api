@@ -273,13 +273,14 @@ class MobileSalesWritePolicyTest extends TestCase
         $permissionIds = Permission::query()
             ->whereIn('permission_code', [
                 'centrix_as_mobile.app.access',
+                'centrix_as_mobile.products_card.create',
                 'centrix_as_mobile.products_card.edit',
                 'centrix_as_mobile.stock_card.edit',
             ])
             ->pluck('id')
             ->map(fn ($id) => (int) $id)
             ->all();
-        $this->assertCount(3, $permissionIds);
+        $this->assertCount(4, $permissionIds);
         foreach ($permissionIds as $permissionId) {
             DB::table('role_permissions')->insert([
                 'role_id' => $role->id,
@@ -315,6 +316,10 @@ class MobileSalesWritePolicyTest extends TestCase
             ->postJson('/api/v1/inventory/adjust', [])
             ->assertUnprocessable();
 
+        $this->withToken($mobileToken->plainTextToken)
+            ->postJson('/api/v1/products', [])
+            ->assertUnprocessable();
+
         $backofficeToken = $user->createToken('BACKOFFICE_CARD_EDIT', ['*']);
         $backofficeToken->accessToken->forceFill([
             'organization_id' => $user->organization_id,
@@ -324,6 +329,10 @@ class MobileSalesWritePolicyTest extends TestCase
             ->putJson("/api/v1/products/{$product->product_code}", [
                 'product_name' => 'Backoffice still requires ERP permission',
             ])
+            ->assertForbidden();
+
+        $this->withToken($backofficeToken->plainTextToken)
+            ->postJson('/api/v1/products', [])
             ->assertForbidden();
     }
 

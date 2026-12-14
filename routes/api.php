@@ -1596,13 +1596,13 @@ Route::prefix('v1')->group(function () {
             Route::get('products/group-counts', [ProductController::class, 'groupCounts'])
                 ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view']);
             Route::get('products/generate-code', [ProductController::class, 'generateCode'])
-                ->middleware(['erp.permission:products.manage']);
+                ->middleware(['erp.permission:products.manage|catalogue.products.create']);
             Route::get('product-styles/options', [ProductStyleController::class, 'options'])
                 ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|products.manage']);
             Route::get('product-styles', [ProductStyleController::class, 'index'])
                 ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|products.manage']);
             Route::post('product-styles', [ProductStyleController::class, 'store'])
-                ->middleware(['erp.permission:products.manage']);
+                ->middleware(['erp.permission:products.manage|catalogue.products.create']);
             Route::get('product-styles/{styleCode}', [ProductStyleController::class, 'show'])
                 ->where('styleCode', '[A-Za-z0-9\-_]+')
                 ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|products.manage']);
@@ -1611,13 +1611,13 @@ Route::prefix('v1')->group(function () {
                 ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|products.manage']);
             Route::post('product-styles/{styleCode}/sizes', [ProductStyleController::class, 'addSize'])
                 ->where('styleCode', '[A-Za-z0-9\-_]+')
-                ->middleware(['erp.permission:products.manage']);
+                ->middleware(['erp.permission:products.manage|catalogue.products.edit']);
             Route::put('product-styles/{styleCode}', [ProductStyleController::class, 'update'])
                 ->where('styleCode', '[A-Za-z0-9\-_]+')
-                ->middleware(['erp.permission:products.manage']);
+                ->middleware(['erp.permission:products.manage|catalogue.products.edit']);
             Route::delete('product-styles/{styleCode}', [ProductStyleController::class, 'destroy'])
                 ->where('styleCode', '[A-Za-z0-9\-_]+')
-                ->middleware(['erp.permission:products.manage']);
+                ->middleware(['erp.permission:products.manage|catalogue.products.delete']);
             Route::post('products/assign-unassigned-branch', [BranchStockTransferController::class, 'assignUnassignedProducts'])
                 ->middleware(['erp.permission:products.manage']);
             Route::post('products/import-batch', [ProductImportController::class, 'store'])
@@ -1629,14 +1629,16 @@ Route::prefix('v1')->group(function () {
             Route::get('products/{product}/image/file', [ProductController::class, 'imageFile'])
                 ->middleware(['erp.permission:catalogue.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|hotel_bar_pos.terminal.view']);
             Route::post('products/{product}/image', [ProductController::class, 'uploadImage'])
-                ->middleware(['erp.permission:products.manage']);
+                ->middleware(['erp.permission:products.manage|catalogue.products.edit']);
             Route::post('products/{product}/image/from-url', [ProductController::class, 'importImageFromUrl'])
-                ->middleware(['erp.permission:products.manage']);
+                ->middleware(['erp.permission:products.manage|catalogue.products.edit']);
             Route::delete('products/{product}/image', [ProductController::class, 'deleteImage'])
-                ->middleware(['erp.permission:products.manage']);
+                ->middleware(['erp.permission:products.manage|catalogue.products.edit']);
             Route::apiResource('products', ProductController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view'])
-                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage']);
+                ->middlewareFor(['store'], ['erp.permission:products.manage|catalogue.products.create'])
+                ->middlewareFor(['update'], ['erp.permission:products.manage|catalogue.products.edit'])
+                ->middlewareFor(['destroy'], ['erp.permission:products.manage|catalogue.products.delete']);
             Route::post('products/{productCode}/serialized-stock/reconcile', [SerializedInventoryController::class, 'reconcile'])
                 ->middleware('erp.permission:products.manage');
             Route::apiResource('retail-package-settings', RetailPackageSettingController::class)
