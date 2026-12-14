@@ -276,4 +276,91 @@ class StockChainReportTest extends TestCase
         );
         $this->assertSame(25.0, (float) $row['total_received']);
     }
+
+    public function test_stock_chain_date_window_is_inclusive_at_both_day_boundaries(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+
+        $branchId = (int) $user->branch_id;
+        $productCode = 'CHAIN-BOUNDARY-'.uniqid();
+
+        // conversion_factor = 1 so total_received = qty x unit_cost (no base-unit
+        // scaling), keeping the window assertion independent of UoM cost math.
+        $unitId = Product::query()->value('unit_id');
+        DB::table('uoms')->where('id', $unitId)->update(['conversion_factor' => 1]);
+
+        DB::table('products')->insert([
+            'organization_id' => $user->organization_id,
+            'subcategory_id' => Product::query()->value('subcategory_id'),
+            'product_code' => $productCode,
+            'product_name' => 'Chain Boundary Test',
+            'unit_id' => $unitId,
+            'unit_price' => 100,
+            'last_cost_price' => 10,
+            'is_active' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $from = now()->subDays(3)->toDateString();
+        $to = now()->subDays(1)->toDateString();
+
+        // Three receipts: first instant of $from, last second of $to (both must be
+        // counted), and midnight of the day after $to (must be excluded).
+        foreach ([
+            [$from.' 00:00:00', 10],
+            [$to.' 23:59:59', 20],
+            [now()->toDateString().' 00:00:00', 40], // day after $to
+        ] as $index => [$createdAt, $qty]) {
+            InventoryTransaction::query()->forceCreate([
+                'organization_id' => $user->organization_id,
+                'branch_id' => $branchId,
+                'product_code' => $productCode,
+                'stock_location' => 'store',
+                'transaction_type' => 'PURCHASE',
+                'reference_type' => 'manual',
+                'reference_id' => 500 + $index,
+                'quantity_change' => $qty,
+                'quantity_before' => 0,
+                'quantity_after' => $qty,
+                'unit_cost' => 1,
+                'created_by' => $user->id,
+                'created_at' => $createdAt,
+            ]);
+        }
+
+        $row = collect(
+            $this->getJson("/api/v1/reports/stock-chain?branch_id={$branchId}&from_date={$from}&to_date={$to}&q={$productCode}")
+                ->assertOk()
+                ->json('data') ?? [],
+        )->firstWhere('product_code', $productCode);
+
+        $this->assertNotNull($row);
+        // Only the 00:00:00-of-$from and 23:59:59-of-$to receipts fall in the window;
+        // the day-after-$to receipt is excluded. total_received = (10 + 20) * cost 1
+        // at conversion_factor 1.
+        $this->assertSame(30.0, (float) $row['total_received']);
+        $this->assertSame(
+            $from,
+            substr((string) $row['first_received_at'], 0, 10),
+        );
+        $this->assertSame(
+            $to,
+            substr((string) $row['last_movement_at'], 0, 10),
+        );
+    }
+
+    public function test_stock_chain_accepts_non_strict_date_input_without_error(): void
+    {
+        // A time-bearing from_date must not 500 the endpoint: the service falls back
+        // to the legacy whereDate() path for any non Y-m-d input.
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+
+        $branchId = (int) $user->branch_id;
+
+        $this->getJson("/api/v1/reports/stock-chain?branch_id={$branchId}&from_date=2026-01-01%2015:00:00&to_date=2026-12-31")
+            ->assertOk();
+    }
 }
