@@ -1739,12 +1739,19 @@ class ReportController extends Controller
     public function eodReport(Request $request)
     {
         $data = $request->validate([
-            'sale_date' => 'required_without:sale_month|date',
-            'sale_month' => 'required_without:sale_date|date_format:Y-m',
+            'sale_date' => 'nullable|date',
+            'sale_month' => 'nullable|date_format:Y-m',
+            'from_date' => 'nullable|date',
+            'to_date' => 'nullable|required_with:from_date|date|after_or_equal:from_date',
             'branch_id' => 'nullable|integer',
             'cashier_id' => 'nullable|integer',
             'float_session_id' => 'nullable|integer',
         ]);
+        if (empty($data['sale_date']) && empty($data['sale_month']) && empty($data['from_date'])) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'sale_date' => 'A sale date, month, or date range is required.',
+            ]);
+        }
 
         $access = app(UserAccessService::class);
         $orgId = $access->organizationId($request->user(), $request);
@@ -1773,7 +1780,12 @@ class ReportController extends Controller
         }
 
         $isMonthly = ! empty($data['sale_month']);
-        if ($isMonthly) {
+        $isRange = ! empty($data['from_date']);
+        if ($isRange) {
+            $periodStart = Carbon::parse($data['from_date'])->startOfDay();
+            $periodEnd = Carbon::parse($data['to_date'])->endOfDay();
+            $date = $periodStart->toDateString();
+        } elseif ($isMonthly) {
             $periodStart = Carbon::parse($data['sale_month'].'-01')->startOfDay();
             $periodEnd = $periodStart->copy()->endOfMonth()->endOfDay();
             $date = $periodStart->toDateString();

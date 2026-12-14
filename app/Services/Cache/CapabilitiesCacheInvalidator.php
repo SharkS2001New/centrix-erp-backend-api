@@ -4,6 +4,8 @@ namespace App\Services\Cache;
 
 use App\Models\Role;
 use App\Models\User;
+use App\Models\UserMembership;
+use App\Services\Auth\UserPermissionService;
 
 class CapabilitiesCacheInvalidator
 {
@@ -23,6 +25,8 @@ class CapabilitiesCacheInvalidator
 
     public static function forRole(Role $role): void
     {
+        app(UserPermissionService::class)->forgetRolePermissionCache((int) $role->id);
+
         $orgIds = User::query()
             ->where('role_id', $role->id)
             ->distinct()
@@ -31,7 +35,7 @@ class CapabilitiesCacheInvalidator
             ->map(fn ($id) => (int) $id)
             ->all();
 
-        $membershipOrgIds = \App\Models\UserMembership::query()
+        $membershipOrgIds = UserMembership::query()
             ->where('role_id', $role->id)
             ->distinct()
             ->pluck('organization_id')
