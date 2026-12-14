@@ -89,6 +89,8 @@ class IntermediarySettlementController extends Controller
             $lifetimeRetail = (float) ($lifetime->retail_sales_total ?? 0);
             $lifetimeWholesale = (float) ($lifetime->wholesale_total ?? 0);
             $lifetimePaid = (float) ($paid->lifetime_amount ?? 0);
+            $periodPaid = (float) ($paid->period_amount ?? 0);
+            $amountDueForPeriod = max(0.0, $wholesale - $periodPaid);
 
             return [
                 'user_id' => (int) $user->id,
@@ -106,7 +108,7 @@ class IntermediarySettlementController extends Controller
                 'period_remittances' => round((float) ($paid->period_amount ?? 0), 2),
                 'lifetime_wholesale_total' => round($lifetimeWholesale, 2),
                 'lifetime_remittances' => round($lifetimePaid, 2),
-                'amount_due' => round($lifetimeWholesale - $lifetimePaid, 2),
+                'amount_due' => round($amountDueForPeriod, 2),
                 'estimated_sale_count' => (int) ($period->estimated_sale_count ?? 0),
                 'held_quantity' => round((float) ($held->held_quantity ?? 0), 4),
                 'held_stock_value' => round((float) ($held->held_stock_value ?? 0), 2),
