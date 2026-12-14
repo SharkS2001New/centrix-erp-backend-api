@@ -69,6 +69,12 @@ class StockReceiptLotService
             return;
         }
 
+        if ($transaction->reference_type === 'adjustment' && $change < 0) {
+            $this->deductFefo($transaction, abs($change));
+
+            return;
+        }
+
         if ($this->hasBatchMetadata($source)) {
             $this->deductByBatch(
                 $transaction,
@@ -186,8 +192,7 @@ class StockReceiptLotService
         InventoryTransaction $transaction,
         int $sourceTransactionId,
         float $quantity,
-    ): void
-    {
+    ): void {
         $allocations = InventoryTransactionLotAllocation::query()
             ->where('inventory_transaction_id', $sourceTransactionId)
             ->where('quantity_change', '<', 0)

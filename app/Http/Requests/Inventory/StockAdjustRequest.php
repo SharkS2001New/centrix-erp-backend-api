@@ -43,8 +43,14 @@ class StockAdjustRequest extends FormRequest
         ];
 
         if ($this->batchTrackingEnabled() && app(ProductBatchTracking::class)->requiredForRequest($this)) {
-            $rules['batch_no'] = 'required|string|max:100';
-            $rules['expiry_date'] = 'required|date_format:Y-m-d';
+            $quantityChange = (float) $this->input('quantity_change', 0);
+            if ($quantityChange >= 0) {
+                $rules['batch_no'] = 'required|string|max:100';
+                $rules['expiry_date'] = 'required|date_format:Y-m-d';
+            } else {
+                $rules['batch_no'] = 'nullable|string|max:100';
+                $rules['expiry_date'] = 'nullable|date_format:Y-m-d';
+            }
         }
 
         return $rules;

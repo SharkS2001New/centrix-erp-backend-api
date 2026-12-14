@@ -3,8 +3,11 @@
 namespace Tests\Feature;
 
 use App\Models\CurrentStock;
+use App\Models\Organization;
 use App\Models\Product;
+use App\Models\StockReceipt;
 use App\Models\User;
+use App\Services\Erp\ErpContext;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -61,6 +64,49 @@ class StockAdjustTest extends TestCase
         ])->assertCreated();
 
         $this->assertEquals($before - 2, $this->onHandShop());
+    }
+
+    public function test_negative_adjustment_reduction_does_not_require_matching_entered_batch(): void
+    {
+        $org = Organization::findOrFail((int) $this->user->organization_id);
+        $settings = is_array($org->module_settings) ? $org->module_settings : [];
+        $inventory = is_array($settings['inventory'] ?? null) ? $settings['inventory'] : [];
+        $inventory['enable_receive_batch_tracking'] = true;
+        $settings['inventory'] = $inventory;
+        $org->forceFill(['module_settings' => $settings])->save();
+        app(ErpContext::class)->forgetOrganizationCache((int) $org->id);
+
+        $product = Product::query()
+            ->where('organization_id', $this->user->organization_id)
+            ->where('product_code', $this->productCode)
+            ->firstOrFail();
+        $product->update(['track_batch_expiry' => true]);
+
+        $this->postJson('/api/v1/inventory/receive', [
+            'branch_id' => $this->user->branch_id,
+            'product_code' => $this->productCode,
+            'units_received' => 3,
+            'cost_price' => 100,
+            'stock_location' => 'shop',
+            'invoice_number' => 'LOT-ADJ-TEST',
+            'batch_no' => 'LOT-A',
+            'expiry_date' => '2027-06-30',
+        ])->assertCreated();
+
+        $before = $this->onHandShop();
+
+        $this->postJson('/api/v1/inventory/adjust', [
+            'branch_id' => $this->user->branch_id,
+            'product_code' => $this->productCode,
+            'stock_location' => 'shop',
+            'quantity_change' => -1,
+            'notes' => 'Product edit reconciliation',
+            'batch_no' => '00100',
+            'expiry_date' => '2026-06-11',
+        ])->assertCreated();
+
+        $this->assertEquals($before - 1, $this->onHandShop());
+        $this->assertTrue(StockReceipt::where('batch_no', 'LOT-A')->exists());
     }
 
     protected function onHandShop(): float
