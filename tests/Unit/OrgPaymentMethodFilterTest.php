@@ -21,6 +21,7 @@ class OrgPaymentMethodFilterTest extends TestCase
             $this->method('CREDIT', 'Credit'),
             $this->method('VOUCHER', 'Voucher'),
             $this->method('POINTS', 'Points'),
+            $this->method('MOBILE_MONEY', 'Mobile Money'),
         ]);
 
         $sales = [
@@ -36,7 +37,10 @@ class OrgPaymentMethodFilterTest extends TestCase
             'include_credit' => true,
         ])->pluck('method_code')->all();
 
-        $this->assertSame(['CASH', 'MPESA', 'EQUITY', 'CHEQUE', 'CREDIT'], $codes);
+        $this->assertSame(
+            ['CASH', 'MPESA', 'EQUITY', 'CHEQUE', 'CREDIT', 'MOBILE_MONEY'],
+            $codes,
+        );
     }
 
     public function test_platform_gates_can_disable_mpesa_and_equity(): void

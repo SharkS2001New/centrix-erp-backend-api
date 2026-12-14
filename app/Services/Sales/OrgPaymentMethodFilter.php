@@ -114,8 +114,12 @@ class OrgPaymentMethodFilter
                     return $flags['other_bank'];
                 }
 
-                // Card / Voucher / Points / custom — not Recording payments fields.
-                return false;
+                // Card, voucher, and points are catalog-only methods. Unknown/custom
+                // methods are valid recording tenders once enabled by the organization.
+                if (in_array($code, ['CARD', 'VOUCHER', 'POINTS'], true)) {
+                    return false;
+                }
+                return true;
             })
             ->values();
 
