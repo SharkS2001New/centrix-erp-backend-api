@@ -1868,6 +1868,25 @@ class ReportController extends Controller
         $lineDiscounts = (float) ($lineAgg->line_discounts ?? 0);
         $itemsSold = (float) ($lineAgg->items_sold ?? 0);
 
+        $cogsQuery = CentrixSalesScope::excludeLegacyMaterialized(
+            DB::table('sale_items as si')
+                ->join('sales as s', 'si.sale_id', '=', 's.id')
+                ->join('products as p', function ($join) {
+                    $join->on('p.product_code', '=', 'si.product_code')
+                        ->on('p.organization_id', '=', 's.organization_id');
+                })
+                ->join('uoms as uom', 'uom.id', '=', 'p.unit_id')
+                ->whereIn('s.status', $metricStatuses)
+                ->where('s.archived', 0)
+                ->when($cashierId, fn ($q) => $q->where('s.cashier_id', $cashierId))
+                ->when($floatSessionId, fn ($q) => $q->where('s.float_session_id', $floatSessionId)),
+            's',
+        );
+        $this->applySalesTenantScope($cogsQuery, $orgId, $branchId, 's');
+        EffectiveSaleDate::applyFromToDateFilter($cogsQuery, $periodStartDate, $periodEndDate, 's');
+        $cogsExpression = $this->soldLineCogsSumSql();
+        $cogs = (float) (clone $cogsQuery)->selectRaw("COALESCE(SUM({$cogsExpression}), 0) as cogs")->value('cogs');
+
         // Subquery instead of plucking every sale id into PHP (was O(n) memory + two whereIn scans).
         $saleIdSub = (clone $salesBase)->select('id');
         $refunds = (float) DB::table('returns')->whereIn('sale_id', $saleIdSub)->sum('amount');
@@ -1876,7 +1895,7 @@ class ReportController extends Controller
             ->where('status', 'cancelled');
         $this->applySalesTenantScope($voidedQuery, $orgId, $branchId);
         $voidedQuery->when($cashierId, fn ($q) => $q->where('cashier_id', $cashierId));
-        if ($isMonthly) {
+        if ($isMonthly || $isRange) {
             $voidedQuery->whereBetween('cancelled_at', [$periodStart, $periodEnd]);
         } else {
             $voidedQuery->whereDate('cancelled_at', $date);
@@ -1893,6 +1912,7 @@ class ReportController extends Controller
         // Gross / net sales = SUM(order_total). Top-ups and returns already revise
         // order_total on edit — keep returns as an informational figure only.
         $netSales = round($gross, 2);
+        $grossProfit = round($netSales - $cogs, 2);
         $grossSalesExVat = max(0, round($gross - $totalVat, 2));
         $netSalesExVat = max(0, round($netSales - $totalVat, 2));
 
@@ -1907,8 +1927,8 @@ class ReportController extends Controller
         // row-identical to the previous whereDate() when the supplied value is already the
         // canonical Y-m-d string; otherwise fall back to whereDate() to preserve behaviour.
         $dailyDateIsCanonical = ! $isMonthly && $date === $periodStartDate;
-        $applyDailyDate = function ($query) use ($isMonthly, $dailyDateIsCanonical, $periodStartDate, $periodEndDate, $date): void {
-            if ($isMonthly) {
+        $applyDailyDate = function ($query) use ($isMonthly, $isRange, $dailyDateIsCanonical, $periodStartDate, $periodEndDate, $date): void {
+            if ($isMonthly || $isRange) {
                 $query->whereBetween('tfs.session_date', [$periodStartDate, $periodEndDate]);
             } elseif ($dailyDateIsCanonical) {
                 // Equality keeps idx_session_date usable; DATE(session_date) forces a scan.
@@ -2227,7 +2247,7 @@ class ReportController extends Controller
                 ->whereIn('cashier_id', $cashierIds);
             if ($floatSessionId) {
                 $floatBatch->where('id', $floatSessionId);
-            } elseif ($isMonthly) {
+            } elseif ($isMonthly || $isRange) {
                 $floatBatch->whereBetween('session_date', [$periodStartDate, $periodEndDate]);
             } else {
                 $floatBatch->whereDate('session_date', $date);
@@ -2246,7 +2266,7 @@ class ReportController extends Controller
                 ->whereIn('tfs.cashier_id', $cashierIds);
             if ($floatSessionId) {
                 $debtorBatch->where('tfs.id', $floatSessionId);
-            } elseif ($isMonthly) {
+            } elseif ($isMonthly || $isRange) {
                 $debtorBatch->whereBetween('tfs.session_date', [$periodStartDate, $periodEndDate]);
             } else {
                 $debtorBatch->whereDate('tfs.session_date', $date);
@@ -2317,7 +2337,7 @@ class ReportController extends Controller
             ->when($cashierId, fn ($q) => $q->where('tfs.cashier_id', $cashierId))
             ->when($floatSessionId, fn ($q) => $q->where('tfs.id', $floatSessionId));
         $this->applyBranchTenantScope($sessionExpenseQ, $orgId, $branchId, 'tfs.branch_id');
-        if ($isMonthly) {
+        if ($isMonthly || $isRange) {
             $sessionExpenseQ->whereBetween('tfs.session_date', [$periodStartDate, $periodEndDate]);
         } else {
             $sessionExpenseQ->whereDate('tfs.session_date', $date);
@@ -2339,7 +2359,7 @@ class ReportController extends Controller
                 $branchId,
                 'e.branch_id',
             );
-            if ($isMonthly) {
+            if ($isMonthly || $isRange) {
                 $branchOnlyExpenseQ->whereBetween('e.expense_date', [
                     $periodStartDate,
                     $periodEndDate,
@@ -2442,7 +2462,7 @@ class ReportController extends Controller
             $creditPaymentsQuery->where('cip.organization_id', $orgId);
         }
         $this->applyBranchTenantScope($creditPaymentsQuery, $orgId, $branchId, 'ci.branch_id');
-        if ($isMonthly) {
+        if ($isMonthly || $isRange) {
             $creditPaymentsQuery->whereBetween('cip.date_paid', [$periodStartDate, $periodEndDate]);
         } else {
             $creditPaymentsQuery->whereDate('cip.date_paid', $date);
@@ -2457,7 +2477,7 @@ class ReportController extends Controller
             ->when($floatSessionId, fn ($q) => $q->where('tfs.id', $floatSessionId));
         $tillMetrics->applyDebtorCollectionFilter($paidDebtorsQuery);
         $this->applyBranchTenantScope($paidDebtorsQuery, $orgId, $branchId, 'tfs.branch_id');
-        if ($isMonthly) {
+        if ($isMonthly || $isRange) {
             $paidDebtorsQuery->whereBetween('tfs.session_date', [$periodStartDate, $periodEndDate]);
         } else {
             $paidDebtorsQuery->whereDate('tfs.session_date', $date);
@@ -2486,7 +2506,7 @@ class ReportController extends Controller
         $netPosition = $expectedNetSales;
 
         $dailyBreakdown = null;
-        if ($isMonthly) {
+        if ($isMonthly || $isRange) {
             $dailyBreakdown = CentrixSalesScope::excludeLegacyMaterialized(
                 DB::table('sales')
                     ->whereIn('status', $metricStatuses)
@@ -2552,6 +2572,8 @@ class ReportController extends Controller
                 'net_sales' => $netSales,
                 'net_sales_ex_vat' => $netSalesExVat,
                 'total_vat' => $totalVat,
+                'cogs' => round($cogs, 2),
+                'gross_profit' => $grossProfit,
                 'opening_float' => $openingFloat,
                 'net_sales_minus_float' => $netSalesMinusFloat,
                 'expected_net_sales' => $expectedNetSales,

@@ -42,7 +42,7 @@ class IntermediarySettlementController extends Controller
             ]);
         }
 
-        $canManage = $this->allocations->canPerformIntermediaryAction($actor, 'view');
+        $canManage = $this->allocations->canManageAllocations($actor);
         $branchId = $this->resolveBranchId($actor, $filters['branch_id'] ?? null, $request);
         $userId = isset($filters['user_id']) ? (int) $filters['user_id'] : null;
         if (! $canManage && $userId !== null && $userId !== (int) $actor->id) {
@@ -157,7 +157,7 @@ class IntermediarySettlementController extends Controller
             ]);
         }
 
-        $canManage = $this->allocations->canPerformIntermediaryAction($actor, 'view');
+        $canManage = $this->allocations->canManageAllocations($actor);
         $userId = (int) $filters['user_id'];
         if (! $canManage && $userId !== (int) $actor->id) {
             abort(403, 'You can only view your own intermediary statement.');
@@ -614,7 +614,7 @@ class IntermediarySettlementController extends Controller
             'to_date' => ['nullable', 'date_format:Y-m-d'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
         ]);
-        $canManage = $this->allocations->canPerformIntermediaryAction($actor, 'view');
+        $canManage = $this->allocations->canManageAllocations($actor);
         $branchId = $this->resolveBranchId($actor, $filters['branch_id'] ?? null, $request);
         $userId = isset($filters['user_id']) ? (int) $filters['user_id'] : null;
         if (! $canManage && $userId !== null && $userId !== (int) $actor->id) {
@@ -670,7 +670,7 @@ class IntermediarySettlementController extends Controller
     {
         $actor = $request->user();
         $this->allocations->assertEnabled($actor);
-        abort_unless($this->allocations->canPerformIntermediaryAction($actor, 'edit'), 403);
+        abort_unless($this->allocations->canManageAllocations($actor), 403);
         $data = $request->validate([
             'branch_id' => ['required', 'integer', 'min:1'],
             'user_id' => ['required', 'integer', 'min:1'],
