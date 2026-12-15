@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\CreditNote;
+use App\Models\CustomerReturn;
 use App\Models\KraResponse;
 use App\Models\Organization;
 use App\Models\Product;
@@ -198,6 +199,30 @@ class CreditNoteReturnTest extends TestCase
 
         $this->assertSame('CN-0001', $service->nextCreditNoteNo((int) $orgB->id));
         $this->assertSame('CN-0002', $service->nextCreditNoteNo((int) $orgA->id));
+    }
+
+    public function test_credit_note_creation_is_idempotent_for_the_same_return(): void
+    {
+        $return = CustomerReturn::create([
+            'return_no' => 'RET-CN-IDEMPOTENT',
+            'return_seq' => 9876,
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'return_date' => now()->toDateString(),
+            'refund_method' => 'CASH',
+            'reason' => 'Customer Rejected',
+            'status' => 'approved',
+            'total_amount' => 100,
+            'returned_by' => $this->user->id,
+            'return_kind' => 'credit_note',
+        ]);
+        $service = app(\App\Services\Sales\CreditNoteService::class);
+
+        $first = $service->createForReturn($return, $this->user, []);
+        $second = $service->createForReturn($return->fresh(), $this->user, []);
+
+        $this->assertSame($first->id, $second->id);
+        $this->assertSame(1, CreditNote::query()->where('customer_return_id', $return->id)->count());
     }
 
     public function test_approve_return_queues_kra_credit_when_agent_offline(): void

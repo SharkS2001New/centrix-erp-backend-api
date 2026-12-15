@@ -17,6 +17,7 @@ use App\Services\Kra\KraRefundReasonMapper;
 use App\Services\Kra\KraTraderInvoiceAllocator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 
 class CreditNoteService
@@ -26,6 +27,7 @@ class CreditNoteService
         $last = CreditNote::query()
             ->where('organization_id', $organizationId)
             ->orderByDesc('id')
+            ->lockForUpdate()
             ->value('credit_note_no');
 
         $next = 1;
@@ -54,14 +56,36 @@ class CreditNoteService
         if (CreditNote::query()
             ->where('organization_id', $organizationId)
             ->where('credit_note_no', $creditNoteNo)
-            ->exists()) {
+            ->lockForUpdate()
+            ->first(['id'])) {
             return true;
         }
 
-        return CreditNote::query()
+        if (! $this->hasGlobalCreditNoteNumberUnique()) {
+            return false;
+        }
+
+        return (bool) CreditNote::query()
             ->where('credit_note_no', $creditNoteNo)
             ->where('organization_id', '!=', $organizationId)
-            ->exists();
+            ->lockForUpdate()
+            ->first(['id']);
+    }
+
+    protected function hasGlobalCreditNoteNumberUnique(): bool
+    {
+        if (! Schema::hasTable('credit_notes')) {
+            return false;
+        }
+
+        foreach (Schema::getIndexes('credit_notes') as $index) {
+            if (($index['unique'] ?? false) === true
+                && ($index['columns'] ?? []) === ['credit_note_no']) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -79,10 +103,21 @@ class CreditNoteService
     ): CreditNote {
         $return->loadMissing(['lines.product.vat', 'sale', 'customer']);
 
+        $organizationId = (int) $user->organization_id;
+        Organization::query()->whereKey($organizationId)->lockForUpdate()->firstOrFail();
+
+        $existing = CreditNote::query()
+            ->where('customer_return_id', $return->id)
+            ->lockForUpdate()
+            ->first();
+        if ($existing) {
+            return $existing;
+        }
+
         $creditNote = CreditNote::create([
-            'credit_note_no' => $this->nextCreditNoteNo((int) $user->organization_id),
+            'credit_note_no' => $this->nextCreditNoteNo($organizationId),
             'customer_return_id' => $return->id,
-            'organization_id' => $user->organization_id,
+            'organization_id' => $organizationId,
             'branch_id' => $return->branch_id,
             'sale_id' => $return->sale_id,
             'customer_num' => $return->customer_num,
