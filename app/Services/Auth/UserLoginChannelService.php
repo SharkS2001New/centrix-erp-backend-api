@@ -223,6 +223,19 @@ class UserLoginChannelService
     }
 
     /**
+     * Centrix AS Mobile app issues client ids prefixed with ASMOBILE_ or
+     * CentrixERPAsmobileapp (the PWA, including -ios / -android).
+     * Older builds still posted login_channel=mobile — treat those as CentrixAsMobile.
+     */
+    public static function isCentrixAsMobileClientId(?string $clientId): bool
+    {
+        $clientId = strtoupper(trim((string) $clientId));
+
+        return str_starts_with($clientId, 'ASMOBILE_')
+            || str_starts_with($clientId, 'CENTRIXERPASMOBILEAPP');
+    }
+
+    /**
      * Centrix AS Mobile app issues client_id values prefixed with ASMOBILE_.
      * Older builds still posted login_channel=mobile — treat those as CentrixAsMobile.
      */
@@ -232,7 +245,7 @@ class UserLoginChannelService
         if (
             $channel === self::MOBILE
             && is_string($clientId)
-            && str_starts_with(strtoupper($clientId), 'ASMOBILE_')
+            && self::isCentrixAsMobileClientId($clientId)
         ) {
             return self::CENTRIX_AS_MOBILE;
         }

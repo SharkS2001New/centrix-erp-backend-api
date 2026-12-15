@@ -18,7 +18,10 @@ class WorkspaceSessionLabel
         $computerId = is_string($computerId) ? trim($computerId) : '';
 
         // Centrix AS Mobile app client ids — even if an older build stored a wrong channel.
-        if ($computerId !== '' && str_starts_with(strtoupper($computerId), 'ASMOBILE_')) {
+        if ($computerId !== '' && (
+            str_starts_with(strtoupper($computerId), 'ASMOBILE_')
+            || str_starts_with(strtoupper($computerId), 'CENTRIXERPASMOBILEAPP')
+        )) {
             return 'CentrixAsMobile';
         }
 

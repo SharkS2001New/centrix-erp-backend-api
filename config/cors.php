@@ -7,7 +7,10 @@ return [
         'trim',
         array_merge(
             explode(',', (string) config('security.cors_allowed_origins', 'http://localhost:3000')),
-            ['https://centrixerpwebsite.alpacke-tech.workers.dev'],
+            [
+                'https://centrixerpwebsite.alpacke-tech.workers.dev',
+                'https://mobileapp.centrixerp.co.ke',
+            ],
         ),
     )))),
     'allowed_origins_patterns' => [
