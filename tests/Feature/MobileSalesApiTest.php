@@ -2173,6 +2173,13 @@ class MobileSalesApiTest extends TestCase
             $otherRep->id,
             collect($managerCashiers)->pluck('id')->map(fn ($id) => (int) $id)->all(),
         );
+        $otherRep->load('role');
+        $listedOtherRep = collect($managerCashiers)
+            ->firstWhere('id', $otherRep->id);
+        $this->assertSame(
+            $otherRep->role?->role_name,
+            $listedOtherRep['role_name'] ?? null,
+        );
     }
 
     public function test_mobile_delivery_orders_are_cashier_scoped_with_manager_filtering(): void

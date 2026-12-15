@@ -66,6 +66,7 @@ class ReportController extends Controller
         abort_unless($orgId, 403);
 
         $query = User::query()
+            ->with('role:id,role_name')
             ->whereNull('deleted_at')
             ->where('organization_id', $orgId);
 
@@ -102,11 +103,16 @@ class ReportController extends Controller
         if ($request->filled('id')) {
             $row = (clone $query)
                 ->where('id', (int) $request->input('id'))
-                ->first(['id', 'full_name', 'username']);
+                ->first(['id', 'full_name', 'username', 'role_id']);
 
             abort_unless($row, 404);
 
-            return response()->json($row);
+            return response()->json([
+                'id' => (int) $row->id,
+                'full_name' => $row->full_name,
+                'username' => $row->username,
+                'role_name' => $row->role?->role_name,
+            ]);
         }
 
         // Create-order / POS / mobile-sales permission holders only (not stock/HR-only).
@@ -128,7 +134,13 @@ class ReportController extends Controller
             ->orderByRaw('CASE WHEN full_name IS NULL OR full_name = ? THEN 1 ELSE 0 END', [''])
             ->orderBy('full_name')
             ->orderBy('username')
-            ->paginate($perPage, ['id', 'full_name', 'username'], 'page', $page);
+            ->paginate($perPage, ['id', 'full_name', 'username', 'role_id'], 'page', $page)
+            ->through(fn (User $user) => [
+                'id' => (int) $user->id,
+                'full_name' => $user->full_name,
+                'username' => $user->username,
+                'role_name' => $user->role?->role_name,
+            ]);
 
         return response()->json($paginator->toArray());
     }

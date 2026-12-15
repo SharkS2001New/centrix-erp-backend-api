@@ -123,7 +123,7 @@ class BranchStockTransferTest extends TestCase
             'username' => 'branch_transfer_'.uniqid(),
             'password' => Hash::make('password'),
             'full_name' => 'Branch Transfer User',
-            'access_scope' => 'org',
+            'access_scope' => 'branch',
             'login_channels' => ['backoffice'],
             'is_active' => true,
         ]);
@@ -136,6 +136,15 @@ class BranchStockTransferTest extends TestCase
         );
 
         Sanctum::actingAs($user);
+        $this->postJson('/api/v1/inventory/branch-transfer', [
+            'from_branch_id' => $toBranch->id,
+            'to_branch_id' => $fromBranch->id,
+            'product_code' => $product->product_code,
+            'quantity' => 1,
+            'from_location' => 'store',
+            'to_location' => 'store',
+        ])->assertForbidden();
+
         $this->postJson('/api/v1/inventory/branch-transfer', [
             'from_branch_id' => $fromBranch->id,
             'to_branch_id' => $toBranch->id,

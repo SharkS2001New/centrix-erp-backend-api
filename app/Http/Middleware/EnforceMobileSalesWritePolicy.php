@@ -164,6 +164,16 @@ class EnforceMobileSalesWritePolicy
     protected function actionForRequest(Request $request, string $path): string
     {
         if (
+            $this->isSafeMethod($request)
+            && (
+                $path === 'inventory/branch-transfer/branches'
+                || ($path === 'products' && $request->boolean('for_branch_transfer'))
+            )
+        ) {
+            return 'create';
+        }
+
+        if (
             preg_match('#^inventory/stock-take/[^/]+/(?:initialize|save-counts|serial-variances|resolve-missing-serials|complete)$#', $path) === 1
             || preg_match('#^sales/rep-stock-allocations/(?:transfer|serialized-release|[^/]+/release)$#', $path) === 1
             || preg_match('#^sales/delivery-orders/[^/]+/process$#', $path) === 1
@@ -309,6 +319,14 @@ class EnforceMobileSalesWritePolicy
         }
 
         // POS product listing bypasses products card permission check when for_pos is set
+        if (
+            $path === 'products'
+            && $this->isSafeMethod($request)
+            && $request->boolean('for_branch_transfer')
+        ) {
+            return ['stock'];
+        }
+
         if ($path === 'products' && $this->isSafeMethod($request) && $request->query('for_pos')) {
             return null;
         }

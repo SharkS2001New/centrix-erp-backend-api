@@ -64,6 +64,24 @@ class BranchStockTransferController extends Controller
         ]);
     }
 
+    public function branches(Request $request)
+    {
+        $user = $request->user();
+        $access = app(UserAccessService::class);
+        $organizationId = $access->organizationId($user, $request);
+        if (! $organizationId || (! $access->isOrgWide($user) && $access->branchId($user) === null)) {
+            abort(403, 'A branch assignment is required to transfer stock between branches.');
+        }
+
+        return response()->json([
+            'data' => Branch::query()
+                ->where('organization_id', $organizationId)
+                ->where('is_active', true)
+                ->orderBy('branch_name')
+                ->get(['id', 'branch_name']),
+        ]);
+    }
+
     public function store(BranchStockTransferRequest $request)
     {
         $data = $request->validated();
@@ -372,8 +390,16 @@ class BranchStockTransferController extends Controller
             throw new InvalidArgumentException('Both branches must belong to your organization.');
         }
 
-        app(UserAccessService::class)->assertBranchAccess($user, $fromBranchId, 'You do not have access to the source branch.');
-        app(UserAccessService::class)->assertBranchAccess($user, $toBranchId, 'You do not have access to the destination branch.');
+        $access = app(UserAccessService::class);
+        $limitedBranchId = $access->branchId($user);
+        if ($limitedBranchId !== null) {
+            if ($fromBranchId !== $limitedBranchId) {
+                abort(403, 'You can only transfer stock from your assigned branch.');
+            }
+        } else {
+            $access->assertBranchAccess($user, $fromBranchId, 'You do not have access to the source branch.');
+            $access->assertBranchAccess($user, $toBranchId, 'You do not have access to the destination branch.');
+        }
 
         $allowBelowStock = $this->organizationAllowsBelowStock((int) $user->organization_id);
         $unitCost = app(\App\Services\Inventory\StockValuationService::class)

@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Http\Middleware\EnsureOrganizationLicenseActive;
+use App\Models\Branch;
+use App\Models\CurrentStock;
 use App\Models\Organization;
 use App\Models\PaymentMethod;
 use App\Models\Permission;
@@ -104,6 +106,89 @@ class MobileSalesWritePolicyTest extends TestCase
         $this->withToken($token)
             ->postJson('/api/v1/inventory/receive', [])
             ->assertForbidden();
+    }
+
+    public function test_mobile_stock_create_permission_can_load_transfer_branches_and_products(): void
+    {
+        $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::findOrFail($admin->organization_id);
+        $destination = Branch::query()->create([
+            'organization_id' => $organization->id,
+            'branch_code' => 'MBT'.substr(uniqid(), -6),
+            'branch_name' => 'Mobile Transfer Destination',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $organization->forceFill([
+            'enabled_modules' => ModuleRegistry::cascade([
+                'sales' => true,
+                'inventory' => true,
+            ]),
+        ])->save();
+        app(OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $organization->id);
+
+        PermissionMatrixService::ensure();
+        $permission = Permission::query()
+            ->where('permission_code', 'centrix_as_mobile.stock_card.create')
+            ->firstOrFail();
+        $role = Role::query()->create([
+            'role_name' => 'Mobile Stock Transfer '.uniqid(),
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => $permission->id,
+        ]);
+        $user = User::query()->create([
+            'organization_id' => $organization->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $role->id,
+            'username' => 'mobile_stock_transfer_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Mobile Stock Transfer User',
+            'is_admin' => false,
+            'is_active' => true,
+            'access_scope' => 'branch',
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+        $issued = $user->createToken('MOBILE_STOCK_TRANSFER', ['*']);
+        $issued->accessToken->forceFill([
+            'organization_id' => $user->organization_id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+        $token = $issued->plainTextToken;
+
+        $this->withToken($token)
+            ->getJson('/api/v1/inventory/branch-transfer/branches')
+            ->assertOk()
+            ->assertJsonStructure(['data' => [['id', 'branch_name']]]);
+
+        $this->withToken($token)
+            ->getJson('/api/v1/products?for_branch_transfer=1&fields=lean')
+            ->assertOk()
+            ->assertJsonStructure(['data']);
+
+        $product = Product::query()
+            ->where('organization_id', $organization->id)
+            ->firstOrFail();
+        CurrentStock::updateOrCreate(
+            ['product_code' => $product->product_code, 'branch_id' => $admin->branch_id],
+            ['shop_quantity' => 0, 'store_quantity' => 10],
+        );
+        $this->withToken($token)
+            ->postJson('/api/v1/inventory/branch-transfer', [
+                'from_branch_id' => $admin->branch_id,
+                'to_branch_id' => $destination->id,
+                'product_code' => $product->product_code,
+                'quantity' => 1,
+                'from_location' => 'store',
+                'to_location' => 'store',
+            ])
+            ->assertCreated();
     }
 
     public function test_orders_card_create_permission_allows_mobile_cart_checkout_routes(): void
