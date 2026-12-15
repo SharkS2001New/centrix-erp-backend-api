@@ -552,7 +552,14 @@ class PlatformPaybillLicenceService
                 ]);
             }
 
-            $checkout = $this->startRenewalCheckout($org);
+            $subscription = PlatformSubscription::query()
+                ->with('plan')
+                ->where('organization_id', $org->id)
+                ->first();
+            $checkout = $subscription
+                && ($subscription->is_trial || $subscription->status === 'trialing')
+                ? $this->startInitialCheckoutForTrial($org, $subscription)
+                : $this->startRenewalCheckout($org);
             $payment = PlatformLicencePayment::query()->create([
                 'organization_id' => $org->id,
                 'mpesa_transaction_id' => 'MANUAL-'.Str::uuid(),
@@ -567,6 +574,33 @@ class PlatformPaybillLicenceService
 
             return $this->applyCredit($payment, $org, (float) $checkout->amount, (int) $checkout->id);
         });
+    }
+
+    protected function startInitialCheckoutForTrial(
+        Organization $org,
+        PlatformSubscription $subscription,
+    ): PlatformLicenceCheckout {
+        $plan = $subscription->plan;
+        if (! $plan) {
+            throw ValidationException::withMessages([
+                'billing' => ['The trial subscription does not have a plan.'],
+            ]);
+        }
+
+        $billingCycle = app(OrganizationLicenseService::class)->billingCycle($subscription);
+        $billing = $billingCycle === 'yearly'
+            ? (strtolower((string) $plan->yearly_billing) === 'installments'
+                ? 'installment'
+                : 'yearly')
+            : 'monthly';
+
+        return $this->startCheckout(
+            $org,
+            $plan,
+            $billingCycle === 'yearly' ? 12 : 1,
+            null,
+            $billing,
+        );
     }
 
     protected function creditTokensFromBalance(PlatformLicencePayment $payment, PlatformLicenceBalance $balanceRow, float $moneyBalance): PlatformLicencePayment

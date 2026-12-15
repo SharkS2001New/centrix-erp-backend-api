@@ -179,6 +179,30 @@ class PlatformPaybillLicenceTest extends TestCase
         $this->assertSame('2027-01-06', $payment->coverage_period_end->toDateString());
     }
 
+    public function test_manual_payment_converts_trial_subscription_to_active(): void
+    {
+        [$org] = $this->seedLicensedOrg('MANUALTRIAL', '0712000192', '2026-10-07');
+
+        Sanctum::actingAs(User::query()->where('username', 'superadmin')->firstOrFail());
+        $this->postJson('/api/v1/admin/platform-licence-payments/manual', [
+            'organization_id' => $org->id,
+            'reference' => 'OFFLINE-TRIAL-192',
+            'note' => 'First payment',
+        ])
+            ->assertCreated()
+            ->assertJsonPath('data.status', 'applied')
+            ->assertJsonPath('data.product', 'monthly')
+            ->assertJsonPath('data.match_method', 'manual_admin');
+
+        $subscription = PlatformSubscription::query()
+            ->where('organization_id', $org->id)
+            ->firstOrFail();
+        $this->assertSame('active', $subscription->status);
+        $this->assertFalse((bool) $subscription->is_trial);
+        $this->assertNull($subscription->trial_ends_at);
+        $this->assertSame('2026-11-07', $subscription->current_period_end?->toDateString());
+    }
+
     public function test_yearly_one_time_checkout_charges_annual_price_and_keeps_agreed_renewal(): void
     {
         [$org, $plan] = $this->seedLicensedOrg('ANNUALONCE', '0712000120', '2026-09-01');
