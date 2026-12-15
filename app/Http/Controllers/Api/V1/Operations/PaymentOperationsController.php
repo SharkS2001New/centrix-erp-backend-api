@@ -23,6 +23,8 @@ class PaymentOperationsController extends Controller
             'amount' => 'required_without:payments|numeric|min:0.01',
             'reference_number' => 'nullable|string',
             'float_session_id' => 'nullable|integer',
+            'store_overpayment_as_credit' => 'nullable|boolean',
+            'apply_customer_credit' => 'nullable|boolean',
             'payments' => 'required_without:payment_method_id|array|min:1',
             'payments.*.payment_method_id' => 'required|integer',
             'payments.*.amount' => 'required|numeric|min:0.01',
@@ -47,10 +49,22 @@ class PaymentOperationsController extends Controller
                 ];
             }, $data['payments']);
 
-            $sale = $allocator->allocateMany($sale, $payments, $user);
+            $sale = $allocator->allocateMany(
+                $sale,
+                $payments,
+                $user,
+                (bool) ($data['store_overpayment_as_credit'] ?? false),
+                (bool) ($data['apply_customer_credit'] ?? false),
+            );
         } else {
             $data['received_by'] = $user->id;
-            $sale = $allocator->allocate($sale, $data, $user);
+            $sale = $allocator->allocate(
+                $sale,
+                $data,
+                $user,
+                (bool) ($data['store_overpayment_as_credit'] ?? false),
+                (bool) ($data['apply_customer_credit'] ?? false),
+            );
         }
 
         return response()->json($sale);

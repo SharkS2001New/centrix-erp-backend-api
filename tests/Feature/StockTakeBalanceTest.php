@@ -13,7 +13,9 @@ use App\Models\StockTakeSession;
 use App\Models\User;
 use App\Models\Uom;
 use App\Services\Catalog\ProductStyleCatalogueService;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -183,7 +185,16 @@ class StockTakeBalanceTest extends TestCase
         $this->postJson("/api/v1/inventory/stock-take/{$session->id}/save-counts", [
             'lines' => $countLines,
         ])->assertOk()->assertJsonPath('updated', 2);
+
+        $productReads = 0;
+        DB::listen(function (QueryExecuted $query) use (&$productReads): void {
+            if (preg_match('/^\s*select\b/i', $query->sql) &&
+                preg_match('/\bfrom\s+[`"]?products[`"]?\b/i', $query->sql)) {
+                $productReads++;
+            }
+        });
         $this->postJson("/api/v1/inventory/stock-take/{$session->id}/complete")->assertOk();
+        $this->assertLessThanOrEqual(2, $productReads);
 
         foreach ($products->values() as $index => $product) {
             $stock = CurrentStock::query()

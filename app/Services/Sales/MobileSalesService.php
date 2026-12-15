@@ -1715,27 +1715,27 @@ class MobileSalesService
         }
 
         $amount = round((float) ($data['amount'] ?? 0), 2);
-        $allowPartial = filter_var(
-            $salesSettings['allow_credit_pay_now'] ?? false,
+        $applyCustomerCredit = filter_var(
+            $data['apply_customer_credit'] ?? false,
             FILTER_VALIDATE_BOOLEAN,
         );
-        $balanceDue = max(0, round((float) $sale->order_total - (float) $sale->amount_paid, 2));
-
-        if (! $allowPartial && $amount + 0.01 < $balanceDue) {
-            throw ValidationException::withMessages([
-                'amount' => ['Enter the full amount due, or enable partial payments in sales settings.'],
-            ]);
-        }
+        $storeOverpaymentAsCredit = filter_var(
+            $data['store_overpayment_as_credit'] ?? false,
+            FILTER_VALIDATE_BOOLEAN,
+        );
+        $payment = [
+            'payment_method_id' => (int) ($data['payment_method_id'] ?? 0),
+            'amount' => $amount,
+            'reference_number' => $data['reference_number'] ?? null,
+            'received_by' => $user->id,
+        ];
 
         return app(SalePaymentAllocationService::class)->allocate(
             $sale,
-            [
-                'payment_method_id' => (int) $data['payment_method_id'],
-                'amount' => $amount,
-                'reference_number' => $data['reference_number'] ?? null,
-                'received_by' => $user->id,
-            ],
+            $payment,
             $user,
+            $storeOverpaymentAsCredit,
+            $applyCustomerCredit,
         );
     }
 

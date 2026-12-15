@@ -758,6 +758,239 @@ class MobileSalesApiTest extends TestCase
         $this->assertEquals(0, (float) ($sale['amount_paid'] ?? -1));
     }
 
+    public function test_as_mobile_new_order_pending_mode_skips_debtor_until_processed(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = $admin->organization()->firstOrFail();
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'as_mobile_new_order_pending' => false,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+
+        $customer = \App\Models\Customer::query()
+            ->where('organization_id', $organization->id)
+            ->whereNull('deleted_at')
+            ->firstOrFail();
+        $product = \App\Models\Product::firstOrFail();
+        $issued = $admin->createToken('AS_PENDING_ORDER_TEST', ['*']);
+        $issued->accessToken->forceFill([
+            'organization_id' => $organization->id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+
+        $makeCart = function () use ($admin, $product, $issued): array {
+            $cart = $this->withToken($issued->plainTextToken)
+                ->postJson('/api/v1/sales/carts', [
+                    'channel' => 'pos',
+                    'order_source' => 'mobile',
+                    'branch_id' => $admin->branch_id,
+                ])
+                ->assertCreated()
+                ->json();
+
+            $this->withToken($issued->plainTextToken)
+                ->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+                    'product_code' => $product->product_code,
+                    'quantity' => 1,
+                    'unit_price' => 3000,
+                    'on_wholesale_retail' => 0,
+                ])
+                ->assertCreated();
+
+            return $cart;
+        };
+
+        $defaultModeCart = $makeCart();
+        $defaultModeSale = $this->withToken($issued->plainTextToken)
+            ->postJson("/api/v1/sales/carts/{$defaultModeCart['id']}/checkout", [
+                'customer_num' => $customer->customer_num,
+                'sales_workspace' => 'centrix_as_mobile',
+                'is_credit_sale' => true,
+                'payment_method_code' => 'CREDIT',
+                'save_as_pending_order' => true,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('status', 'unpaid')
+            ->json();
+
+        $this->assertDatabaseHas('sales', [
+            'id' => $defaultModeSale['id'],
+            'is_credit_sale' => 1,
+            'amount_paid' => 0,
+        ]);
+        $this->assertDatabaseHas('customer_invoices', ['sale_id' => $defaultModeSale['id']]);
+        $statementUrl = "/api/v1/reports/customers/{$customer->customer_num}/statement";
+        $statementDates = [
+            'from_date' => now()->toDateString(),
+            'to_date' => now()->toDateString(),
+        ];
+        $statementBeforePending = $this->getJson($statementUrl.'?'.http_build_query($statementDates))
+            ->assertOk()
+            ->json();
+        $summaryBeforePending = $statementBeforePending['summary'];
+
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'as_mobile_new_order_pending' => true,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+
+        $pendingCart = $makeCart();
+        $pendingSale = $this->withToken($issued->plainTextToken)
+            ->postJson("/api/v1/sales/carts/{$pendingCart['id']}/checkout", [
+                'customer_num' => $customer->customer_num,
+                'sales_workspace' => 'centrix_as_mobile',
+                'is_credit_sale' => true,
+                'payment_method_code' => 'CREDIT',
+                'save_as_pending_order' => true,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('status', 'pending')
+            ->assertJsonPath('payment_status', 'unpaid')
+            ->assertJsonPath('amount_paid', '0.00')
+            ->json();
+
+        $this->assertDatabaseHas('sales', [
+            'id' => $pendingSale['id'],
+            'is_credit_sale' => 0,
+            'amount_paid' => 0,
+        ]);
+        $this->assertDatabaseMissing('customer_invoices', ['sale_id' => $pendingSale['id']]);
+        $statementWhilePending = $this->getJson($statementUrl.'?'.http_build_query($statementDates))
+            ->assertOk()
+            ->json();
+        $this->assertNotContains(
+            (int) $pendingSale['id'],
+            collect($statementWhilePending['invoices'])->pluck('sale_id')->map(fn ($id) => (int) $id)->all(),
+        );
+        $this->assertSame(
+            (float) $summaryBeforePending['total_invoiced'],
+            (float) $statementWhilePending['summary']['total_invoiced'],
+        );
+        $this->assertSame(
+            (float) $summaryBeforePending['outstanding_balance'],
+            (float) $statementWhilePending['summary']['outstanding_balance'],
+        );
+        $this->assertTrue((bool) data_get(
+            \App\Models\Sale::query()->findOrFail($pendingSale['id'])->fulfillment_meta,
+            'as_mobile_pending_order',
+        ));
+
+        $restored = $this->withToken($issued->plainTextToken)
+            ->postJson("/api/v1/sales/orders/{$pendingSale['id']}/restore-to-cart")
+            ->assertOk()
+            ->json();
+        $restoredCart = $restored['cart'] ?? $restored;
+        $restoredCartId = (int) ($restoredCart['id'] ?? 0);
+        $this->assertGreaterThan(0, $restoredCartId);
+
+        $processedSale = $this->withToken($issued->plainTextToken)
+            ->postJson("/api/v1/sales/carts/{$restoredCartId}/checkout", [
+                'customer_num' => $customer->customer_num,
+                'sales_workspace' => 'centrix_as_mobile',
+                'status' => 'completed',
+                'complete_existing_order' => true,
+                'payment_method_code' => 'CASH',
+                'payment_splits' => [
+                    ['method_code' => 'CASH', 'amount' => (float) $pendingSale['order_total']],
+                ],
+                'pay_now' => (float) $pendingSale['order_total'],
+                'amount_tendered' => (float) $pendingSale['order_total'],
+                'till_amount_due' => (float) $pendingSale['order_total'],
+            ])
+            ->assertCreated()
+            ->assertJsonPath('status', 'completed')
+            ->assertJsonPath('payment_status', 'paid')
+            ->json();
+        $this->assertDatabaseHas('customer_invoices', ['sale_id' => $processedSale['id']]);
+        $statementAfterPayment = $this->getJson($statementUrl.'?'.http_build_query($statementDates))
+            ->assertOk()
+            ->json();
+        $processedInvoice = collect($statementAfterPayment['invoices'])
+            ->firstWhere('sale_id', $processedSale['id']);
+        $this->assertNotNull($processedInvoice);
+        $this->assertEqualsWithDelta(
+            (float) $processedSale['order_total'],
+            (float) $processedInvoice['statement_debit'],
+            0.01,
+        );
+        $this->assertEqualsWithDelta(
+            (float) $summaryBeforePending['total_invoiced'] + (float) $processedSale['order_total'],
+            (float) $statementAfterPayment['summary']['total_invoiced'],
+            0.01,
+        );
+        $this->assertEqualsWithDelta(
+            (float) $summaryBeforePending['total_paid'] + (float) $processedSale['order_total'],
+            (float) $statementAfterPayment['summary']['total_paid'],
+            0.01,
+        );
+        $this->assertEqualsWithDelta(
+            (float) $summaryBeforePending['outstanding_balance'],
+            (float) $statementAfterPayment['summary']['outstanding_balance'],
+            0.01,
+        );
+
+        $invoiceCart = $makeCart();
+        $pendingInvoiceOrder = $this->withToken($issued->plainTextToken)
+            ->postJson("/api/v1/sales/carts/{$invoiceCart['id']}/checkout", [
+                'customer_num' => $customer->customer_num,
+                'sales_workspace' => 'centrix_as_mobile',
+                'is_credit_sale' => true,
+                'payment_method_code' => 'CREDIT',
+                'save_as_pending_order' => true,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('status', 'pending')
+            ->json();
+        $invoiceRestore = $this->withToken($issued->plainTextToken)
+            ->postJson("/api/v1/sales/orders/{$pendingInvoiceOrder['id']}/restore-to-cart")
+            ->assertOk()
+            ->json();
+        $invoiceRestoreCart = $invoiceRestore['cart'] ?? $invoiceRestore;
+        $invoiceCartId = (int) ($invoiceRestoreCart['id'] ?? 0);
+
+        $invoiceSale = $this->withToken($issued->plainTextToken)
+            ->postJson("/api/v1/sales/carts/{$invoiceCartId}/checkout", [
+                'customer_num' => $customer->customer_num,
+                'sales_workspace' => 'centrix_as_mobile',
+                'status' => 'unpaid',
+                'is_credit_sale' => true,
+                'payment_method_code' => 'CREDIT',
+            ])
+            ->assertCreated()
+            ->assertJsonPath('status', 'unpaid')
+            ->assertJsonPath('payment_status', 'unpaid')
+            ->json();
+        $this->assertDatabaseHas('customer_invoices', ['sale_id' => $invoiceSale['id']]);
+
+        $statementAfterInvoice = $this->getJson($statementUrl.'?'.http_build_query($statementDates))
+            ->assertOk()
+            ->json();
+        $unpaidInvoice = collect($statementAfterInvoice['invoices'])
+            ->firstWhere('sale_id', $invoiceSale['id']);
+        $this->assertNotNull($unpaidInvoice);
+        $this->assertEqualsWithDelta(
+            (float) $invoiceSale['order_total'],
+            (float) $unpaidInvoice['statement_debit'],
+            0.01,
+        );
+        $summaryAfterInvoice = $statementAfterInvoice['summary'];
+        $this->assertEqualsWithDelta(
+            (float) $summaryAfterInvoice['opening_balance']
+                + (float) $summaryAfterInvoice['total_invoiced']
+                - (float) $summaryAfterInvoice['total_credits']
+                - (float) $summaryAfterInvoice['total_paid'],
+            (float) $summaryAfterInvoice['period_balance'],
+            0.01,
+        );
+        $this->assertEqualsWithDelta(
+            (float) $summaryBeforePending['outstanding_balance'] + (float) $invoiceSale['order_total'],
+            (float) $summaryAfterInvoice['outstanding_balance'],
+            0.01,
+        );
+    }
+
     public function test_mobile_checkout_payment_mode_requires_payment(): void
     {
         $user = $this->makeMobileUser();
@@ -2708,6 +2941,156 @@ class MobileSalesApiTest extends TestCase
         $this->assertNotNull($partialOrder);
         $this->assertEqualsWithDelta(400.0, (float) $partialOrder['amount_paid'], 0.001);
         $this->assertEqualsWithDelta(600.0, (float) $partialOrder['balance_due'], 0.001);
+    }
+
+    public function test_mobile_order_overpayment_becomes_reusable_customer_credit(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $template = Sale::query()->where('organization_id', $admin->organization_id)->firstOrFail();
+        $customer = \App\Models\Customer::query()
+            ->where('organization_id', $admin->organization_id)
+            ->whereNull('deleted_at')
+            ->firstOrFail();
+        $method = \App\Models\PaymentMethod::query()
+            ->where('organization_id', $admin->organization_id)
+            ->where('is_active', 1)
+            ->firstOrFail();
+        $organization = $admin->organization()->firstOrFail();
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'allow_credit_pay_now' => true,
+            'allow_debtors_overpayment' => false,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+        $issued = $admin->createToken('AS_ACCOUNT_CREDIT_TEST', ['*']);
+        $issued->accessToken->forceFill([
+            'organization_id' => $organization->id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+
+        $makeSale = function (int $orderNum) use ($template, $admin, $customer): Sale {
+            return Sale::create([
+                'order_num' => $orderNum,
+                'branch_id' => $template->branch_id,
+                'organization_id' => $template->organization_id,
+                'channel' => 'pos',
+                'cashier_id' => $admin->id,
+                'customer_num' => $customer->customer_num,
+                'route_id' => $template->route_id,
+                'status' => 'unpaid',
+                'total_vat' => 0,
+                'order_total' => 1000,
+                'payment_status' => 'unpaid',
+                'amount_paid' => 0,
+                'is_credit_sale' => 1,
+                'stock_balanced' => 1,
+            ]);
+        };
+
+        $statementUrl = "/api/v1/reports/customers/{$customer->customer_num}/statement";
+        $statementQuery = '?from_date='.now()->toDateString().'&to_date='.now()->toDateString();
+        $statementBefore = $this->withToken($issued->plainTextToken)
+            ->getJson($statementUrl.$statementQuery)
+            ->assertOk()
+            ->json();
+        $firstSale = $makeSale(97003);
+        $token = $issued->plainTextToken;
+
+        $this->withToken($token)
+            ->postJson("/api/v1/mobile/orders/{$firstSale->id}/payments", [
+                'payment_method_id' => $method->id,
+                'amount' => 1500,
+                'all_channels' => true,
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['amount']);
+
+        $this->withToken($token)
+            ->postJson("/api/v1/mobile/orders/{$firstSale->id}/payments", [
+                'payment_method_id' => $method->id,
+                'amount' => 1500,
+                'store_overpayment_as_credit' => true,
+                'all_channels' => true,
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['store_overpayment_as_credit']);
+
+        $settings = $organization->fresh()->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'allow_debtors_overpayment' => true,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+
+        $this->withToken($token)
+            ->postJson("/api/v1/mobile/orders/{$firstSale->id}/payments", [
+                'payment_method_id' => $method->id,
+                'amount' => 1500,
+                'store_overpayment_as_credit' => true,
+                'all_channels' => true,
+            ])
+            ->assertOk()
+            ->assertJsonPath('amount_paid', 1000)
+            ->assertJsonPath('payment_status', 'paid');
+
+        $this->assertDatabaseHas('customer_invoice_payments', [
+            'customer_num' => $customer->customer_num,
+            'customer_invoice_id' => \App\Models\CustomerInvoice::query()
+                ->where('sale_id', $firstSale->id)
+                ->value('id'),
+            'amount_paid' => 1000,
+            'is_account_credit_application' => 0,
+        ]);
+        $this->withToken($token)
+            ->getJson("/api/v1/customers/{$customer->customer_num}/account-credit")
+            ->assertOk()
+            ->assertJsonPath('available_credit_balance', 500);
+
+        $secondSale = $makeSale(97004);
+        $this->withToken($token)
+            ->postJson("/api/v1/mobile/orders/{$secondSale->id}/payments", [
+                'payment_method_id' => $method->id,
+                'amount' => 500,
+                'apply_customer_credit' => true,
+                'all_channels' => true,
+            ])
+            ->assertOk()
+            ->assertJsonPath('amount_paid', 1000)
+            ->assertJsonPath('payment_status', 'paid');
+
+        $this->assertDatabaseHas('customer_invoice_payments', [
+            'customer_invoice_id' => \App\Models\CustomerInvoice::query()
+                ->where('sale_id', $secondSale->id)
+                ->value('id'),
+            'amount_paid' => 500,
+            'is_account_credit_application' => 1,
+        ]);
+        $this->withToken($token)
+            ->getJson("/api/v1/customers/{$customer->customer_num}/account-credit")
+            ->assertOk()
+            ->assertJsonPath('available_credit_balance', 0);
+
+        $statement = $this->withToken($token)
+            ->getJson($statementUrl.$statementQuery)
+            ->assertOk()
+            ->json();
+        $summary = $statement['summary'];
+        $expectedPeriodBalance = (float) $summary['opening_balance']
+            + (float) $summary['total_invoiced']
+            - (float) $summary['total_credits']
+            - (float) $summary['total_paid']
+            - (float) $summary['account_credit_payments']
+            - (float) $summary['account_credits_received']
+            + (float) $summary['account_credits_applied'];
+        $this->assertEqualsWithDelta(
+            $expectedPeriodBalance,
+            (float) $summary['period_balance'],
+            0.01,
+        );
+        $this->assertEqualsWithDelta(
+            (float) $statementBefore['summary']['period_balance'],
+            (float) $summary['period_balance'],
+            0.01,
+        );
     }
 
     public function test_centrix_as_mobile_can_collect_partial_payment_for_pos_order(): void

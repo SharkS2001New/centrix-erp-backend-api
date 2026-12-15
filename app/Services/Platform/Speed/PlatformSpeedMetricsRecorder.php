@@ -69,12 +69,39 @@ class PlatformSpeedMetricsRecorder
         bool $slow,
         bool $nPlusOne = false,
     ): void {
-        if (! config('platform_speed.db_listen')) {
+        if (! $this->shouldSampleQuery()) {
             return;
         }
 
+        $this->recordSampledQuery($fingerprint, $sqlPreview, $durationMs, $slow, $nPlusOne);
+    }
+
+    public function shouldSampleQuery(): bool
+    {
+        if (! config('platform_speed.db_listen')) {
+            return false;
+        }
+
         $sampleRate = (float) config('platform_speed.sample_rate', 1.0);
-        if ($sampleRate < 1.0 && (mt_rand() / mt_getrandmax()) > $sampleRate) {
+        if ($sampleRate <= 0.0) {
+            return false;
+        }
+        if ($sampleRate >= 1.0) {
+            return true;
+        }
+
+        return (mt_rand() / mt_getrandmax()) <= $sampleRate;
+    }
+
+    /** Record a query after its request has been selected for query tracing. */
+    public function recordSampledQuery(
+        string $fingerprint,
+        string $sqlPreview,
+        int $durationMs,
+        bool $slow,
+        bool $nPlusOne = false,
+    ): void {
+        if (! config('platform_speed.db_listen')) {
             return;
         }
 

@@ -1056,6 +1056,8 @@ CREATE TABLE customer_invoice_payments (
     received_by         INT           NOT NULL,
     organization_id     INT           NOT NULL,
     notes               TEXT,
+    is_account_credit_application TINYINT(1) NOT NULL DEFAULT 0,
+    account_credit_transaction_id BIGINT NULL,
     created_at          TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (customer_invoice_id) REFERENCES customer_invoices(id),
     FOREIGN KEY (organization_id, customer_num)        REFERENCES customers(organization_id, customer_num),
@@ -1064,6 +1066,27 @@ CREATE TABLE customer_invoice_payments (
     FOREIGN KEY (organization_id)   REFERENCES organizations(id),
     INDEX idx_customer_invoice_id (customer_invoice_id),
     INDEX idx_date_paid           (date_paid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE customer_account_credit_transactions (
+    id                  BIGINT        PRIMARY KEY AUTO_INCREMENT,
+    organization_id     BIGINT        NOT NULL,
+    customer_num        INT           NOT NULL,
+    branch_id           BIGINT        NULL,
+    sale_id             BIGINT        NULL,
+    source_transaction_id BIGINT      NULL,
+    transaction_type    VARCHAR(20)   NOT NULL,
+    amount              DECIMAL(12,2) NOT NULL,
+    payment_method_id   BIGINT        NULL,
+    reference_number    VARCHAR(120)  NULL,
+    transaction_date    DATE          NOT NULL,
+    created_by          BIGINT        NULL,
+    notes               TEXT          NULL,
+    created_at          TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
+    updated_at          TIMESTAMP     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX cust_acct_credit_customer_type_date_idx
+        (organization_id, customer_num, transaction_type, transaction_date),
+    INDEX cust_acct_credit_source_idx (source_transaction_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 DELIMITER $$

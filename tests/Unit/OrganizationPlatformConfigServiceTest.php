@@ -68,6 +68,8 @@ class OrganizationPlatformConfigServiceTest extends TestCase
         $service = app(OrganizationPlatformConfigService::class);
 
         $wholesale = $service->defaultSalesPlatformConfig('wholesale_retail');
+        $this->assertFalse($wholesale['as_mobile_new_order_pending']);
+        $this->assertContains('as_mobile_new_order_pending', $service->platformControlledSalesKeys());
         $this->assertSame(14, $wholesale['orders_list_default_days']);
         $this->assertSame(30, $wholesale['shop_debtors_default_days']);
         $this->assertSame(30, $wholesale['orders_list_search_days']);

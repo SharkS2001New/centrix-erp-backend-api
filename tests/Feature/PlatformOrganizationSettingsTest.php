@@ -384,7 +384,9 @@ class PlatformOrganizationSettingsTest extends TestCase
             ->assertOk()
             ->assertJsonPath('sales_platform.as_mobile_legacy_pos_mode', false)
             ->assertJsonPath('sales_platform.as_mobile_show_order_items_by_line', true)
-            ->assertJsonPath('sales_platform.as_mobile_allow_org_switch', false);
+            ->assertJsonPath('sales_platform.as_mobile_allow_org_switch', false)
+            ->assertJsonPath('sales_platform.as_mobile_new_order_pending', false)
+            ->assertJsonPath('sales_platform.allow_debtors_overpayment', false);
         $this->getJson('/api/v1/auth/organization-preview?company_code=ASMOBIMG')
             ->assertOk()
             ->assertJsonPath('as_mobile_allow_org_switch', false);
@@ -401,12 +403,14 @@ class PlatformOrganizationSettingsTest extends TestCase
                     'my_intermediary_sales' => false,
                 ],
                 'as_mobile_auto_generate_product_code' => false,
+                'as_mobile_new_order_pending' => true,
                 'as_mobile_legacy_pos_mode' => true,
                 'as_mobile_show_order_items_by_line' => false,
                 'as_mobile_allow_org_switch' => true,
                 'as_mobile_show_images' => true,
                 'require_product_images' => true,
                 'as_mobile_post_login_screen' => 'operations_dashboard',
+                'allow_debtors_overpayment' => true,
             ],
         ])->assertOk()
             ->assertJsonPath('sales_platform.enable_mobile_orders', true)
@@ -417,15 +421,18 @@ class PlatformOrganizationSettingsTest extends TestCase
             ->assertJsonPath('sales_platform.as_mobile_home_cards.intermediaries', false)
             ->assertJsonPath('sales_platform.as_mobile_home_cards.my_intermediary_sales', false)
             ->assertJsonPath('sales_platform.as_mobile_auto_generate_product_code', false)
+            ->assertJsonPath('sales_platform.as_mobile_new_order_pending', true)
             ->assertJsonPath('sales_platform.as_mobile_legacy_pos_mode', true)
             ->assertJsonPath('sales_platform.as_mobile_show_order_items_by_line', true)
             ->assertJsonPath('sales_platform.as_mobile_allow_org_switch', true)
             ->assertJsonPath('sales_platform.as_mobile_show_images', true)
             ->assertJsonPath('sales_platform.require_product_images', true)
-            ->assertJsonPath('sales_platform.as_mobile_post_login_screen', 'operations_dashboard');
+            ->assertJsonPath('sales_platform.as_mobile_post_login_screen', 'operations_dashboard')
+            ->assertJsonPath('sales_platform.allow_debtors_overpayment', true);
 
         $org = Organization::query()->findOrFail($orgId);
         $this->assertTrue((bool) ($org->module_settings['sales']['as_mobile_show_images'] ?? false));
+        $this->assertTrue((bool) ($org->module_settings['sales']['allow_debtors_overpayment'] ?? false));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['products'] ?? true));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['reports'] ?? true));
         $this->assertFalse((bool) ($org->module_settings['sales']['as_mobile_home_cards']['returns'] ?? true));

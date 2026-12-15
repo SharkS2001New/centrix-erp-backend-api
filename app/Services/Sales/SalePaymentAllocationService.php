@@ -3,12 +3,14 @@
 namespace App\Services\Sales;
 
 use App\Models\CustomerInvoicePayment;
+use App\Models\Customer;
 use App\Models\Organization;
 use App\Models\PaymentMethod;
 use App\Models\Sale;
 use App\Models\SalePayment;
 use App\Models\TillFloatSession;
 use App\Models\User;
+use App\Services\Accounting\CustomerAccountCreditService;
 use App\Services\Accounting\CustomerInvoiceService;
 use App\Services\Accounting\CustomerPaymentJournalService;
 use App\Services\Erp\ErpContext;
@@ -28,9 +30,21 @@ class SalePaymentAllocationService
     /**
      * @param  array{payment_method_id: int, amount: float, reference_number?: ?string, float_session_id?: ?int, received_by?: ?int}  $payment
      */
-    public function allocate(Sale $sale, array $payment, User $user): Sale
+    public function allocate(
+        Sale $sale,
+        array $payment,
+        User $user,
+        bool $storeOverpaymentAsCredit = false,
+        bool $applyCustomerCredit = false,
+    ): Sale
     {
-        return $this->allocateMany($sale, [$payment], $user);
+        return $this->allocateMany(
+            $sale,
+            [$payment],
+            $user,
+            $storeOverpaymentAsCredit,
+            $applyCustomerCredit,
+        );
     }
 
     /**
@@ -45,22 +59,103 @@ class SalePaymentAllocationService
      *
      * @param  list<array{payment_method_id: int, amount: float, reference_number?: ?string, float_session_id?: ?int, received_by?: ?int}>  $payments
      */
-    public function allocateMany(Sale $sale, array $payments, User $user): Sale
+    public function allocateMany(
+        Sale $sale,
+        array $payments,
+        User $user,
+        bool $storeOverpaymentAsCredit = false,
+        bool $applyCustomerCredit = false,
+    ): Sale
     {
-        $normalized = $this->normalizePaymentBatch($payments);
+        $normalized = $this->normalizePaymentBatch($payments, $applyCustomerCredit);
         $batchTotal = round(array_sum(array_column($normalized, 'amount')), 2);
 
         $sale = $sale->fresh() ?? $sale;
-        $this->assertAmountWithinBalanceDue($sale, $batchTotal);
-        $this->assertPartialPaymentAllowed($sale, $batchTotal, $user);
-
-        return DeadlockSafe::transaction(function () use ($sale, $normalized, $batchTotal, $user) {
-            $sale = Sale::query()->lockForUpdate()->findOrFail($sale->id);
+        if (! $applyCustomerCredit && ! $storeOverpaymentAsCredit) {
             $this->assertAmountWithinBalanceDue($sale, $batchTotal);
             $this->assertPartialPaymentAllowed($sale, $batchTotal, $user);
+        }
 
+        return DeadlockSafe::transaction(function () use (
+            $sale,
+            $normalized,
+            $batchTotal,
+            $user,
+            $storeOverpaymentAsCredit,
+            $applyCustomerCredit,
+        ) {
+            $sale = Sale::query()->lockForUpdate()->findOrFail($sale->id);
+
+            if ($applyCustomerCredit) {
+                if (! $sale->customer_num) {
+                    throw ValidationException::withMessages([
+                        'apply_customer_credit' => ['Select a saved customer before using account credit.'],
+                    ]);
+                }
+                $this->applyCustomerCreditToSale($sale, $user);
+                $sale = $sale->fresh() ?? $sale;
+            }
+
+            $balanceDue = round(max(0, (float) $sale->order_total - (float) $sale->amount_paid), 2);
+            if ($storeOverpaymentAsCredit && $batchTotal - $balanceDue > 0.01) {
+                $salesSettings = $this->erp->gateForUser($user)->moduleSettings('sales');
+                if (! filter_var(
+                    $salesSettings['allow_debtors_overpayment'] ?? false,
+                    FILTER_VALIDATE_BOOLEAN,
+                )) {
+                    throw ValidationException::withMessages([
+                        'store_overpayment_as_credit' => ['Overpayments are not enabled for this organization.'],
+                    ]);
+                }
+            }
+            if ($batchTotal - $balanceDue > 0.01 && ! $storeOverpaymentAsCredit) {
+                $this->assertAmountWithinBalanceDue($sale, $batchTotal);
+            }
+            if ($batchTotal > 0.01) {
+                $this->assertPartialPaymentAllowed($sale, min($batchTotal, $balanceDue), $user);
+            } elseif ($balanceDue > 0.01) {
+                throw ValidationException::withMessages([
+                    'amount' => ['Enter a payment amount or apply available customer account credit.'],
+                ]);
+            }
+            if ($storeOverpaymentAsCredit && $batchTotal - $balanceDue > 0.01 && ! $sale->customer_num) {
+                throw ValidationException::withMessages([
+                    'store_overpayment_as_credit' => ['Overpayments can only be saved as credit for a saved customer.'],
+                ]);
+            }
+
+            $remainingDue = $balanceDue;
+            $cashPayments = [];
+            $overpayments = [];
             foreach ($normalized as $payment) {
+                $applied = round(min((float) $payment['amount'], $remainingDue), 2);
+                if ($applied > 0.009) {
+                    $cashPayments[] = array_merge($payment, ['amount' => $applied]);
+                    $remainingDue = round($remainingDue - $applied, 2);
+                }
+
+                $excess = round((float) $payment['amount'] - $applied, 2);
+                if ($excess > 0.009) {
+                    $overpayments[] = array_merge($payment, ['amount' => $excess]);
+                }
+            }
+
+            foreach ($cashPayments as $payment) {
                 $sale = $this->applyLockedPayment($sale, $payment, $user);
+            }
+
+            foreach ($overpayments as $overpayment) {
+                app(CustomerAccountCreditService::class)->recordReceived(
+                    (int) $sale->organization_id,
+                    (int) $sale->customer_num,
+                    $sale->branch_id ? (int) $sale->branch_id : null,
+                    (int) $sale->id,
+                    (int) $overpayment['payment_method_id'],
+                    (float) $overpayment['amount'],
+                    $overpayment['reference_number'] ?? null,
+                    $user->id,
+                    'Overpayment on Order #'.(string) $sale->order_num,
+                );
             }
 
             return $sale->fresh() ?? $sale;
@@ -71,12 +166,15 @@ class SalePaymentAllocationService
      * @param  list<array<string, mixed>>  $payments
      * @return list<array{payment_method_id: int, amount: float, reference_number?: ?string, float_session_id?: ?int, received_by?: ?int}>
      */
-    protected function normalizePaymentBatch(array $payments): array
+    protected function normalizePaymentBatch(array $payments, bool $allowEmpty): array
     {
         $normalized = [];
         foreach ($payments as $payment) {
             $amount = round((float) ($payment['amount'] ?? 0), 2);
             if ($amount <= 0) {
+                if ($allowEmpty && abs($amount) < 0.01) {
+                    continue;
+                }
                 throw ValidationException::withMessages([
                     'amount' => ['Payment amount must be positive.'],
                 ]);
@@ -93,7 +191,7 @@ class SalePaymentAllocationService
             ]);
         }
 
-        if ($normalized === []) {
+        if ($normalized === [] && ! $allowEmpty) {
             throw ValidationException::withMessages([
                 'amount' => ['Enter a payment amount greater than zero.'],
             ]);
@@ -114,6 +212,113 @@ class SalePaymentAllocationService
         }
 
         return $normalized;
+    }
+
+    protected function applyCustomerCreditToSale(Sale $sale, User $user): float
+    {
+        $organizationId = (int) $sale->organization_id;
+        $customerNum = (int) $sale->customer_num;
+        Customer::query()
+            ->where('organization_id', $organizationId)
+            ->where('customer_num', $customerNum)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        $balanceDue = round(max(0, (float) $sale->order_total - (float) $sale->amount_paid), 2);
+        if ($balanceDue < 0.01) {
+            return 0.0;
+        }
+
+        $creditService = app(CustomerAccountCreditService::class);
+        $receipts = $creditService->lockAvailableReceipts($organizationId, $customerNum);
+        $available = round((float) $receipts->sum('available'), 2);
+        $toApply = round(min($balanceDue, $available), 2);
+        if ($toApply < 0.01) {
+            throw ValidationException::withMessages([
+                'apply_customer_credit' => ['This customer has no available account credit.'],
+            ]);
+        }
+
+        $invoice = app(CustomerInvoiceService::class)->ensureForSale(
+            $sale,
+            $user,
+            (float) $sale->order_total,
+            (float) $sale->amount_paid,
+        );
+        if (! $invoice) {
+            throw ValidationException::withMessages([
+                'apply_customer_credit' => ['Could not apply customer credit to this order.'],
+            ]);
+        }
+
+        $remaining = $toApply;
+        foreach ($receipts as $row) {
+            if ($remaining < 0.01) {
+                break;
+            }
+            $receipt = $row['receipt'];
+            $amount = round(min($remaining, (float) $row['available']), 2);
+            if ($amount < 0.01) {
+                continue;
+            }
+
+            $transaction = $creditService->recordApplied(
+                $receipt,
+                (int) $sale->id,
+                $amount,
+                $user->id,
+            );
+            CustomerInvoicePayment::create([
+                'customer_invoice_id' => $invoice->id,
+                'customer_num' => $customerNum,
+                'payment_method_id' => (int) $receipt->payment_method_id,
+                'amount_paid' => $amount,
+                'amount_due_snapshot' => $balanceDue,
+                'reference_number' => $receipt->reference_number,
+                'date_paid' => now()->toDateString(),
+                'received_by' => $user->id,
+                'organization_id' => $organizationId,
+                'branch_id' => $sale->branch_id ? (int) $sale->branch_id : null,
+                'notes' => 'Applied customer account credit',
+                'is_account_credit_application' => true,
+                'account_credit_transaction_id' => $transaction->id,
+            ]);
+            $remaining = round($remaining - $amount, 2);
+        }
+
+        $applied = round($toApply - $remaining, 2);
+        $newPaid = round((float) $sale->amount_paid + $applied, 2);
+        $paymentStatus = $this->derivePaymentStatus((float) $sale->order_total, $newPaid);
+        $gate = $this->erp->gateForUser($user);
+        $workflow = OrderWorkflowService::forGate($gate);
+        $orderStatus = $workflow->resolveStatusAfterPayment(
+            (string) $sale->channel,
+            (string) $sale->status,
+            $newPaid,
+            (float) $sale->order_total,
+            (bool) $sale->is_credit_sale,
+            'CUSTOMER_CREDIT',
+            ! empty($gate->moduleSettings('sales')['allow_credit_pay_now']),
+        );
+
+        $updates = [
+            'amount_paid' => $newPaid,
+            'payment_status' => $paymentStatus,
+            'payment_method_code' => 'CUSTOMER_CREDIT',
+        ];
+        if ($sale->status !== 'cancelled' && $sale->status !== 'held') {
+            $updates['status'] = $orderStatus;
+            if ($workflow->isTerminalStatus($orderStatus, (string) $sale->channel)) {
+                $updates['completed_at'] = $sale->completed_at ?? now();
+            }
+        }
+        $sale->update($updates);
+
+        app(CustomerInvoiceService::class)->syncPaidTotalsFromPayments($invoice->fresh());
+        app(CustomerInvoiceService::class)->refreshCustomerBalance($organizationId, $customerNum);
+        app(TripAutoCloseService::class)->tryAutoCloseTripsForSale($sale->fresh(), $user);
+
+        return $applied;
     }
 
     /**

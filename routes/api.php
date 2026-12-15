@@ -1928,6 +1928,8 @@ Route::prefix('v1')->group(function () {
                 'erp.module:payments,accounting,sales',
                 'erp.permission:payments.manage|accounting.manage|sales.collect_payment.create',
             ]);
+        Route::get('customers/{customer}/account-credit', [CustomerController::class, 'accountCredit'])
+            ->middleware('erp.permission:customers.view|sales.collect_payment.create|payments.manage|centrix_as_mobile.app.access');
 
         // Expenses are used by Accounting and by Hotel/Bar / AS shop (till + outlet costs)
         // even when the full Accounting application is off.

@@ -227,8 +227,10 @@ class MobileSalesController extends Controller
     {
         $data = $request->validate([
             'payment_method_id' => 'required|integer',
-            'amount' => 'required|numeric|min:0.01',
+            'amount' => 'required|numeric|min:0',
             'reference_number' => 'nullable|string|max:120',
+            'apply_customer_credit' => 'nullable|boolean',
+            'store_overpayment_as_credit' => 'nullable|boolean',
             'all_channels' => 'nullable|boolean',
             'all_cashiers' => 'nullable|boolean',
         ]);

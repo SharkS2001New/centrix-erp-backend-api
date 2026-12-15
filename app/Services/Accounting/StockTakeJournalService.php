@@ -63,18 +63,27 @@ class StockTakeJournalService
 
         $shrinkage = 0.0;
         $surplus = 0.0;
+        $varianceLines = $lines->filter(
+            fn ($line) => abs((float) $line->counted_quantity - (float) $line->system_quantity) >= 0.0001,
+        );
+        if ($varianceLines->isEmpty()) {
+            return [];
+        }
+        $productRows = collect();
+        foreach ($varianceLines->pluck('product_code')->unique()->chunk(1000) as $productCodes) {
+            $productRows = $productRows->concat(
+                Product::query()
+                    ->with('unit')
+                    ->where('organization_id', $orgId)
+                    ->whereIn('product_code', $productCodes)
+                    ->get(),
+            );
+        }
+        $products = $productRows->keyBy('product_code');
 
-        foreach ($lines as $line) {
+        foreach ($varianceLines as $line) {
             $variance = (float) $line->counted_quantity - (float) $line->system_quantity;
-            if (abs($variance) < 0.0001) {
-                continue;
-            }
-
-            $product = Product::query()
-                ->with('unit')
-                ->where('organization_id', $orgId)
-                ->where('product_code', $line->product_code)
-                ->first();
+            $product = $products->get($line->product_code);
             $unitCost = max(0, (float) ($product?->last_cost_price ?? 0));
             $factor = StockCostCalculation::conversionFactorForProduct($product);
             $amount = StockCostCalculation::lineCostFromBaseQuantity(abs($variance), $unitCost, $factor);

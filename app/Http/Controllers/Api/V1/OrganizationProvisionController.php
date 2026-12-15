@@ -861,10 +861,12 @@ class OrganizationProvisionController extends Controller
         return [
             'sales_platform' => 'sometimes|array',
             'sales_platform.show_checkout_on_create_order' => 'sometimes|boolean',
+            'sales_platform.as_mobile_new_order_pending' => 'sometimes|boolean',
             'sales_platform.enable_mobile_orders' => 'sometimes|boolean',
             'sales_platform.enable_mobile_orders_returns_card' => 'sometimes|boolean',
             'sales_platform.enable_mobile_orders_payments_card' => 'sometimes|boolean',
             'sales_platform.enable_mobile_orders_expenses_card' => 'sometimes|boolean',
+            'sales_platform.allow_debtors_overpayment' => 'sometimes|boolean',
             'sales_platform.sales_rep_stock_enabled' => 'sometimes|boolean',
             'sales_platform.sales_rep_stock_only_assigned_products' => 'sometimes|boolean',
             'sales_platform.sales_rep_stock_on_behalf_enabled' => 'sometimes|nullable|boolean',

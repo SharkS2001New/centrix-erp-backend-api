@@ -727,6 +727,39 @@ class CheckoutController extends Controller
 
             $cashDue = max(0, $total - $appendPriorPaid - $voucherPayment - $pointsPayment - $mpesaOnCart);
             $isMobileChannel = (string) $cart->channel === 'mobile';
+            $asMobilePendingOrder = false;
+            if (
+                filter_var($input['save_as_pending_order'] ?? false, FILTER_VALIDATE_BOOLEAN)
+                && filter_var($salesSettings['as_mobile_new_order_pending'] ?? false, FILTER_VALIDATE_BOOLEAN)
+            ) {
+                $loginChannel = strtolower(trim((string) ($user->currentAccessToken()?->login_channel ?? '')));
+                if (
+                    (string) $cart->channel !== 'pos'
+                    || (string) ($cart->order_source ?? '') !== 'mobile'
+                    || $loginChannel !== UserLoginChannelService::CENTRIX_AS_MOBILE
+                    || (string) ($input['sales_workspace'] ?? '') !== 'centrix_as_mobile'
+                ) {
+                    throw new InvalidArgumentException(
+                        'Pending new orders are only available from Centrix AS Mobile.',
+                    );
+                }
+                if ($mpesaOnCart > 0.01 || ! empty($input['payment_splits'])) {
+                    throw new InvalidArgumentException('Pending orders cannot include payments.');
+                }
+                $asMobilePendingOrder = true;
+                $input['save_only'] = true;
+                $input['pay_now'] = 0;
+                $input['amount_tendered'] = 0;
+                $input['till_amount_due'] = 0;
+                $input['is_credit_sale'] = false;
+                $input['status'] = 'pending';
+                unset($input['payment_splits'], $input['payment_adjustments']);
+                $isCredit = false;
+                $payNow = 0;
+            }
+            if ($asMobilePendingOrder && ($voucherPayment > 0.01 || $pointsPayment > 0.01)) {
+                throw new InvalidArgumentException('Pending orders cannot include payments.');
+            }
             $mobileCheckout = app(MobileCheckoutSettings::class);
             $mobileCheckout->applyCheckoutPolicy($salesSettings, $input, (string) $cart->channel);
             // Policy may force save_only / zero pay_now on the input array — refresh locals.
@@ -778,6 +811,15 @@ class CheckoutController extends Controller
             // edits preserve prior payments; explicit pending-order completion adds checkout tenders.
             $isPreviousOrderEditSettlement = (int) ($cart->superseded_sale_id ?? 0) > 0
                 && $appendPriorSale === null;
+            $priorSaleMeta = is_array($priorSale?->fulfillment_meta) ? $priorSale->fulfillment_meta : [];
+            $canCompleteAsMobilePendingOrder = $isPreviousOrderEditSettlement
+                && (string) ($cart->channel ?? '') === 'pos'
+                && (string) ($cart->order_source ?? '') === 'mobile'
+                && (string) ($priorSale?->status ?? '') === 'pending'
+                && ! empty($priorSaleMeta['as_mobile_pending_order'])
+                && strtolower(trim((string) ($user->currentAccessToken()?->login_channel ?? '')))
+                    === UserLoginChannelService::CENTRIX_AS_MOBILE
+                && (string) ($input['sales_workspace'] ?? '') === 'centrix_as_mobile';
             $completeExistingOrder = filter_var(
                 $input['complete_existing_order'] ?? false,
                 FILTER_VALIDATE_BOOLEAN,
@@ -786,7 +828,10 @@ class CheckoutController extends Controller
                 $completeExistingOrder
                 && (
                     ! $isPreviousOrderEditSettlement
-                    || (string) $cart->channel !== 'mobile'
+                    || (
+                        (string) $cart->channel !== 'mobile'
+                        && ! $canCompleteAsMobilePendingOrder
+                    )
                     || $isCredit
                     || ! empty($input['save_only'])
                 )
@@ -1076,7 +1121,9 @@ class CheckoutController extends Controller
             // Save-only always uses the configured save status — never "partially paid"
             // just because a same-day append retained prior tenders or the cart had stale STK.
             $isSaveOnly = ! empty($input['save_only']) && ! $isPreviousOrderEditSettlement;
-            if ($isSaveOnly) {
+            if ($asMobilePendingOrder) {
+                $orderStatus = 'pending';
+            } elseif ($isSaveOnly) {
                 $requested = isset($input['status']) && is_string($input['status']) ? $input['status'] : null;
                 if ($requested === 'held') {
                     $orderStatus = 'held';
@@ -1124,7 +1171,7 @@ class CheckoutController extends Controller
                 $orderStatus = 'completed';
             }
 
-            if (! $workflow->isAllowedStatus($orderStatus, $cart->channel)) {
+            if (! $asMobilePendingOrder && ! $workflow->isAllowedStatus($orderStatus, $cart->channel)) {
                 throw new InvalidArgumentException("Status [{$orderStatus}] is not allowed for this channel.");
             }
 
@@ -1235,6 +1282,9 @@ class CheckoutController extends Controller
                 $fulfillmentMeta['same_day_customer_append'] = true;
                 $fulfillmentMeta['appended_to_sale_id'] = (int) $appendPriorSale->id;
             }
+            if ($asMobilePendingOrder) {
+                $fulfillmentMeta['as_mobile_pending_order'] = true;
+            }
             if (! empty($input['sales_workspace'])) {
                 $fulfillmentMeta['sales_workspace'] = (string) $input['sales_workspace'];
             }
@@ -1250,6 +1300,7 @@ class CheckoutController extends Controller
             // finish after the HTTP response via CheckoutFinalizationService.
             if (
                 $isMobileChannel
+                && ! $asMobilePendingOrder
                 && ! in_array($orderStatus, ['held', 'draft', 'pending_approval'], true)
             ) {
                 $fulfillmentMeta['mobile_deferred_ar'] = true;
@@ -1640,7 +1691,7 @@ class CheckoutController extends Controller
                     $user,
                     isset($input['discount_approval_reason']) ? (string) $input['discount_approval_reason'] : null,
                 );
-            } elseif (! in_array($orderStatus, ['held', 'draft'], true) && ! $isMobileChannel) {
+            } elseif (! $asMobilePendingOrder && ! in_array($orderStatus, ['held', 'draft'], true) && ! $isMobileChannel) {
                 $invoiceService = app(CustomerInvoiceService::class);
                 $invoice = $invoiceService->ensureForSale($sale, $user, $total, $amountPaid);
                 if ($invoice) {
@@ -1708,7 +1759,7 @@ class CheckoutController extends Controller
             }
 
             // Held/draft parks are unfinished — do not fiscalize, invoice, journal, or notify.
-            $isParkedOrder = $isDeliveryOrder || in_array($orderStatus, ['held', 'draft'], true);
+            $isParkedOrder = $isDeliveryOrder || $asMobilePendingOrder || in_array($orderStatus, ['held', 'draft'], true);
 
             $finance = $gate->moduleSettings('finance');
             $explicitSubmit = array_key_exists('submit_kra', $input)

@@ -612,6 +612,10 @@ class ReportController extends Controller
 
         $paymentsCollected = (float) DB::table('customer_invoice_payments as p')
             ->when($orgId, fn ($q) => $q->where('p.organization_id', $orgId))
+            ->when(
+                SchemaProbe::hasColumn('customer_invoice_payments', 'is_account_credit_application'),
+                fn ($q) => $q->where('p.is_account_credit_application', false),
+            )
             ->when($branchId, function ($q) use ($branchId) {
                 $q->join('customer_invoices as ci', 'ci.id', '=', 'p.customer_invoice_id')
                     ->where('ci.branch_id', $branchId);
@@ -2470,6 +2474,9 @@ class ReportController extends Controller
 
         $creditPaymentsQuery = DB::table('customer_invoice_payments as cip')
             ->join('customer_invoices as ci', 'ci.id', '=', 'cip.customer_invoice_id');
+        if (SchemaProbe::hasColumn('customer_invoice_payments', 'is_account_credit_application')) {
+            $creditPaymentsQuery->where('cip.is_account_credit_application', false);
+        }
         if ($orgId) {
             $creditPaymentsQuery->where('cip.organization_id', $orgId);
         }
@@ -2814,6 +2821,9 @@ class ReportController extends Controller
                 'u.username as received_by',
                 'cip.reference_number',
             ]);
+        if (SchemaProbe::hasColumn('customer_invoice_payments', 'is_account_credit_application')) {
+            $q->where('cip.is_account_credit_application', false);
+        }
 
         if (SchemaProbe::hasColumn('customer_invoice_payments', 'organization_id')) {
             $q->addSelect('cip.organization_id');
@@ -4266,10 +4276,25 @@ class ReportController extends Controller
         $payments = DB::table('customer_invoice_payments')
             ->where('customer_num', $customerNum)
             ->when($orgId && SchemaProbe::hasColumn('customer_invoice_payments', 'organization_id'), fn ($q) => $q->where('organization_id', $orgId))
+            ->when(
+                SchemaProbe::hasColumn('customer_invoice_payments', 'is_account_credit_application'),
+                fn ($q) => $q->where('is_account_credit_application', false),
+            )
             ->whereDate('date_paid', '>=', $fromDate)
             ->whereDate('date_paid', '<=', $toDate)
             ->orderBy('date_paid')
             ->get();
+
+        $accountCreditTransactions = SchemaProbe::hasTable('customer_account_credit_transactions')
+            ? DB::table('customer_account_credit_transactions')
+                ->where('customer_num', $customerNum)
+                ->when($orgId, fn ($q) => $q->where('organization_id', $orgId))
+                ->whereDate('transaction_date', '>=', $fromDate)
+                ->whereDate('transaction_date', '<=', $toDate)
+                ->orderBy('transaction_date')
+                ->orderBy('id')
+                ->get()
+            : collect();
 
         $creditNotes = collect();
         if (SchemaProbe::hasTable('credit_notes')) {
@@ -4358,9 +4383,28 @@ class ReportController extends Controller
 
         $totalInvoiced = $invoices->sum(fn ($row) => (float) $row->statement_debit);
         $totalCredits = $creditNotes->sum(fn ($row) => (float) $row->total_amount);
-        $totalPaid = $payments->sum(fn ($row) => (float) $row->amount_paid);
-        $periodNet = round($opening + $totalInvoiced - $totalCredits - $totalPaid, 2);
-        $amountDue = round((float) $customer->current_balance, 2);
+        $accountCreditPayments = (float) $accountCreditTransactions
+            ->where('transaction_type', 'applied')
+            ->sum('amount');
+        $totalPaid = $payments
+            ->reject(fn ($row) => (bool) ($row->is_account_credit_application ?? false))
+            ->sum(fn ($row) => (float) $row->amount_paid);
+        $accountCreditsReceived = (float) $accountCreditTransactions
+            ->where('transaction_type', 'received')
+            ->sum('amount');
+        $accountCreditsApplied = (float) $accountCreditTransactions
+            ->where('transaction_type', 'applied')
+            ->sum('amount');
+        $availableAccountCredit = SchemaProbe::hasTable('customer_account_credit_transactions')
+            ? app(\App\Services\Accounting\CustomerAccountCreditService::class)
+                ->availableBalance($orgId ?: (int) $customer->organization_id, $customerNum)
+            : 0.0;
+        $periodNet = round(
+            $opening + $totalInvoiced - $totalCredits - $totalPaid
+                - $accountCreditPayments - $accountCreditsReceived + $accountCreditsApplied,
+            2,
+        );
+        $amountDue = round((float) $customer->current_balance - $availableAccountCredit, 2);
 
         return [
             'customer' => [
@@ -4374,6 +4418,7 @@ class ReportController extends Controller
                 'terms_of_payment' => $customer->terms_of_payment,
                 'credit_limit' => (float) $customer->credit_limit,
                 'current_balance' => (float) $customer->current_balance,
+                'available_credit_balance' => $availableAccountCredit,
                 'branch_id' => $customer->branch_id,
                 'branch_name' => $branchName,
                 'route_id' => $customer->route_id,
@@ -4382,12 +4427,17 @@ class ReportController extends Controller
             'invoices' => $invoices->values(),
             'credit_notes' => $creditNotes->values(),
             'payments' => $payments,
+            'account_credit_transactions' => $accountCreditTransactions,
             'sales' => $sales,
             'aging' => $aging,
             'summary' => [
                 'total_invoiced' => round($totalInvoiced, 2),
                 'total_credits' => round($totalCredits, 2),
                 'total_paid' => round($totalPaid, 2),
+                'account_credit_payments' => round($accountCreditPayments, 2),
+                'account_credits_received' => round($accountCreditsReceived, 2),
+                'account_credits_applied' => round($accountCreditsApplied, 2),
+                'available_credit_balance' => $availableAccountCredit,
                 'opening_balance' => $opening,
                 'period_balance' => $periodNet,
                 'outstanding_balance' => $amountDue,
@@ -4466,7 +4516,22 @@ class ReportController extends Controller
             ->whereDate('date_paid', '<', $fromDate)
             ->sum('amount_paid');
 
-        return round($invoiced - $credits - $paid, 2);
+        $accountCreditBalance = 0.0;
+        if (SchemaProbe::hasTable('customer_account_credit_transactions')) {
+            $accountCredits = DB::table('customer_account_credit_transactions')
+                ->where('customer_num', $customerNum)
+                ->when($orgId, fn ($q) => $q->where('organization_id', $orgId))
+                ->whereDate('transaction_date', '<', $fromDate)
+                ->selectRaw("
+                    COALESCE(SUM(CASE WHEN transaction_type = 'received' THEN amount ELSE 0 END), 0) as received,
+                    COALESCE(SUM(CASE WHEN transaction_type = 'applied' THEN amount ELSE 0 END), 0) as applied
+                ")
+                ->first();
+            $accountCreditBalance = (float) ($accountCredits->received ?? 0)
+                - (float) ($accountCredits->applied ?? 0);
+        }
+
+        return round($invoiced - $credits - $paid - $accountCreditBalance, 2);
     }
 
     protected function customerStatementAging(

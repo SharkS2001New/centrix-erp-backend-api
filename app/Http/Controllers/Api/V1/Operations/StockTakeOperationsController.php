@@ -663,17 +663,25 @@ class StockTakeOperationsController extends Controller
             $lines = StockTakeLine::where('session_id', $lockedSession->id)->lockForUpdate()->get();
             $orgId = (int) ($user->organization_id
                 ?? DB::table('branches')->where('id', $lockedSession->branch_id)->value('organization_id'));
+            $productRows = collect();
+            foreach ($lines->pluck('product_code')->unique()->chunk(1000) as $productCodes) {
+                $productRows = $productRows->concat(
+                    Product::query()
+                        ->where('organization_id', $orgId)
+                        ->whereIn('product_code', $productCodes)
+                        ->get(['product_code', 'manage_stock', 'track_imei', 'last_cost_price']),
+                );
+            }
+            $products = $productRows->keyBy('product_code');
 
             $adjustedLines = collect();
 
             foreach ($lines as $line) {
-                $product = Product::query()
-                    ->where('organization_id', $orgId)
-                    ->where('product_code', $line->product_code)
-                    ->first(['manage_stock', 'track_imei']);
+                $product = $products->get($line->product_code);
                 if (! $product || ! $product->manage_stock) {
                     continue;
                 }
+                $this->trackImeiCache[$orgId.'|'.$line->product_code] = (bool) $product->track_imei;
 
                 // Untouched defaults must not rewrite live stock (would undo POS sales/receipts).
                 if (! (bool) ($line->is_counted ?? false)) {
@@ -741,10 +749,7 @@ class StockTakeOperationsController extends Controller
                     continue;
                 }
 
-                $unitCost = max(0, (float) (Product::query()
-                    ->where('organization_id', $orgId)
-                    ->where('product_code', $line->product_code)
-                    ->value('last_cost_price') ?? 0));
+                $unitCost = max(0, (float) ($product->last_cost_price ?? 0));
 
                 $this->postStockLedger([
                     'branch_id' => $lockedSession->branch_id,

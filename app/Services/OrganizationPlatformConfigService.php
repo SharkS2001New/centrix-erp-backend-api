@@ -242,6 +242,9 @@ class OrganizationPlatformConfigService
         if (array_key_exists('enable_shop_debtors', $salesPlatform)) {
             $nextSales['enable_shop_debtors'] = (bool) $salesPlatform['enable_shop_debtors'];
         }
+        if (array_key_exists('allow_debtors_overpayment', $salesPlatform)) {
+            $nextSales['allow_debtors_overpayment'] = (bool) $salesPlatform['allow_debtors_overpayment'];
+        }
         if (($nextSales['enable_shop_debtors'] ?? true) === false) {
             $nextSales['enable_credit_payment'] = false;
         }
@@ -731,6 +734,7 @@ class OrganizationPlatformConfigService
 
         $defaults = [
             'show_checkout_on_create_order' => true,
+            'as_mobile_new_order_pending' => false,
             'enable_mobile_orders' => ! in_array($deploymentProfile, ['small_shop', 'supermarket'], true),
             // Centrix AS Mobile outlet app — on by default when the org has shop sales shells.
             'sales_rep_stock_enabled' => false,
@@ -810,6 +814,7 @@ class OrganizationPlatformConfigService
             // Shop Debtors often need a wider window than day-to-day orders (1 month default).
             'shop_debtors_default_days' => 30,
             'enable_shop_debtors' => true,
+            'allow_debtors_overpayment' => false,
             'reports_default_date_range_days' => 30,
             'orders_list_search_days' => $isDistribution ? 60 : 30,
             'orders_list_sort' => '-created_at',
@@ -878,10 +883,12 @@ class OrganizationPlatformConfigService
 
         return [
             'show_checkout_on_create_order' => (bool) ($sales['show_checkout_on_create_order'] ?? true),
+            'as_mobile_new_order_pending' => (bool) ($sales['as_mobile_new_order_pending'] ?? false),
             'enable_mobile_orders' => (bool) ($sales['enable_mobile_orders'] ?? true),
             'enable_mobile_orders_returns_card' => (bool) ($sales['enable_mobile_orders_returns_card'] ?? false),
             'enable_mobile_orders_payments_card' => (bool) ($sales['enable_mobile_orders_payments_card'] ?? false),
             'enable_mobile_orders_expenses_card' => (bool) ($sales['enable_mobile_orders_expenses_card'] ?? false),
+            'allow_debtors_overpayment' => (bool) ($sales['allow_debtors_overpayment'] ?? false),
             'auto_approve_expenses' => (bool) ($sales['auto_approve_expenses'] ?? false),
             'sales_rep_stock_enabled' => (bool) ($sales['sales_rep_stock_enabled'] ?? false),
             'sales_rep_stock_only_assigned_products' => (bool) ($sales['sales_rep_stock_only_assigned_products'] ?? false),

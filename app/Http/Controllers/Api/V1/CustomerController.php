@@ -7,6 +7,7 @@ use App\Services\Customers\CustomerNumberAllocator;
 use App\Services\Customers\CustomerRoutePolicy;
 use App\Services\Customers\CustomerUniquenessValidator;
 use App\Services\Accounting\CustomerReceivablePaymentService;
+use App\Services\Accounting\CustomerAccountCreditService;
 use App\Services\Auth\UserAccessService;
 use App\Services\Auth\UserMobileOrderScopeService;
 use App\Services\Erp\ErpContext;
@@ -197,6 +198,17 @@ class CustomerController extends BaseResourceController
             'amount_applied' => $result['amount_applied'],
             'customer' => $result['customer'],
         ], 201);
+    }
+
+    public function accountCredit(Request $request, string $customer)
+    {
+        $model = $this->findScopedModel($request, $customer);
+
+        return response()->json([
+            'customer_num' => (int) $model->customer_num,
+            'available_credit_balance' => app(CustomerAccountCreditService::class)
+                ->availableBalance((int) $model->organization_id, (int) $model->customer_num),
+        ]);
     }
 
     public function store(Request $request)

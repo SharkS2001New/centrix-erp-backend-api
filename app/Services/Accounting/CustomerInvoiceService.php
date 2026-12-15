@@ -573,10 +573,25 @@ class CustomerInvoiceService
             $organizationId = (int) $payment->organization_id;
             $customerNum = (int) $payment->customer_num;
             $sale = $invoice->sale;
+            $isAccountCreditApplication = (bool) ($payment->is_account_credit_application ?? false);
             $reverseSaleTenders = $sale
                 && $this->shouldReverseSaleTendersOnVoid($payment, $invoice);
 
             $payment->delete();
+
+            if ($isAccountCreditApplication) {
+                app(CustomerAccountCreditService::class)->recordReceived(
+                    $organizationId,
+                    $customerNum,
+                    $payment->branch_id ? (int) $payment->branch_id : null,
+                    $sale ? (int) $sale->id : null,
+                    $paymentMethodId,
+                    $amount,
+                    $payment->reference_number,
+                    $user->id,
+                    'Account credit restored after voiding an invoice payment',
+                );
+            }
 
             // Mirrored CIP rows are copies of sale_payments. Deleting only the CIP leaves
             // tenders in place, so syncPaidTotalsFromPayments keeps Paid via max(cip, tenders)
@@ -595,13 +610,15 @@ class CustomerInvoiceService
                     (float) $invoice->amount_paid,
                     $paymentMethodId,
                 );
-                app(CustomerPaymentJournalService::class)->reverseIfEnabled(
-                    $sale,
-                    $user,
-                    $gate,
-                    $amount,
-                    $paymentMethodId,
-                );
+                if (! $isAccountCreditApplication) {
+                    app(CustomerPaymentJournalService::class)->reverseIfEnabled(
+                        $sale,
+                        $user,
+                        $gate,
+                        $amount,
+                        $paymentMethodId,
+                    );
+                }
             }
 
             $this->refreshCustomerBalance($organizationId, $customerNum);

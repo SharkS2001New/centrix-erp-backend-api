@@ -21,11 +21,8 @@ class PlatformSpeedQueryTracker
 
     public function enableForRequest(): void
     {
-        if (! config('platform_speed.db_listen')) {
-            return;
-        }
-        $this->active = true;
         $this->counts = [];
+        $this->active = $this->recorder->shouldSampleQuery();
     }
 
     public function disable(): void
@@ -54,7 +51,7 @@ class PlatformSpeedQueryTracker
         $this->counts[$fingerprint] = (int) ($this->counts[$fingerprint] ?? 0) + 1;
         $nPlus = $this->counts[$fingerprint] >= (int) config('platform_speed.n_plus_one_threshold', 8);
 
-        $this->recorder->recordQuery($fingerprint, $preview, $ms, $slow, $nPlus);
+        $this->recorder->recordSampledQuery($fingerprint, $preview, $ms, $slow, $nPlus);
     }
 
     public function fingerprint(string $sql): string

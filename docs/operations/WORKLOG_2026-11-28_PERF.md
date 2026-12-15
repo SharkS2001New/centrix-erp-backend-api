@@ -137,85 +137,6 @@ could have flipped a grant to a deny) and fixed before merge.
   values and UOM conversion.
 - No production data was queried or changed. No commit or deployment was made.
 
-## 2026-12-15 — Cross-module speed-gap review
-
-### Scope and limits
-
-- Read-only source review across the Flutter app's shared API/catalogue paths,
-  POS, stock list, and branch-aware inventory, plus backend API telemetry,
-  checkout, stock-take, report, and picker paths.
-- No production or local business data was queried, and no files outside this
-  work log were changed. Both worktrees had unrelated uncommitted changes; they
-  were preserved.
-- This establishes code-path scaling risks, not current live latency by module.
-- Read-only aggregate inspection of the configured local `centrix_erp`
-  telemetry found no API-route or DB-query minute rows; local flush logs also
-  reported zero API/query keys. The reason is unknown (possibly no API traffic
-  on this instance), so route-level ranking and current checkout latency could
-  not be established.
-- Its 24-hour infrastructure sample contained 629 rows: disk usage ranged
-  91.5–97.4% (average 93.6%; 194 samples at or above 95%); OS load average
-  peaked at 29.95 (18 samples >= 8, 4 >= 16). MySQL connected threads peaked
-  at 6, queue backlog at 2, and failed jobs at 0. `disk_used_percent` measures
-  the filesystem containing Laravel `storage_path()`; `load_1` is OS load,
-  not CPU percentage, and cannot be classified without host CPU count. These
-  local samples are a capacity warning, not proof of production impact.
-
-### Confirmed code-path risks
-
-1. **Stock-take completion has line-count-proportional database work.**
-   `StockTakeOperationsController::completeStockTakeSession` queries the
-   product for each line (around lines 669–675); each non-zero variance then
-   queries that product again for its cost (around lines 737–744), in addition
-   to stock locks, balance reads, and ledger writes. The prior stock-flow audit
-   observed stock-take sessions with 514 lines per location, so this is a
-   concrete scaling risk for large counts. Optimize only with batched,
-   organization-scoped product/cost reads and preserve per-product locks and
-   ledger order; measure query count and transaction duration before/after.
-
-2. **Bulk product hydration uses serial HTTP chunks.**
-   `CatalogApi::fetchProductsByCodes` awaits each request in a loop of 200
-   product codes (around lines 264–290). Long orders or histories therefore
-   add one sequential round trip for every 200 distinct codes. Consider bounded
-   parallel chunks or a suitable bulk endpoint after measuring common and
-   worst-case order sizes.
-
-3. **All-branches stock view fans out without a concurrency bound.**
-   `ProductsStockScreen::_loadAllBranches` issues one product-page request for
-   every selected branch in `Future.wait` (around lines 677–688), then merges
-   each branch's results locally. This is reasonable for a few branches but
-   increases simultaneous API load and response memory with branch count.
-   Measure with the largest-branch organizations before choosing a capped
-   concurrency or aggregate API.
-
-4. **Query telemetry sampling does not skip fingerprint work.**
-   DB listening is enabled by default and the default query sample rate is 15%
-   (`config/platform_speed.php`). `PlatformSpeedQueryTracker::handle` normalizes
-   and hashes every query before `PlatformSpeedMetricsRecorder::recordQuery`
-   applies sampling. This is a potential CPU cost on query-heavy requests;
-   profile it before changing instrumentation.
-
-### Existing unresolved measurement
-
-- The earlier performance pass recorded checkout latency around 5.6 seconds on
-  average with about 2.2 seconds of median transaction time not attributed by
-  the then-current sub-timers. Checkout now logs `lock_ms`, `setup_ms`, and
-  transaction phase timings, but no newer deployment samples were inspected.
-  Do not assume the historical gap is still present or optimize by inference.
-
-### Next validation
-
-- Use the authorized read-only `platform_speed_api_minutes` and
-  `platform_speed_query_minutes` telemetry to rank route p95, errors, and
-  expensive query fingerprints across modules; review recent `Slow checkout`
-  logs to establish whether checkout remains an outlier. First resolve why the
-  configured instance is flushing zero API/query keys, or collect the same
-  aggregates from the serving environment.
-- Reproduce the three code-path risks with representative product counts,
-  branch counts, and stock-take line counts; compare total elapsed time,
-  request/query count, and response bytes.
-- No code fix, production query, deployment, commit, or push was performed.
-
 ## 2026-12-12 — Web receiving continuation and Store inventory recheck
 
 - Rechecked Store stock receiving and stock-take paths across mobile, web, and
@@ -344,3 +265,123 @@ could have flipped a grant to a deny) and fixed before merge.
   balance/cancellation policy and stock-take fixture/schema assumptions; these
   do not indicate ledger-balance failures and were not changed here.
 - No production data was queried or changed. No commit or deployment was made.
+
+## 2026-12-15 — Cross-module speed-gap review
+
+### Scope and limits
+
+- Read-only source review across the Flutter app's shared API/catalogue paths,
+  POS, stock list, and branch-aware inventory, plus backend API telemetry,
+  checkout, stock-take, report, and picker paths.
+- No production or local business data was queried, and no files outside this
+  work log were changed. Both worktrees had unrelated uncommitted changes; they
+  were preserved.
+- This establishes code-path scaling risks, not current live latency by module.
+- Read-only aggregate inspection of the configured local `centrix_erp`
+  telemetry found no API-route or DB-query minute rows; local flush logs also
+  reported zero API/query keys. The reason is unknown (possibly no API traffic
+  on this instance), so route-level ranking and current checkout latency could
+  not be established.
+- Its 24-hour infrastructure sample contained 629 rows: disk usage ranged
+  91.5–97.4% (average 93.6%; 194 samples at or above 95%); OS load average
+  peaked at 29.95 (18 samples >= 8, 4 >= 16). MySQL connected threads peaked
+  at 6, queue backlog at 2, and failed jobs at 0. `disk_used_percent` measures
+  the filesystem containing Laravel `storage_path()`; `load_1` is OS load,
+  not CPU percentage, and cannot be classified without host CPU count. These
+  local samples are a capacity warning, not proof of production impact.
+
+### Confirmed code-path risks
+
+1. **Stock-take completion has line-count-proportional database work.**
+   `StockTakeOperationsController::completeStockTakeSession` queries the
+   product for each line (around lines 669–675); each non-zero variance then
+   queries that product again for its cost (around lines 737–744), in addition
+   to stock locks, balance reads, and ledger writes. The prior stock-flow audit
+   observed stock-take sessions with 514 lines per location, so this is a
+   concrete scaling risk for large counts. Optimize only with batched,
+   organization-scoped product/cost reads and preserve per-product locks and
+   ledger order; measure query count and transaction duration before/after.
+
+2. **Bulk product hydration uses serial HTTP chunks.**
+   `CatalogApi::fetchProductsByCodes` awaits each request in a loop of 200
+   product codes (around lines 264–290). Long orders or histories therefore
+   add one sequential round trip for every 200 distinct codes. Consider bounded
+   parallel chunks or a suitable bulk endpoint after measuring common and
+   worst-case order sizes.
+
+3. **All-branches stock view fans out without a concurrency bound.**
+   `ProductsStockScreen::_loadAllBranches` issues one product-page request for
+   every selected branch in `Future.wait` (around lines 677–688), then merges
+   each branch's results locally. This is reasonable for a few branches but
+   increases simultaneous API load and response memory with branch count.
+   Measure with the largest-branch organizations before choosing a capped
+   concurrency or aggregate API.
+
+4. **Query telemetry sampling does not skip fingerprint work.**
+   DB listening is enabled by default and the default query sample rate is 15%
+   (`config/platform_speed.php`). `PlatformSpeedQueryTracker::handle` normalizes
+   and hashes every query before `PlatformSpeedMetricsRecorder::recordQuery`
+   applies sampling. This is a potential CPU cost on query-heavy requests;
+   profile it before changing instrumentation.
+
+### Existing unresolved measurement
+
+- The earlier performance pass recorded checkout latency around 5.6 seconds on
+  average with about 2.2 seconds of median transaction time not attributed by
+  the then-current sub-timers. Checkout now logs `lock_ms`, `setup_ms`, and
+  transaction phase timings, but no newer deployment samples were inspected.
+  Do not assume the historical gap is still present or optimize by inference.
+
+### Next validation
+
+- Use the authorized read-only `platform_speed_api_minutes` and
+  `platform_speed_query_minutes` telemetry to rank route p95, errors, and
+  expensive query fingerprints across modules; review recent `Slow checkout`
+  logs to establish whether checkout remains an outlier. First resolve why the
+  configured instance is flushing zero API/query keys, or collect the same
+  aggregates from the serving environment.
+- Reproduce the three code-path risks with representative product counts,
+  branch counts, and stock-take line counts; compare total elapsed time,
+  request/query count, and response bytes.
+- No code fix, production query, deployment, commit, or push was performed.
+
+## 2026-12-15 — Speed-gap implementation follow-up
+
+### Changes
+
+- Stock-take completion now loads organization-scoped product metadata and
+  valuation costs in chunks of at most 1,000 product codes, and reuses the
+  loaded `track_imei` value in the shared ledger helper. The journal service
+  likewise batches product/UOM reads for variance lines only. Per-product stock
+  locks, transaction boundaries, and ledger ordering remain unchanged.
+- Added a regression assertion for product SELECT count during completion. The
+  initial run observed four product reads; after caching tracking metadata from
+  the batch, the focused store stock-take test passed with the two-query cap.
+- Bulk product-code hydration and all-branches stock-page loading now execute
+  ordered batches with at most four requests in flight. Request failures still
+  propagate to existing callers.
+- Query sampling is now selected once per request, before SQL fingerprint
+  normalization/hashing; sampled requests retain fingerprint aggregation and
+  N+1 detection.
+
+### Verification
+
+- `StockTakeBalanceTest::test_store_stock_take_saves_and_applies_multiple_product_counts`:
+  passed (10 assertions).
+- `PlatformSpeedQuerySamplingTest`: passed (3 tests, 7 assertions).
+- Flutter analyzer: no issues in the changed catalog, stock page, concurrency
+  helper, and related tests.
+- Flutter concurrency tests: passed (2 tests); product catalog tests: passed
+  (16 tests).
+- PHP syntax checks passed for all changed backend PHP files, and `git diff
+  --check` passed in both repositories.
+- No production data was queried or changed. No deployment, commit, or push was
+  made.
+
+### Remaining measurement limits
+
+- No serving-environment route/query telemetry was available to validate
+  latency changes by module. The local storage-capacity warning and previously
+  observed checkout timing gap remain operational measurement items; this
+  implementation does not claim to resolve either.
+*** End of File

@@ -292,6 +292,7 @@ return [
     'platform_controlled' => [
         'sales' => [
             'show_checkout_on_create_order',
+            'as_mobile_new_order_pending',
             'enable_mobile_orders',
             'mobile_enable_field_attendance',
             'enable_mobile_orders_returns_card',
@@ -621,6 +622,7 @@ return [
             'enable_credit_payment' => true,
             'enable_shop_debtors' => true,
             'allow_credit_pay_now' => true,
+            'allow_debtors_overpayment' => false,
             'show_checkout_on_create_order' => true,
             'enable_checkout_customer_name' => false,
             'enable_checkout_customer_phone' => false,
