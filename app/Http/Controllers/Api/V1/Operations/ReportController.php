@@ -3632,6 +3632,16 @@ class ReportController extends Controller
                 $view,
                 $effectiveSumColumns,
             );
+            if (request()->boolean('summary_only')) {
+                return [
+                    'data' => [],
+                    'current_page' => 1,
+                    'last_page' => 1,
+                    'per_page' => 1,
+                    'total' => (int) ($summary['row_count'] ?? 0),
+                    'summary' => $summary,
+                ];
+            }
             $paginator = $this->paginateReportQueryWithKnownTotal(
                 $aggregated,
                 $filters,
@@ -3658,6 +3668,7 @@ class ReportController extends Controller
                     $sumColumns,
                     $maxColumns,
                     $request->input('q'),
+                    $request->boolean('summary_only'),
                     $page,
                     $perPage,
                     $request->input('sort'),
