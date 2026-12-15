@@ -57,4 +57,12 @@ class CrudPermissionTest extends TestCase
 
         $this->getJson('/api/v1/sales')->assertOk();
     }
+
+    public function test_cashier_cannot_access_profit_loss_without_permission(): void
+    {
+        Sanctum::actingAs($this->cashierWithoutCatalogueAccess());
+
+        $this->getJson('/api/v1/reports/profit-loss?from_date=2026-12-01&to_date=2026-12-14')
+            ->assertForbidden();
+    }
 }

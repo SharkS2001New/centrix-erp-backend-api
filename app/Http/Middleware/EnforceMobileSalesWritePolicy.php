@@ -340,7 +340,12 @@ class EnforceMobileSalesWritePolicy
         if ($this->hasPrefix($path, ['purchase-orders', 'purchases', 'purchase-invoices'])) {
             return ['purchases'];
         }
-        if ($this->hasPrefix($path, ['stock-receipts', 'receipts', 'inventory/receipts'])) {
+        if ($this->hasPrefix($path, [
+            'stock-receipts',
+            'receipts',
+            'inventory/receive',
+            'inventory/receipts',
+        ])) {
             return ['receive_stock'];
         }
         if ($this->hasPrefix($path, ['stock-takes', 'stock-take', 'inventory/stock-take'])) {
@@ -352,6 +357,8 @@ class EnforceMobileSalesWritePolicy
             'inventory/adjust',
             'inventory/movements',
             'inventory/transfers',
+            'inventory/branch-transfers',
+            'inventory/branch-transfer',
             'inventory/damages',
         ])) {
             return ['stock'];

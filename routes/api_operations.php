@@ -1,48 +1,71 @@
 <?php
 
-use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\Api\V1\AiAssistantController;
+use App\Http\Controllers\Api\V1\AiInsightsController;
 use App\Http\Controllers\Api\V1\DamageController;
-use App\Http\Controllers\Api\V1\Operations\CartOperationsController;
-use App\Http\Controllers\Api\V1\Operations\CheckoutController;
-use App\Http\Controllers\Api\V1\Operations\OrderWorkflowController;
-use App\Http\Controllers\Api\V1\Operations\StockOperationsController;
-use App\Http\Controllers\Api\V1\Operations\StockTransferController;
-use App\Http\Controllers\Api\V1\Operations\BranchStockTransferController;
-use App\Http\Controllers\Api\V1\Operations\LpoReceiveController;
-use App\Http\Controllers\Api\V1\Operations\PaymentOperationsController;
-use App\Http\Controllers\Api\V1\Operations\TillOperationsController;
-use App\Http\Controllers\Api\V1\Operations\ReferencePickerController;
-use App\Http\Controllers\Api\V1\Operations\ReportController;
-use App\Http\Controllers\Api\V1\Operations\HrReportController;
-use App\Http\Controllers\Api\V1\Operations\ReportBuilderController;
-use App\Http\Controllers\Api\V1\Operations\ExternalAccountingController;
-use App\Http\Controllers\Api\V1\Operations\FiscalPeriodController;
-use App\Http\Controllers\Api\V1\Operations\JournalOperationsController;
-use App\Http\Controllers\Api\V1\Operations\AccountingSettingsController;
-use App\Http\Controllers\Api\V1\Operations\YearEndCloseController;
+use App\Http\Controllers\Api\V1\FieldRepHrLinkageController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityCheckController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityDashboardController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityFloorTableController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityFolioController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityFrontDeskController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityHousekeepingController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityNightAuditController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityOutletController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityRatePlanController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityRecipeController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityReservationController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityRoomController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalityRoomTypeController;
+use App\Http\Controllers\Api\V1\Hospitality\HospitalitySettingsController;
+use App\Http\Controllers\Api\V1\KraAgentController;
+use App\Http\Controllers\Api\V1\KraResponseController;
+use App\Http\Controllers\Api\V1\MobileDriverAttendanceAdminController;
+use App\Http\Controllers\Api\V1\MobileFieldAttendanceController;
 use App\Http\Controllers\Api\V1\Operations\AccountingReportController;
-use App\Http\Controllers\Api\V1\Operations\BankReconciliationController;
+use App\Http\Controllers\Api\V1\Operations\AccountingSettingsController;
 use App\Http\Controllers\Api\V1\Operations\AttendanceClockController;
 use App\Http\Controllers\Api\V1\Operations\AttendanceMissedPunchesController;
-use App\Http\Controllers\Api\V1\Operations\CompanyMobileAttendanceController;
+use App\Http\Controllers\Api\V1\Operations\BackofficeOrderLineEditController;
+use App\Http\Controllers\Api\V1\Operations\BankReconciliationController;
+use App\Http\Controllers\Api\V1\Operations\BranchStockTransferController;
+use App\Http\Controllers\Api\V1\Operations\CartOperationsController;
+use App\Http\Controllers\Api\V1\Operations\CheckoutController;
 use App\Http\Controllers\Api\V1\Operations\CompanyPremisesController;
-use App\Http\Controllers\Api\V1\FieldRepHrLinkageController;
-use App\Http\Controllers\Api\V1\MobileFieldAttendanceController;
-use App\Http\Controllers\Api\V1\MobileDriverAttendanceAdminController;
-use App\Http\Controllers\Api\V1\Operations\PayrollOperationsController;
-use App\Http\Controllers\Api\V1\Operations\ReturnOperationsController;
-use App\Http\Controllers\Api\V1\Operations\MpesaReconciliationController;
 use App\Http\Controllers\Api\V1\Operations\EquityReconciliationController;
-use App\Http\Controllers\Api\V1\Operations\MpesaPaymentController;
-use App\Http\Controllers\Api\V1\Operations\KraProductRegistrationController;
+use App\Http\Controllers\Api\V1\Operations\ExternalAccountingController;
+use App\Http\Controllers\Api\V1\Operations\FiscalPeriodController;
+use App\Http\Controllers\Api\V1\Operations\HrReportController;
+use App\Http\Controllers\Api\V1\Operations\JournalOperationsController;
 use App\Http\Controllers\Api\V1\Operations\KraOperationsController;
-use App\Http\Controllers\Api\V1\KraResponseController;
+use App\Http\Controllers\Api\V1\Operations\KraProductRegistrationController;
+use App\Http\Controllers\Api\V1\Operations\LpoReceiveController;
 use App\Http\Controllers\Api\V1\Operations\MobileAttendanceController;
-use App\Http\Controllers\Api\V1\Operations\MobileDriverController;
 use App\Http\Controllers\Api\V1\Operations\MobileDriverAttendanceController;
+use App\Http\Controllers\Api\V1\Operations\MobileDriverController;
 use App\Http\Controllers\Api\V1\Operations\MobileManagerAdminController;
 use App\Http\Controllers\Api\V1\Operations\MobileManagerController;
 use App\Http\Controllers\Api\V1\Operations\MobileSalesController;
+use App\Http\Controllers\Api\V1\Operations\MpesaPaymentController;
+use App\Http\Controllers\Api\V1\Operations\MpesaReconciliationController;
+use App\Http\Controllers\Api\V1\Operations\OrderNumberReserveController;
+use App\Http\Controllers\Api\V1\Operations\OrderWorkflowController;
+use App\Http\Controllers\Api\V1\Operations\PaymentOperationsController;
+use App\Http\Controllers\Api\V1\Operations\PayrollOperationsController;
+use App\Http\Controllers\Api\V1\Operations\ReferencePickerController;
+use App\Http\Controllers\Api\V1\Operations\ReportBuilderController;
+use App\Http\Controllers\Api\V1\Operations\ReportController;
+use App\Http\Controllers\Api\V1\Operations\ReturnOperationsController;
+use App\Http\Controllers\Api\V1\Operations\SaleMergeController;
+use App\Http\Controllers\Api\V1\Operations\StockOperationsController;
+use App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController;
+use App\Http\Controllers\Api\V1\Operations\StockTransferController;
+use App\Http\Controllers\Api\V1\Operations\TillOperationsController;
+use App\Http\Controllers\Api\V1\Operations\YearEndCloseController;
+use App\Http\Controllers\Api\V1\PodRecordController;
+use Illuminate\Support\Facades\Route;
 
 Route::middleware('auth:sanctum')->group(function () {
 
@@ -197,24 +220,23 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::delete('carts/{cartId}/payment', [CartOperationsController::class, 'clearCartPayments']);
         Route::post('carts/{cartId}/checkout', [CheckoutController::class, 'fromCart']);
         Route::post('carts/{cartId}/checkout-quote', [CheckoutController::class, 'quoteFromCart']);
-        Route::post('order-numbers/reserve', [\App\Http\Controllers\Api\V1\Operations\OrderNumberReserveController::class, 'reserve']);
+        Route::post('order-numbers/reserve', [OrderNumberReserveController::class, 'reserve']);
         Route::post('orders/{saleId}/restore-to-cart', [CartOperationsController::class, 'restoreHeldOrder']);
         Route::post('orders/{saleId}/cancel-held', [CartOperationsController::class, 'cancelHeldOrder']);
         Route::post('orders/{saleId}/cancel', [CartOperationsController::class, 'cancelOrder']);
         Route::post('orders/{saleId}/request-cancellation', [OrderWorkflowController::class, 'requestCancellation']);
     });
 
-
     Route::middleware('erp.permission:sales.manage')->prefix('sales')->group(function () {
         Route::get('orders/{saleId}/load-weight-status', [OrderWorkflowController::class, 'loadWeightStatus']);
         Route::post('orders/{saleId}/product-weights', [OrderWorkflowController::class, 'updateOrderProductWeights']);
         Route::post('orders/{saleId}/transition', [OrderWorkflowController::class, 'transition']);
-        Route::post('orders/{saleId}/pod', [\App\Http\Controllers\Api\V1\PodRecordController::class, 'storeForSale']);
+        Route::post('orders/{saleId}/pod', [PodRecordController::class, 'storeForSale']);
     });
 
     Route::middleware('erp.permission:sales.orders.edit')->prefix('sales')->group(function () {
-        Route::patch('orders/{saleId}/line-quantities', [\App\Http\Controllers\Api\V1\Operations\BackofficeOrderLineEditController::class, 'updateLineQuantities']);
-        Route::post('orders/merge', [\App\Http\Controllers\Api\V1\Operations\SaleMergeController::class, 'merge']);
+        Route::patch('orders/{saleId}/line-quantities', [BackofficeOrderLineEditController::class, 'updateLineQuantities']);
+        Route::post('orders/merge', [SaleMergeController::class, 'merge']);
     });
 
     Route::post('sales/{saleId}/payments', [PaymentOperationsController::class, 'paySale'])
@@ -270,25 +292,30 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('transfer', [StockTransferController::class, 'store']);
         Route::post('transfer/request', [StockTransferController::class, 'requestTransfer']);
         Route::get('branch-transfers', [BranchStockTransferController::class, 'index']);
-        Route::post('branch-transfer', [BranchStockTransferController::class, 'store']);
         Route::post('branch-transfer/products', [BranchStockTransferController::class, 'bulkMoveProducts'])
             ->middleware('erp.permission:products.manage');
         Route::post('returns', [ReturnOperationsController::class, 'store']);
     });
 
+    Route::middleware(['erp.module:inventory', 'erp.permission:inventory.transfers.create|inventory.manage'])
+        ->prefix('inventory')
+        ->group(function () {
+            Route::post('branch-transfer', [BranchStockTransferController::class, 'store']);
+        });
+
     Route::middleware(['erp.module:inventory', 'erp.permission:inventory.stock_take.create|inventory.manage'])
         ->prefix('inventory')
         ->group(function () {
-            Route::post('stock-take/{sessionId}/initialize', [\App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController::class, 'initialize']);
-            Route::post('stock-take/{sessionId}/save-counts', [\App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController::class, 'saveCounts']);
-            Route::post('stock-take/{sessionId}/complete', [\App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController::class, 'complete']);
+            Route::post('stock-take/{sessionId}/initialize', [StockTakeOperationsController::class, 'initialize']);
+            Route::post('stock-take/{sessionId}/save-counts', [StockTakeOperationsController::class, 'saveCounts']);
+            Route::post('stock-take/{sessionId}/complete', [StockTakeOperationsController::class, 'complete']);
         });
 
     Route::middleware([
         'erp.module:inventory',
         'erp.permission:inventory.stock_take.view|inventory.stock_take.create|inventory.stock_take.approve|inventory.manage',
     ])->prefix('inventory')->group(function () {
-        Route::get('stock-take/{sessionId}/serial-variances', [\App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController::class, 'serialVariances']);
+        Route::get('stock-take/{sessionId}/serial-variances', [StockTakeOperationsController::class, 'serialVariances']);
     });
 
     Route::middleware([
@@ -297,7 +324,7 @@ Route::middleware('auth:sanctum')->group(function () {
     ])
         ->prefix('inventory')
         ->post('stock-take/{sessionId}/resolve-missing-serials', [
-            \App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController::class,
+            StockTakeOperationsController::class,
             'resolveMissingSerials',
         ]);
 
@@ -306,7 +333,7 @@ Route::middleware('auth:sanctum')->group(function () {
         'erp.permission:inventory.stock_take.create|inventory.stock_take.approve|inventory.manage',
     ])->prefix('inventory')->group(function () {
         Route::post('stock-take/{sessionId}/resolve-missing-serials', [
-            \App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController::class,
+            StockTakeOperationsController::class,
             'resolveMissingSerials',
         ]);
     });
@@ -314,7 +341,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::middleware(['erp.module:inventory', 'erp.permission:inventory.stock_take.reset'])
         ->prefix('inventory')
         ->group(function () {
-            Route::post('stock-take/{sessionId}/reset-stocks', [\App\Http\Controllers\Api\V1\Operations\StockTakeOperationsController::class, 'resetStocks']);
+            Route::post('stock-take/{sessionId}/reset-stocks', [StockTakeOperationsController::class, 'resetStocks']);
         });
 
     // ---- Accounting ----
@@ -484,14 +511,14 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('kra/device-upload', [KraOperationsController::class, 'deviceUploadPendingInvoices']);
         Route::post('kra/device-init', [KraOperationsController::class, 'deviceInit']);
         Route::post('kra/device-restart', [KraOperationsController::class, 'deviceRestart']);
-        Route::post('kra/agent-package', [\App\Http\Controllers\Api\V1\KraAgentController::class, 'issueAgentPackage']);
-        Route::get('kra/agent/status', [\App\Http\Controllers\Api\V1\KraAgentController::class, 'status']);
+        Route::post('kra/agent-package', [KraAgentController::class, 'issueAgentPackage']);
+        Route::get('kra/agent/status', [KraAgentController::class, 'status']);
     });
 
     // Shop-PC CentrixKraAgent — Sanctum agent token only (no admin.manage).
-    Route::get('kra/agent/commands/pending', [\App\Http\Controllers\Api\V1\KraAgentController::class, 'pendingCommands']);
-    Route::post('kra/agent/heartbeat', [\App\Http\Controllers\Api\V1\KraAgentController::class, 'heartbeat']);
-    Route::post('kra/agent/commands/{commandId}/result', [\App\Http\Controllers\Api\V1\KraAgentController::class, 'commandResult']);
+    Route::get('kra/agent/commands/pending', [KraAgentController::class, 'pendingCommands']);
+    Route::post('kra/agent/heartbeat', [KraAgentController::class, 'heartbeat']);
+    Route::post('kra/agent/commands/{commandId}/result', [KraAgentController::class, 'commandResult']);
 
     // ---- Reports ----
     Route::middleware(['erp.report_module'])->prefix('reports')->group(function () {
@@ -583,22 +610,23 @@ Route::middleware('auth:sanctum')->group(function () {
         });
 
         Route::middleware('erp.permission:reports.view|hospitality.reports.view')->group(function () {
-            Route::get('hospitality-occupancy', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'occupancy']);
-            Route::get('hospitality-kpi-occupancy', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'kpiOccupancy']);
-            Route::get('hospitality-arrivals-departures', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'arrivalsDepartures']);
-            Route::get('hospitality-folio-balances', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'folioBalances']);
-            Route::get('hospitality-room-revenue', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'roomRevenue']);
-            Route::get('hospitality-fnb-checks', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'fnbChecks']);
-            Route::get('hospitality-fnb-by-outlet', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'fnbByOutlet']);
-            Route::get('hospitality-fnb-by-hour', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'fnbByHour']);
-            Route::get('hospitality-fnb-by-category', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'fnbByCategory']);
-            Route::get('hospitality-open-checks', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'openChecks']);
-            Route::get('hospitality-voids', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'voids']);
-            Route::get('hospitality-manager-flash', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'managerFlash']);
-            Route::get('hospitality-profit-loss', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'profitLoss']);
-            Route::get('hospitality-eod-cashier', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'eodCashier']);
-            Route::get('hospitality-consumption-variance', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'consumptionVariance']);
+            Route::get('hospitality-occupancy', [HospitalityReportController::class, 'occupancy']);
+            Route::get('hospitality-kpi-occupancy', [HospitalityReportController::class, 'kpiOccupancy']);
+            Route::get('hospitality-arrivals-departures', [HospitalityReportController::class, 'arrivalsDepartures']);
+            Route::get('hospitality-folio-balances', [HospitalityReportController::class, 'folioBalances']);
+            Route::get('hospitality-room-revenue', [HospitalityReportController::class, 'roomRevenue']);
+            Route::get('hospitality-fnb-checks', [HospitalityReportController::class, 'fnbChecks']);
+            Route::get('hospitality-fnb-by-outlet', [HospitalityReportController::class, 'fnbByOutlet']);
+            Route::get('hospitality-fnb-by-hour', [HospitalityReportController::class, 'fnbByHour']);
+            Route::get('hospitality-fnb-by-category', [HospitalityReportController::class, 'fnbByCategory']);
+            Route::get('hospitality-open-checks', [HospitalityReportController::class, 'openChecks']);
+            Route::get('hospitality-voids', [HospitalityReportController::class, 'voids']);
+            Route::get('hospitality-manager-flash', [HospitalityReportController::class, 'managerFlash']);
+            Route::get('hospitality-eod-cashier', [HospitalityReportController::class, 'eodCashier']);
+            Route::get('hospitality-consumption-variance', [HospitalityReportController::class, 'consumptionVariance']);
         });
+        Route::get('hospitality-profit-loss', [HospitalityReportController::class, 'profitLoss'])
+            ->middleware('erp.permission:reports.profit_loss.view|accounting.profit_loss.view');
 
         Route::get('hospitality-payments-breakdown', [ReportController::class, 'hospitalityPaymentsBreakdown'])
             ->middleware('erp.permission:reports.view|hospitality.reports.view|hospitality.payments_breakdown.view');
@@ -626,9 +654,6 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::get('general-ledger', [AccountingReportController::class, 'generalLedger']);
             Route::get('trial-balance', [AccountingReportController::class, 'trialBalance']);
             Route::get('balance-sheet', [AccountingReportController::class, 'balanceSheet']);
-            Route::get('profit-loss-gl', [AccountingReportController::class, 'profitLossGl']);
-            Route::get('profit-loss', [ReportController::class, 'profitLoss']);
-            Route::get('profit-loss-by-product', [ReportController::class, 'profitLossByProduct']);
             Route::get('cash-flow', [AccountingReportController::class, 'cashFlow']);
             Route::get('accounts-receivable', [AccountingReportController::class, 'accountsReceivable']);
             Route::get('accounts-payable', [AccountingReportController::class, 'accountsPayable']);
@@ -637,6 +662,11 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::get('top-debtors', [ReportController::class, 'topDebtors']);
             Route::get('invoice-payments', [ReportController::class, 'invoicePayments']);
             Route::get('credit-outstanding', [ReportController::class, 'creditOutstanding']);
+        });
+        Route::middleware('erp.permission:reports.profit_loss.view|accounting.profit_loss.view')->group(function () {
+            Route::get('profit-loss-gl', [AccountingReportController::class, 'profitLossGl']);
+            Route::get('profit-loss', [ReportController::class, 'profitLoss']);
+            Route::get('profit-loss-by-product', [ReportController::class, 'profitLossByProduct']);
         });
         Route::get('payments-breakdown', [ReportController::class, 'paymentsBreakdown'])
             ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|sales.orders.create');
@@ -651,228 +681,228 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // ---- Hotel & Bar POS (hospitality checks — not retail carts) ----
     Route::prefix('hospitality/pos')->group(function () {
-        Route::get('catalog', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'catalog'])
+        Route::get('catalog', [HospitalityPosController::class, 'catalog'])
             ->middleware('erp.permission:hotel_bar_pos.terminal.view');
-        Route::patch('catalog/{product}/price', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'updateCatalogPrice'])
+        Route::patch('catalog/{product}/price', [HospitalityPosController::class, 'updateCatalogPrice'])
             ->middleware('erp.permission:hotel_bar_pos.checks.edit|products.manage')
             ->where('product', '[^/]+');
-        Route::get('rooms', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'sellableRooms'])
+        Route::get('rooms', [HospitalityPosController::class, 'sellableRooms'])
             ->middleware('erp.permission:hotel_bar_pos.terminal.view');
-        Route::get('settings', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'settings'])
+        Route::get('settings', [HospitalityPosController::class, 'settings'])
             ->middleware('erp.permission:hotel_bar_pos.terminal.view');
-        Route::get('checks/held', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'held'])
+        Route::get('checks/held', [HospitalityPosController::class, 'held'])
             ->middleware('erp.permission:hotel_bar_pos.checks.view');
-        Route::get('checks/collectible', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'collectible'])
+        Route::get('checks/collectible', [HospitalityPosController::class, 'collectible'])
             ->middleware('erp.permission:hotel_bar_pos.checks.view');
-        Route::post('check-numbers/reserve', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'reserveCheckNumbers'])
+        Route::post('check-numbers/reserve', [HospitalityPosController::class, 'reserveCheckNumbers'])
             ->middleware('erp.permission:hotel_bar_pos.checks.create');
-        Route::post('checks/offline-sync', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'offlineSync'])
+        Route::post('checks/offline-sync', [HospitalityPosController::class, 'offlineSync'])
             ->middleware('erp.permission:hotel_bar_pos.checks.create|hotel_bar_pos.checks.edit');
-        Route::post('checks', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'openCheck'])
+        Route::post('checks', [HospitalityPosController::class, 'openCheck'])
             ->middleware('erp.permission:hotel_bar_pos.checks.create');
-        Route::get('checks/{checkId}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'showCheck'])
+        Route::get('checks/{checkId}', [HospitalityPosController::class, 'showCheck'])
             ->middleware('erp.permission:hotel_bar_pos.checks.view')
             ->whereNumber('checkId');
-        Route::patch('checks/{checkId}/table', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'assignTable'])
+        Route::patch('checks/{checkId}/table', [HospitalityPosController::class, 'assignTable'])
             ->middleware('erp.permission:hotel_bar_pos.checks.edit')
             ->whereNumber('checkId');
-        Route::patch('checks/{checkId}/guest', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'assignGuest'])
+        Route::patch('checks/{checkId}/guest', [HospitalityPosController::class, 'assignGuest'])
             ->middleware('erp.permission:hotel_bar_pos.checks.edit')
             ->whereNumber('checkId');
-        Route::post('checks/{checkId}/lines', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'addLine'])
+        Route::post('checks/{checkId}/lines', [HospitalityPosController::class, 'addLine'])
             ->middleware('erp.permission:hotel_bar_pos.checks.edit')
             ->whereNumber('checkId');
-        Route::post('checks/{checkId}/room-stays', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'addRoomStay'])
+        Route::post('checks/{checkId}/room-stays', [HospitalityPosController::class, 'addRoomStay'])
             ->middleware('erp.permission:hotel_bar_pos.checks.edit')
             ->whereNumber('checkId');
-        Route::patch('checks/{checkId}/lines/{lineId}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'updateLine'])
+        Route::patch('checks/{checkId}/lines/{lineId}', [HospitalityPosController::class, 'updateLine'])
             ->middleware('erp.permission:hotel_bar_pos.checks.edit')
             ->whereNumber('checkId')
             ->whereNumber('lineId');
-        Route::delete('checks/{checkId}/lines/{lineId}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'removeLine'])
+        Route::delete('checks/{checkId}/lines/{lineId}', [HospitalityPosController::class, 'removeLine'])
             ->middleware('erp.permission:hotel_bar_pos.checks.edit')
             ->whereNumber('checkId')
             ->whereNumber('lineId');
-        Route::post('checks/{checkId}/clear', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'clear'])
+        Route::post('checks/{checkId}/clear', [HospitalityPosController::class, 'clear'])
             ->middleware('erp.permission:hotel_bar_pos.checks.edit')
             ->whereNumber('checkId');
-        Route::post('checks/{checkId}/hold', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'hold'])
+        Route::post('checks/{checkId}/hold', [HospitalityPosController::class, 'hold'])
             ->middleware('erp.permission:hotel_bar_pos.checks.edit')
             ->whereNumber('checkId');
-        Route::post('checks/{checkId}/resume', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'resume'])
+        Route::post('checks/{checkId}/resume', [HospitalityPosController::class, 'resume'])
             ->middleware('erp.permission:hotel_bar_pos.checks.edit')
             ->whereNumber('checkId');
-        Route::post('checks/{checkId}/settle', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'settle'])
+        Route::post('checks/{checkId}/settle', [HospitalityPosController::class, 'settle'])
             ->middleware('erp.permission:hotel_bar_pos.checks.edit')
             ->whereNumber('checkId');
-        Route::post('checks/{checkId}/save', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'save'])
+        Route::post('checks/{checkId}/save', [HospitalityPosController::class, 'save'])
             ->middleware('erp.permission:hotel_bar_pos.checks.edit')
             ->whereNumber('checkId');
-        Route::post('checks/{checkId}/void', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityPosController::class, 'voidCheck'])
+        Route::post('checks/{checkId}/void', [HospitalityPosController::class, 'voidCheck'])
             ->middleware('erp.permission:hotel_bar_pos.checks.edit')
             ->whereNumber('checkId');
     });
 
     // ---- Hospitality Backoffice (settings + F&B recipes + rooms/outlets) ----
     Route::prefix('hospitality')->group(function () {
-        Route::get('settings', [\App\Http\Controllers\Api\V1\Hospitality\HospitalitySettingsController::class, 'show'])
+        Route::get('settings', [HospitalitySettingsController::class, 'show'])
             ->middleware('erp.permission:hospitality.settings.view');
-        Route::patch('settings', [\App\Http\Controllers\Api\V1\Hospitality\HospitalitySettingsController::class, 'update'])
+        Route::patch('settings', [HospitalitySettingsController::class, 'update'])
             ->middleware('erp.permission:hospitality.settings.edit');
-        Route::get('recipes', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityRecipeController::class, 'index'])
+        Route::get('recipes', [HospitalityRecipeController::class, 'index'])
             ->middleware('erp.permission:hospitality.settings.view');
-        Route::post('recipes', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityRecipeController::class, 'store'])
+        Route::post('recipes', [HospitalityRecipeController::class, 'store'])
             ->middleware('erp.permission:hospitality.settings.edit');
-        Route::put('recipes/{recipeId}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityRecipeController::class, 'update'])
+        Route::put('recipes/{recipeId}', [HospitalityRecipeController::class, 'update'])
             ->middleware('erp.permission:hospitality.settings.edit')
             ->whereNumber('recipeId');
-        Route::delete('recipes/{recipeId}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityRecipeController::class, 'destroy'])
+        Route::delete('recipes/{recipeId}', [HospitalityRecipeController::class, 'destroy'])
             ->middleware('erp.permission:hospitality.settings.edit')
             ->whereNumber('recipeId');
 
-        Route::get('outlets', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityOutletController::class, 'index'])
+        Route::get('outlets', [HospitalityOutletController::class, 'index'])
             ->middleware('erp.permission:hospitality.outlets.view');
-        Route::post('outlets', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityOutletController::class, 'store'])
+        Route::post('outlets', [HospitalityOutletController::class, 'store'])
             ->middleware('erp.permission:hospitality.outlets.create');
-        Route::patch('outlets/{id}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityOutletController::class, 'update'])
+        Route::patch('outlets/{id}', [HospitalityOutletController::class, 'update'])
             ->middleware('erp.permission:hospitality.outlets.edit')
             ->whereNumber('id');
 
-        Route::get('floor-tables', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFloorTableController::class, 'index'])
+        Route::get('floor-tables', [HospitalityFloorTableController::class, 'index'])
             ->middleware('erp.permission:hospitality.outlets.view');
-        Route::post('floor-tables', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFloorTableController::class, 'store'])
+        Route::post('floor-tables', [HospitalityFloorTableController::class, 'store'])
             ->middleware('erp.permission:hospitality.outlets.create');
-        Route::patch('floor-tables/{id}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFloorTableController::class, 'update'])
+        Route::patch('floor-tables/{id}', [HospitalityFloorTableController::class, 'update'])
             ->middleware('erp.permission:hospitality.outlets.edit')
             ->whereNumber('id');
 
-        Route::apiResource('room-types', \App\Http\Controllers\Api\V1\Hospitality\HospitalityRoomTypeController::class)
+        Route::apiResource('room-types', HospitalityRoomTypeController::class)
             ->middlewareFor(['index', 'show'], ['erp.permission:hospitality.rooms.view'])
             ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:hospitality.rooms.create|hospitality.rooms.edit']);
-        Route::post('rooms/bulk', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityRoomController::class, 'bulkStore'])
+        Route::post('rooms/bulk', [HospitalityRoomController::class, 'bulkStore'])
             ->middleware('erp.permission:hospitality.rooms.create|hospitality.rooms.edit');
-        Route::apiResource('rooms', \App\Http\Controllers\Api\V1\Hospitality\HospitalityRoomController::class)
+        Route::apiResource('rooms', HospitalityRoomController::class)
             ->middlewareFor(['index', 'show'], ['erp.permission:hospitality.rooms.view'])
             ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:hospitality.rooms.create|hospitality.rooms.edit']);
 
-        Route::get('rate-plans', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityRatePlanController::class, 'index'])
+        Route::get('rate-plans', [HospitalityRatePlanController::class, 'index'])
             ->middleware('erp.permission:hospitality.rooms.view');
-        Route::post('rate-plans', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityRatePlanController::class, 'store'])
+        Route::post('rate-plans', [HospitalityRatePlanController::class, 'store'])
             ->middleware('erp.permission:hospitality.rooms.create|hospitality.rooms.edit');
-        Route::put('rate-plans/{id}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityRatePlanController::class, 'update'])
+        Route::put('rate-plans/{id}', [HospitalityRatePlanController::class, 'update'])
             ->middleware('erp.permission:hospitality.rooms.edit')
             ->whereNumber('id');
-        Route::delete('rate-plans/{id}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityRatePlanController::class, 'destroy'])
+        Route::delete('rate-plans/{id}', [HospitalityRatePlanController::class, 'destroy'])
             ->middleware('erp.permission:hospitality.rooms.edit')
             ->whereNumber('id');
 
-        Route::get('dashboard', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityDashboardController::class, 'summary'])
+        Route::get('dashboard', [HospitalityDashboardController::class, 'summary'])
             ->middleware('erp.permission:hospitality.dashboard.view');
 
-        Route::get('checks', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityCheckController::class, 'index'])
+        Route::get('checks', [HospitalityCheckController::class, 'index'])
             ->middleware('erp.permission:hospitality.dashboard.view|hospitality.reports.view|hospitality.orders.view|hotel_bar_pos.checks.view');
-        Route::get('checks/{id}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityCheckController::class, 'show'])
+        Route::get('checks/{id}', [HospitalityCheckController::class, 'show'])
             ->middleware('erp.permission:hospitality.dashboard.view|hospitality.reports.view|hospitality.orders.view|hotel_bar_pos.checks.view')
             ->whereNumber('id');
 
-        Route::get('reservations', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReservationController::class, 'index'])
+        Route::get('reservations', [HospitalityReservationController::class, 'index'])
             ->middleware('erp.permission:hospitality.reservations.view');
-        Route::post('reservations', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReservationController::class, 'store'])
+        Route::post('reservations', [HospitalityReservationController::class, 'store'])
             ->middleware('erp.permission:hospitality.reservations.create');
-        Route::get('reservations/{id}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReservationController::class, 'show'])
+        Route::get('reservations/{id}', [HospitalityReservationController::class, 'show'])
             ->middleware('erp.permission:hospitality.reservations.view')
             ->whereNumber('id');
-        Route::put('reservations/{id}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReservationController::class, 'update'])
+        Route::put('reservations/{id}', [HospitalityReservationController::class, 'update'])
             ->middleware('erp.permission:hospitality.reservations.edit')
             ->whereNumber('id');
-        Route::post('reservations/{id}/status', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReservationController::class, 'setStatus'])
+        Route::post('reservations/{id}/status', [HospitalityReservationController::class, 'setStatus'])
             ->middleware('erp.permission:hospitality.reservations.edit')
             ->whereNumber('id');
 
-        Route::get('folios', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFolioController::class, 'index'])
+        Route::get('folios', [HospitalityFolioController::class, 'index'])
             ->middleware('erp.permission:hospitality.folios.view');
-        Route::get('folios/open', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFolioController::class, 'openList'])
+        Route::get('folios/open', [HospitalityFolioController::class, 'openList'])
             ->middleware('erp.permission:hospitality.folios.view|hotel_bar_pos.room_charge.create');
-        Route::post('folios', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFolioController::class, 'store'])
+        Route::post('folios', [HospitalityFolioController::class, 'store'])
             ->middleware('erp.permission:hospitality.folios.create');
-        Route::get('folios/{id}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFolioController::class, 'show'])
+        Route::get('folios/{id}', [HospitalityFolioController::class, 'show'])
             ->middleware('erp.permission:hospitality.folios.view')
             ->whereNumber('id');
-        Route::post('folios/{id}/charges', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFolioController::class, 'addCharge'])
+        Route::post('folios/{id}/charges', [HospitalityFolioController::class, 'addCharge'])
             ->middleware('erp.permission:hospitality.folios.edit')
             ->whereNumber('id');
-        Route::post('folios/{id}/payments', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFolioController::class, 'addPayment'])
+        Route::post('folios/{id}/payments', [HospitalityFolioController::class, 'addPayment'])
             ->middleware('erp.permission:hospitality.folios.edit')
             ->whereNumber('id');
 
-        Route::get('front-desk/board', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFrontDeskController::class, 'board'])
+        Route::get('front-desk/board', [HospitalityFrontDeskController::class, 'board'])
             ->middleware('erp.permission:hospitality.frontdesk.view');
-        Route::get('front-desk/arrivals', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFrontDeskController::class, 'arrivals'])
+        Route::get('front-desk/arrivals', [HospitalityFrontDeskController::class, 'arrivals'])
             ->middleware('erp.permission:hospitality.frontdesk.view');
-        Route::get('front-desk/departures', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFrontDeskController::class, 'departures'])
+        Route::get('front-desk/departures', [HospitalityFrontDeskController::class, 'departures'])
             ->middleware('erp.permission:hospitality.frontdesk.view');
-        Route::get('front-desk/in-house', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFrontDeskController::class, 'inHouse'])
+        Route::get('front-desk/in-house', [HospitalityFrontDeskController::class, 'inHouse'])
             ->middleware('erp.permission:hospitality.frontdesk.view');
-        Route::post('front-desk/check-in', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFrontDeskController::class, 'checkIn'])
+        Route::post('front-desk/check-in', [HospitalityFrontDeskController::class, 'checkIn'])
             ->middleware('erp.permission:hospitality.frontdesk.edit');
-        Route::post('front-desk/folios/{folioId}/check-out', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFrontDeskController::class, 'checkOut'])
+        Route::post('front-desk/folios/{folioId}/check-out', [HospitalityFrontDeskController::class, 'checkOut'])
             ->middleware('erp.permission:hospitality.frontdesk.edit')
             ->whereNumber('folioId');
-        Route::post('front-desk/folios/{folioId}/assign-room', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFrontDeskController::class, 'assignRoom'])
+        Route::post('front-desk/folios/{folioId}/assign-room', [HospitalityFrontDeskController::class, 'assignRoom'])
             ->middleware('erp.permission:hospitality.frontdesk.edit')
             ->whereNumber('folioId');
-        Route::post('front-desk/rooms/{roomId}/check-out', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFrontDeskController::class, 'checkOutRoom'])
+        Route::post('front-desk/rooms/{roomId}/check-out', [HospitalityFrontDeskController::class, 'checkOutRoom'])
             ->middleware('erp.permission:hospitality.frontdesk.edit')
             ->whereNumber('roomId');
-        Route::post('front-desk/rooms/{roomId}/assign-room', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityFrontDeskController::class, 'reassignOccupiedRoom'])
+        Route::post('front-desk/rooms/{roomId}/assign-room', [HospitalityFrontDeskController::class, 'reassignOccupiedRoom'])
             ->middleware('erp.permission:hospitality.frontdesk.edit')
             ->whereNumber('roomId');
 
-        Route::get('housekeeping', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityHousekeepingController::class, 'board'])
+        Route::get('housekeeping', [HospitalityHousekeepingController::class, 'board'])
             ->middleware('erp.permission:hospitality.housekeeping.view');
-        Route::patch('housekeeping/rooms/{roomId}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityHousekeepingController::class, 'setStatus'])
+        Route::patch('housekeeping/rooms/{roomId}', [HospitalityHousekeepingController::class, 'setStatus'])
             ->middleware('erp.permission:hospitality.housekeeping.edit')
             ->whereNumber('roomId');
 
-        Route::get('night-audit/preview', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityNightAuditController::class, 'preview'])
+        Route::get('night-audit/preview', [HospitalityNightAuditController::class, 'preview'])
             ->middleware('erp.permission:hospitality.night_audit.view');
-        Route::get('night-audit/history', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityNightAuditController::class, 'history'])
+        Route::get('night-audit/history', [HospitalityNightAuditController::class, 'history'])
             ->middleware('erp.permission:hospitality.night_audit.view');
-        Route::post('night-audit/run', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityNightAuditController::class, 'run'])
+        Route::post('night-audit/run', [HospitalityNightAuditController::class, 'run'])
             ->middleware('erp.permission:hospitality.night_audit.create');
 
-        Route::get('reports/{slug}', [\App\Http\Controllers\Api\V1\Hospitality\HospitalityReportController::class, 'show'])
+        Route::get('reports/{slug}', [HospitalityReportController::class, 'show'])
             ->middleware('erp.permission:hospitality.reports.view');
     });
 
     // ---- AI assistant ----
     Route::middleware('erp.permission:ai.assist')->prefix('ai')->group(function () {
-        Route::get('status', [\App\Http\Controllers\Api\V1\AiAssistantController::class, 'status']);
-        Route::get('health', [\App\Http\Controllers\Api\V1\AiAssistantController::class, 'health']);
-        Route::get('schemas', [\App\Http\Controllers\Api\V1\AiAssistantController::class, 'schemas']);
-        Route::post('chat', [\App\Http\Controllers\Api\V1\AiAssistantController::class, 'chat'])
+        Route::get('status', [AiAssistantController::class, 'status']);
+        Route::get('health', [AiAssistantController::class, 'health']);
+        Route::get('schemas', [AiAssistantController::class, 'schemas']);
+        Route::post('chat', [AiAssistantController::class, 'chat'])
             ->middleware('throttle:ai-chat');
-        Route::post('chat/stream', [\App\Http\Controllers\Api\V1\AiAssistantController::class, 'chatStream'])
+        Route::post('chat/stream', [AiAssistantController::class, 'chatStream'])
             ->middleware('throttle:ai-chat');
-        Route::post('teach', [\App\Http\Controllers\Api\V1\AiAssistantController::class, 'teach']);
-        Route::post('feedback', [\App\Http\Controllers\Api\V1\AiAssistantController::class, 'feedback'])
+        Route::post('teach', [AiAssistantController::class, 'teach']);
+        Route::post('feedback', [AiAssistantController::class, 'feedback'])
             ->middleware('throttle:ai-chat');
-        Route::post('transcribe', [\App\Http\Controllers\Api\V1\AiAssistantController::class, 'transcribe'])
+        Route::post('transcribe', [AiAssistantController::class, 'transcribe'])
             ->middleware('throttle:ai-chat');
-        Route::post('explore', [\App\Http\Controllers\Api\V1\AiAssistantController::class, 'explore']);
-        Route::post('knowledge/{id}/confirm', [\App\Http\Controllers\Api\V1\AiAssistantController::class, 'confirmKnowledge']);
-        Route::delete('knowledge/{id}', [\App\Http\Controllers\Api\V1\AiAssistantController::class, 'discardKnowledge']);
+        Route::post('explore', [AiAssistantController::class, 'explore']);
+        Route::post('knowledge/{id}/confirm', [AiAssistantController::class, 'confirmKnowledge']);
+        Route::delete('knowledge/{id}', [AiAssistantController::class, 'discardKnowledge']);
 
         Route::prefix('insights')->group(function () {
-            Route::get('dashboard', [\App\Http\Controllers\Api\V1\AiInsightsController::class, 'dashboard']);
-            Route::get('catalog', [\App\Http\Controllers\Api\V1\AiInsightsController::class, 'catalog']);
-            Route::post('analyze-report', [\App\Http\Controllers\Api\V1\AiInsightsController::class, 'analyzeReport']);
-            Route::post('ask', [\App\Http\Controllers\Api\V1\AiInsightsController::class, 'ask']);
-            Route::post('stock-pulse', [\App\Http\Controllers\Api\V1\AiInsightsController::class, 'stockPulse']);
-            Route::post('sales-brief', [\App\Http\Controllers\Api\V1\AiInsightsController::class, 'salesBrief']);
-            Route::post('run', [\App\Http\Controllers\Api\V1\AiInsightsController::class, 'run']);
-            Route::post('explain-screen', [\App\Http\Controllers\Api\V1\AiInsightsController::class, 'explainScreen']);
-            Route::post('deliver', [\App\Http\Controllers\Api\V1\AiInsightsController::class, 'deliver']);
+            Route::get('dashboard', [AiInsightsController::class, 'dashboard']);
+            Route::get('catalog', [AiInsightsController::class, 'catalog']);
+            Route::post('analyze-report', [AiInsightsController::class, 'analyzeReport']);
+            Route::post('ask', [AiInsightsController::class, 'ask']);
+            Route::post('stock-pulse', [AiInsightsController::class, 'stockPulse']);
+            Route::post('sales-brief', [AiInsightsController::class, 'salesBrief']);
+            Route::post('run', [AiInsightsController::class, 'run']);
+            Route::post('explain-screen', [AiInsightsController::class, 'explainScreen']);
+            Route::post('deliver', [AiInsightsController::class, 'deliver']);
         });
     });
 });

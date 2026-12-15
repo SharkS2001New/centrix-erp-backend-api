@@ -38,7 +38,10 @@ class MobileCheckoutSettings
      */
     public function applyCheckoutPolicy(array $salesSettings, array &$input, string $channel): void
     {
-        if ($channel !== 'mobile') {
+        if (
+            $channel !== 'mobile'
+            || filter_var($input['complete_existing_order'] ?? false, FILTER_VALIDATE_BOOLEAN)
+        ) {
             return;
         }
 

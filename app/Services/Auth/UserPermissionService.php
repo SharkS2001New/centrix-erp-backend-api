@@ -4,15 +4,16 @@ namespace App\Services\Auth;
 
 use App\Models\Organization;
 use App\Models\Permission;
-use App\Models\PlatformSubscription;
 use App\Models\User;
 use App\Services\Erp\CapabilityGate;
+use App\Services\Erp\FloatSessionValidator;
 use App\Services\Erp\PermissionMatrixService;
 use App\Services\Platform\BillingPolicy;
 use App\Services\Platform\FreePlanAccess;
 use App\Services\Platform\OrganizationLicenseService;
 use App\Services\Platform\PackageFeatureCatalog;
 use App\Support\SalesOrderQueuePermissions;
+use App\Support\SanctumTokenResolver;
 use App\Support\ShopDebtorsPermissions;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Collection;
@@ -126,6 +127,7 @@ class UserPermissionService
 
     /**
      * @template T
+     *
      * @param  callable(): T  $callback
      * @return T
      */
@@ -162,8 +164,7 @@ class UserPermissionService
         ?CapabilityGate $gate = null,
         bool $allowMobileCardOverride = true,
         ?Repository $cache = null,
-    ): bool
-    {
+    ): bool {
         if ($user->is_super_admin) {
             return true;
         }
@@ -223,7 +224,7 @@ class UserPermissionService
     protected function hasCentrixMobileCardPermissionOverride(User $user): bool
     {
         $request = request();
-        $token = \App\Support\SanctumTokenResolver::fromRequest($request);
+        $token = SanctumTokenResolver::fromRequest($request);
 
         return (int) $request->attributes->get('centrix_as_mobile_card_user_id', 0) === (int) $user->getKey()
             && $token?->login_channel === 'centrix_as_mobile'
@@ -239,6 +240,12 @@ class UserPermissionService
     {
         if (in_array($permissionCode, ['admin.view', 'admin.manage'], true)) {
             return $gate === null || $gate->enabled('admin');
+        }
+        if (in_array($permissionCode, [
+            'accounting.profit_loss.view',
+            'reports.profit_loss.view',
+        ], true)) {
+            return true;
         }
 
         // Approvals stay role-assigned even for org admins.
@@ -320,7 +327,7 @@ class UserPermissionService
             in_array($permissionCode, $asMobileTillPermissions, true)
             && $tokenChannel === 'centrix_as_mobile'
             && $gate->centrixAsMobileEnabled()
-            && \App\Services\Erp\FloatSessionValidator::forUser($user)->requireAsMobileTillFloat()
+            && FloatSessionValidator::forUser($user)->requireAsMobileTillFloat()
         ) {
             return true;
         }

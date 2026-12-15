@@ -10,6 +10,7 @@ use App\Models\RetailPackageSetting;
 use App\Models\StockReservation;
 use App\Models\Uom;
 use App\Models\Vat;
+use App\Services\Auth\UserPermissionService;
 use App\Services\Catalog\CatalogPricingBroadcastService;
 use App\Services\Catalog\ProductCatalogScopeService;
 use App\Services\Erp\ErpContext;
@@ -82,6 +83,9 @@ class ProductController extends BaseResourceController
                 ? $product->branch?->branch_name
                 : null,
         ]);
+        if (! $this->canManageProductCost($request)) {
+            $data['last_cost_price'] = null;
+        }
         $user = $request?->user();
         if (! $user || ! $this->repStock->enabledFor($user)) {
             unset($data['intermediary_wholesale_price']);
@@ -120,6 +124,28 @@ class ProductController extends BaseResourceController
         }
 
         return $data;
+    }
+
+    protected function canManageProductCost(?Request $request): bool
+    {
+        $user = $request?->user();
+        if (! $user) {
+            return false;
+        }
+
+        return (bool) $user->is_admin
+            || (bool) $user->is_super_admin
+            || app(UserPermissionService::class)
+                ->hasPermission($user, 'products.manage');
+    }
+
+    protected function assertCanManageProductCost(Request $request, array $data): void
+    {
+        if (array_key_exists('last_cost_price', $data) && ! $this->canManageProductCost($request)) {
+            throw ValidationException::withMessages([
+                'last_cost_price' => ['Only administrators or users with products management permission can set cost price.'],
+            ]);
+        }
     }
 
     protected function productImagesEnabledForRequest(?Request $request): bool
@@ -368,13 +394,13 @@ class ProductController extends BaseResourceController
                     $gate->moduleSettings('sales'),
                 );
             } else {
-            $this->branchStock->applyConsumerAvailableStockFilter(
-                $query,
-                $branchIdForFilter,
-                'mobile',
-                $gate->moduleSettings('inventory'),
-                $gate->moduleSettings('sales'),
-            );
+                $this->branchStock->applyConsumerAvailableStockFilter(
+                    $query,
+                    $branchIdForFilter,
+                    'mobile',
+                    $gate->moduleSettings('inventory'),
+                    $gate->moduleSettings('sales'),
+                );
             }
         }
 
@@ -424,8 +450,8 @@ class ProductController extends BaseResourceController
             }
             if (! $exactCodeMatch) {
                 $query->orderByRaw(
-                        '(COALESCE(products.stock_in_shop, 0) + COALESCE(products.stock_in_store, 0)) DESC',
-                    )
+                    '(COALESCE(products.stock_in_shop, 0) + COALESCE(products.stock_in_store, 0)) DESC',
+                )
                     ->orderBy('products.product_name')
                     ->orderBy('products.product_code');
             }
@@ -948,6 +974,7 @@ class ProductController extends BaseResourceController
                 : 'sometimes|nullable|date_format:Y-m-d';
         }
         $data = $request->validate($rules);
+        $this->assertCanManageProductCost($request, $data);
         if (! $this->intermediaryWholesalePriceEnabledForRequest($request)) {
             unset($data['intermediary_wholesale_price']);
         }
@@ -1039,13 +1066,13 @@ class ProductController extends BaseResourceController
                 }
 
                 if (! $model->sell_by_amount) {
-                $this->logPriceChange(
-                    $model,
-                    (float) $model->unit_price,
-                    (float) ($model->last_cost_price ?? 0),
-                    (float) ($model->discount_percentage ?? 0),
-                    $user,
-                );
+                    $this->logPriceChange(
+                        $model,
+                        (float) $model->unit_price,
+                        (float) ($model->last_cost_price ?? 0),
+                        (float) ($model->discount_percentage ?? 0),
+                        $user,
+                    );
                 }
 
                 return $model;
@@ -1093,6 +1120,7 @@ class ProductController extends BaseResourceController
         $rules['sell_by_amount_price'] = 'sometimes|nullable|numeric|min:0.01';
         $rules['shelf_location'] = 'nullable|string|max:50';
         $data = $request->validate($rules);
+        $this->assertCanManageProductCost($request, $data);
         unset($data['organization_id']);
         if (! $this->intermediaryWholesalePriceEnabledForRequest($request)) {
             unset($data['intermediary_wholesale_price']);
@@ -1154,13 +1182,13 @@ class ProductController extends BaseResourceController
         $model = $this->refreshProductById($model);
 
         if (! $model->sell_by_amount) {
-        $this->logPriceChangeIfChanged(
-            $model,
-            $prevUnit,
-            $prevCost,
-            $prevDisc,
-            $request->user()
-        );
+            $this->logPriceChangeIfChanged(
+                $model,
+                $prevUnit,
+                $prevCost,
+                $prevDisc,
+                $request->user()
+            );
         }
 
         $currentUnitPrice = $model->unit_price !== null ? (float) $model->unit_price : null;
@@ -1220,10 +1248,10 @@ class ProductController extends BaseResourceController
                 $this->forceDeleteProductRow($model);
             } else {
                 $this->withPhysicalProductKey($model, function () use ($model, $request): void {
-                if ($request->user()) {
-                    $model->forceFill(['deleted_by' => $request->user()->id])->save();
-                }
-                $model->delete();
+                    if ($request->user()) {
+                        $model->forceFill(['deleted_by' => $request->user()->id])->save();
+                    }
+                    $model->delete();
                 });
             }
         } catch (QueryException $e) {
@@ -1247,8 +1275,8 @@ class ProductController extends BaseResourceController
 
         if ($model->trashed()) {
             $this->withPhysicalProductKey($model, function () use ($model): void {
-            $model->restore();
-            $model->forceFill(['deleted_by' => null])->save();
+                $model->restore();
+                $model->forceFill(['deleted_by' => null])->save();
             });
         }
         $model = $this->refreshProductById($model);
@@ -1545,9 +1573,9 @@ class ProductController extends BaseResourceController
         }
 
         $directory = OrganizationPublicStorage::path(
-                $model->organization_id ?? $request->user()?->organization_id,
-                'products',
-                (string) $model->product_code,
+            $model->organization_id ?? $request->user()?->organization_id,
+            'products',
+            (string) $model->product_code,
         );
 
         try {
@@ -1637,7 +1665,7 @@ class ProductController extends BaseResourceController
         if ($user) {
             $gate = $this->erp->gateForUser($user);
             if (! $gate->productShelfLocationEnabled()) {
-            unset($data['shelf_location']);
+                unset($data['shelf_location']);
             }
             $distribution = $gate->distributionSettings();
             if (($distribution['show_load_tonnage'] ?? true) === false) {

@@ -31,6 +31,9 @@ class MobileOrderEditKeepsUnpaidTest extends TestCase
 
     public function test_previous_order_edit_of_unpaid_mobile_sale_stays_unpaid(): void
     {
+        $routeId = (int) \App\Models\RouteModel::query()->value('id');
+        $this->assertGreaterThan(0, $routeId, 'Seed route required for mobile checkout');
+
         $cartId = $this->postJson('/api/v1/sales/carts', [
             'channel' => 'backend',
             'branch_id' => $this->user->branch_id,
@@ -48,6 +51,10 @@ class MobileOrderEditKeepsUnpaidTest extends TestCase
 
         $this->assertSame('unpaid', $original['payment_status'] ?? null);
         $this->assertEqualsWithDelta(0.0, (float) ($original['amount_paid'] ?? 0), 0.01);
+        Sale::query()->findOrFail((int) $original['id'])->update([
+            'channel' => 'mobile',
+            'route_id' => $routeId,
+        ]);
 
         $editCart = $this->postJson('/api/v1/sales/carts', [
             'channel' => 'backend',
@@ -55,6 +62,8 @@ class MobileOrderEditKeepsUnpaidTest extends TestCase
         ])->json('id');
 
         TemporaryCart::query()->where('id', $editCart)->update([
+            'channel' => 'mobile',
+            'route_id' => $routeId,
             'superseded_sale_id' => $original['id'],
             'held_order_num' => $original['order_num'] ?? null,
         ]);
@@ -75,6 +84,74 @@ class MobileOrderEditKeepsUnpaidTest extends TestCase
         $sale = Sale::query()->findOrFail($edited['id']);
         $this->assertSame(0, $sale->payments()->count());
         $this->assertEqualsWithDelta(0.0, (float) ($sale->cash ?? 0), 0.01);
+    }
+
+    public function test_processing_restored_mobile_order_records_payment_and_completes_it(): void
+    {
+        $routeId = (int) \App\Models\RouteModel::query()->value('id');
+        $this->assertGreaterThan(0, $routeId, 'Seed route required for mobile checkout');
+
+        $cartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'backend',
+            'branch_id' => $this->user->branch_id,
+        ])->json('id');
+
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => $this->productCode,
+            'quantity' => 1,
+        ])->assertCreated();
+
+        $original = $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'save_only' => true,
+            'pay_now' => 0,
+        ])->assertCreated()->json();
+        $originalSale = Sale::query()->findOrFail((int) $original['id']);
+        $originalSale->update(['channel' => 'mobile', 'route_id' => $routeId]);
+
+        $editCartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'backend',
+            'branch_id' => $this->user->branch_id,
+        ])->json('id');
+        TemporaryCart::query()->whereKey($editCartId)->update([
+            'channel' => 'mobile',
+            'route_id' => $routeId,
+            'superseded_sale_id' => $originalSale->id,
+            'held_order_num' => $originalSale->order_num,
+        ]);
+        $this->postJson("/api/v1/sales/carts/{$editCartId}/lines", [
+            'product_code' => $this->productCode,
+            'quantity' => 1,
+        ])->assertCreated();
+
+        $total = (float) $originalSale->fresh()->order_total;
+        $this->postJson("/api/v1/sales/carts/{$editCartId}/checkout", [
+            'status' => 'completed',
+            'complete_existing_order' => true,
+            'pay_now' => 0,
+            'amount_tendered' => 0,
+        ])->assertUnprocessable();
+
+        $processed = $this->postJson("/api/v1/sales/carts/{$editCartId}/checkout", [
+            'status' => 'completed',
+            'complete_existing_order' => true,
+            'payment_method_code' => 'CASH',
+            'pay_now' => $total,
+            'amount_tendered' => $total,
+            'till_amount_due' => $total,
+            'payment_splits' => [
+                ['method_code' => 'CASH', 'amount' => $total],
+            ],
+        ])->assertCreated()->json();
+
+        $this->assertSame('completed', $processed['status']);
+        $this->assertSame('paid', $processed['payment_status']);
+        $this->assertEqualsWithDelta($total, (float) $processed['amount_paid'], 0.01);
+        $this->assertEqualsWithDelta(
+            $total,
+            (float) Sale::query()->findOrFail((int) $processed['id'])->payments()->sum('amount'),
+            0.01,
+        );
+        $this->assertSame('cancelled', (string) $originalSale->fresh()->status);
     }
 
     public function test_office_previous_order_edit_keeps_mobile_rep_cashier_on_revised_sale(): void

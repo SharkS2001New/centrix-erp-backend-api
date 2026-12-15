@@ -10,8 +10,10 @@ use App\Models\Product;
 use App\Models\Role;
 use App\Models\Sale;
 use App\Models\User;
+use App\Services\Auth\UserPermissionService;
 use App\Services\Erp\ModuleRegistry;
 use App\Services\Erp\PermissionMatrixService;
+use App\Services\Platform\OrganizationLicenseService;
 use Illuminate\Support\Facades\DB;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -19,6 +21,90 @@ use Tests\TestCase;
 class MobileSalesWritePolicyTest extends TestCase
 {
     use RefreshesErpDatabase;
+
+    public function test_receive_stock_actions_follow_mobile_card_permissions_not_erp_permissions(): void
+    {
+        $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::findOrFail($admin->organization_id);
+        $organization->forceFill([
+            'enabled_modules' => ModuleRegistry::cascade([
+                'sales' => true,
+                'inventory' => true,
+            ]),
+        ])->save();
+        app(OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $organization->id);
+
+        PermissionMatrixService::ensure();
+        $permissions = Permission::query()
+            ->whereIn('permission_code', [
+                'centrix_as_mobile.receive_stock_card.view',
+                'centrix_as_mobile.receive_stock_card.create',
+            ])
+            ->pluck('id')
+            ->all();
+        $this->assertCount(2, $permissions);
+
+        $role = Role::query()->create([
+            'role_name' => 'Receive Stock Card '.uniqid(),
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        foreach ($permissions as $permissionId) {
+            DB::table('role_permissions')->insert([
+                'role_id' => $role->id,
+                'permission_id' => $permissionId,
+            ]);
+        }
+
+        $user = User::query()->create([
+            'organization_id' => $organization->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $role->id,
+            'username' => 'receive_stock_card_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Receive Stock Card User',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+        $issued = $user->createToken('RECEIVE_STOCK_CARD', ['*']);
+        $issued->accessToken->forceFill([
+            'organization_id' => $user->organization_id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+        $token = $issued->plainTextToken;
+
+        $this->withToken($token)
+            ->getJson('/api/v1/reference/uoms')
+            ->assertOk();
+
+        $this->withToken($token)
+            ->postJson('/api/v1/inventory/receive', [])
+            ->assertUnprocessable();
+
+        $inventoryManageId = Permission::query()
+            ->where('permission_code', 'inventory.manage')
+            ->value('id');
+        $this->assertNotNull($inventoryManageId);
+        DB::table('role_permissions')->where([
+            'role_id' => $role->id,
+            'permission_id' => Permission::query()
+                ->where('permission_code', 'centrix_as_mobile.receive_stock_card.create')
+                ->value('id'),
+        ])->delete();
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => $inventoryManageId,
+        ]);
+        app(UserPermissionService::class)->forgetRolePermissionCache((int) $role->id);
+
+        $this->withToken($token)
+            ->postJson('/api/v1/inventory/receive', [])
+            ->assertForbidden();
+    }
 
     public function test_orders_card_create_permission_allows_mobile_cart_checkout_routes(): void
     {

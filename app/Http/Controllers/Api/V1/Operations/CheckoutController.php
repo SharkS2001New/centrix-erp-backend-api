@@ -774,11 +774,28 @@ class CheckoutController extends Controller
             }
 
             $adjustmentRows = $this->normalizeCheckoutPaymentAdjustments($input['payment_adjustments'] ?? null);
-            // Previous-order edit (not same-day append): rebuild net tenders from the
-            // superseded sale. Do not post pay_now as a fresh CASH/Equity payment — that
-            // zeros or doubles method totals on X/Z/EOD after offline sync.
+            // Previous-order edits rebuild net tenders from the superseded sale. Ordinary
+            // edits preserve prior payments; explicit pending-order completion adds checkout tenders.
             $isPreviousOrderEditSettlement = (int) ($cart->superseded_sale_id ?? 0) > 0
                 && $appendPriorSale === null;
+            $completeExistingOrder = filter_var(
+                $input['complete_existing_order'] ?? false,
+                FILTER_VALIDATE_BOOLEAN,
+            );
+            if (
+                $completeExistingOrder
+                && (
+                    ! $isPreviousOrderEditSettlement
+                    || (string) $cart->channel !== 'mobile'
+                    || $isCredit
+                    || ! empty($input['save_only'])
+                )
+            ) {
+                throw new InvalidArgumentException(
+                    'Only a restored pending mobile order can be completed through POS checkout.',
+                );
+            }
+            $checkoutPaymentSplits = [];
 
             // Till cashiers may open Invoice (I) then change mind and pay Cash/M-Pesa/bank
             // in full. Client pay_now covering the bill means this is not a credit sale —
@@ -827,11 +844,6 @@ class CheckoutController extends Controller
             }
             $tillTender = max($tillTender, $payNow, $amountTendered, round($payNow + $orderChange, 2));
             if ($isPreviousOrderEditSettlement) {
-                $payNow = 0;
-                // Preserve prior payment — do not invent a full settlement for unpaid/partial
-                // mobile (or WhatsApp) restores. Fully-paid POS re-edits still settle at the
-                // revised total so tenders/X-Z stay correct. Top-up / return adjustments from
-                // the edit are included so collecting the balance does not stay "partial".
                 $priorForSettlement = Sale::query()->find((int) $cart->superseded_sale_id);
                 $priorPaid = $priorForSettlement
                     ? round((float) ($priorForSettlement->amount_paid ?? 0), 2)
@@ -840,40 +852,47 @@ class CheckoutController extends Controller
                     ? round((float) ($priorForSettlement->order_total ?? 0), 2)
                     : 0.0;
                 $priorFullyPaid = $priorPaid > 0.01 && $priorPaid + 0.01 >= $priorTotal;
-                // Top-up / return must equal |revised total − prior total| (value of items
-                // added or returned). Never persist a full new bill as a "top-up".
-                $adjustmentRows = $this->reconcilePreviousOrderEditAdjustments(
-                    $adjustmentRows,
-                    $priorTotal,
-                    $total,
-                    (string) ($input['payment_method_code'] ?? $priorForSettlement?->payment_method_code ?? 'CASH'),
-                );
-                $adjustmentNet = 0.0;
-                foreach ($adjustmentRows as $row) {
-                    $amt = round((float) ($row['amount'] ?? 0), 2);
-                    if ($amt <= 0) {
-                        continue;
-                    }
-                    if (($row['adjustment_type'] ?? '') === 'return') {
-                        $adjustmentNet -= $amt;
-                    } else {
-                        $adjustmentNet += $amt;
-                    }
-                }
-                if ($priorFullyPaid) {
-                    $amountPaid = $total;
+
+                if ($completeExistingOrder) {
+                    $payNow = min($tillTender, max(0, $total - $priorPaid));
+                    $amountPaid = round(min($total, $priorPaid + $payNow), 2);
                 } else {
-                    $amountPaid = round(min(max(0, $priorPaid + $adjustmentNet), $total), 2);
-                }
-                // External POS / backoffice till: non-credit edits must always be fully paid.
-                // Save-only (no payment collected) must keep the prior unpaid/partial amounts.
-                // Credit (via credit customer input only) stays unpaid after revise.
-                if (
-                    ! $isCredit
-                    && empty($input['save_only'])
-                    && in_array((string) $cart->channel, ['pos', 'backend'], true)
-                ) {
-                    $amountPaid = $total;
+                    $payNow = 0;
+                    // Preserve prior payment on save-only edits. Reconcile any explicit
+                    // return/top-up adjustments without treating checkout tenders as adjustments.
+                    $adjustmentRows = $this->reconcilePreviousOrderEditAdjustments(
+                        $adjustmentRows,
+                        $priorTotal,
+                        $total,
+                        (string) ($input['payment_method_code'] ?? $priorForSettlement?->payment_method_code ?? 'CASH'),
+                    );
+                    $adjustmentNet = 0.0;
+                    foreach ($adjustmentRows as $row) {
+                        $amt = round((float) ($row['amount'] ?? 0), 2);
+                        if ($amt <= 0) {
+                            continue;
+                        }
+                        if (($row['adjustment_type'] ?? '') === 'return') {
+                            $adjustmentNet -= $amt;
+                        } else {
+                            $adjustmentNet += $amt;
+                        }
+                    }
+
+                    if ($priorFullyPaid) {
+                        $amountPaid = $total;
+                    } else {
+                        $amountPaid = round(min(max(0, $priorPaid + $adjustmentNet), $total), 2);
+                    }
+                    // External POS / backoffice till edits settle the revised bill unless
+                    // they are explicitly saved as credit.
+                    if (
+                        ! $isCredit
+                        && empty($input['save_only'])
+                        && in_array((string) $cart->channel, ['pos', 'backend'], true)
+                    ) {
+                        $amountPaid = $total;
+                    }
                 }
             } elseif (
                 ! empty($input['save_only'])
@@ -1089,6 +1108,20 @@ class CheckoutController extends Controller
                 $orderStatus = $workflow->pickEnabledStatus($input['status'], $channelWorkflow);
             } else {
                 $orderStatus = $workflow->resolveSaveStatus($cart->channel);
+            }
+
+            if ($completeExistingOrder) {
+                if ($amountPaid + 0.01 < $total) {
+                    throw new InvalidArgumentException(
+                        'Full payment is required to complete this order.',
+                    );
+                }
+                if (! $workflow->isAllowedStatus('completed', $cart->channel)) {
+                    throw new InvalidArgumentException(
+                        'The completed order status is not enabled for this organization.',
+                    );
+                }
+                $orderStatus = 'completed';
             }
 
             if (! $workflow->isAllowedStatus($orderStatus, $cart->channel)) {
@@ -1356,23 +1389,7 @@ class CheckoutController extends Controller
             $txTiming['items_ms'] = (int) round((microtime(true) - $itemsStarted) * 1000);
             $txTiming['line_count'] = count($saleItemRows);
 
-            if ($isPreviousOrderEditSettlement) {
-                $priorSale = Sale::query()->find((int) $cart->superseded_sale_id);
-                if ($priorSale) {
-                    $forceFullyPaid = ! $isCredit
-                        && in_array((string) $cart->channel, ['pos', 'backend'], true);
-                    $this->applyPreviousOrderEditTenders(
-                        $priorSale,
-                        $sale,
-                        $adjustmentRows,
-                        $floatSessionId,
-                        $total,
-                        (float) $amountPaid,
-                        $input['payment_date'] ?? now(),
-                        $forceFullyPaid,
-                    );
-                }
-            } elseif ($appendPriorSale) {
+            if ($appendPriorSale) {
                 $this->copyPriorSalePaymentsToSale($appendPriorSale, $sale, $floatSessionId);
             }
 
@@ -1571,6 +1588,36 @@ class CheckoutController extends Controller
                             ?? ($input['payment_reference'] ?? null),
                         'paid_at' => $input['payment_date'] ?? now(),
                     ]);
+                }
+            }
+
+            if ($isPreviousOrderEditSettlement) {
+                $priorSale = Sale::query()->find((int) $cart->superseded_sale_id);
+                if ($priorSale) {
+                    if ($completeExistingOrder) {
+                        $checkoutPaymentSplits = $sale->payments()
+                            ->with('paymentMethod')
+                            ->get()
+                            ->map(fn (SalePayment $payment) => [
+                                'method_code' => (string) ($payment->paymentMethod?->method_code ?? ''),
+                                'amount' => (float) $payment->amount,
+                                'reference_number' => $payment->reference_number,
+                            ])
+                            ->all();
+                    }
+                    $forceFullyPaid = ! $isCredit
+                        && in_array((string) $cart->channel, ['pos', 'backend'], true);
+                    $this->applyPreviousOrderEditTenders(
+                        $priorSale,
+                        $sale,
+                        $adjustmentRows,
+                        $floatSessionId,
+                        $total,
+                        (float) $amountPaid,
+                        $input['payment_date'] ?? now(),
+                        $forceFullyPaid,
+                        $checkoutPaymentSplits,
+                    );
                 }
             }
 
@@ -2672,11 +2719,12 @@ class CheckoutController extends Controller
 
     /**
      * Rebuild sale_payments + tender columns for a previous-order edit.
-     * Prior mix +/- return/topup adjustments = net tenders that match $targetPaid
-     * (revised total when prior was fully paid; preserved prior paid when unpaid/partial).
+     * Prior mix +/- return/topup adjustments and optional checkout tenders match $targetPaid
+     * (revised total when settled; preserved prior paid when only saved).
      * Keeps X/Z/EOD Equity/Cash/M-Pesa correct after offline sync (no wipe, no CASH reclass).
      *
      * @param  list<array{method_code: string, amount: float, adjustment_type: string, reference_number: ?string}>  $adjustmentRows
+     * @param  list<array{method_code: string, amount: float, reference_number: ?string}>  $checkoutPaymentSplits
      */
     protected function applyPreviousOrderEditTenders(
         Sale $prior,
@@ -2687,6 +2735,7 @@ class CheckoutController extends Controller
         float $targetPaid,
         mixed $paidAt,
         bool $forceFullyPaid = false,
+        array $checkoutPaymentSplits = [],
     ): void {
         $map = $this->priorSaleTenderMap($prior);
 
@@ -2707,6 +2756,18 @@ class CheckoutController extends Controller
             }
             $current = (float) ($map[$code] ?? 0);
             $map[$code] = round($current + $amount, 2);
+        }
+
+        foreach ($checkoutPaymentSplits as $split) {
+            $code = strtoupper(trim((string) ($split['method_code'] ?? '')));
+            $amount = round((float) ($split['amount'] ?? 0), 2);
+            if ($code === '' || $amount <= 0) {
+                continue;
+            }
+            if ($code === 'ECO' || str_contains($code, 'ECOBANK')) {
+                $code = 'EQUITY';
+            }
+            $map[$code] = round((float) ($map[$code] ?? 0) + $amount, 2);
         }
 
         $map = array_filter(

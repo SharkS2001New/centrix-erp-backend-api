@@ -5,9 +5,13 @@ namespace Tests\Feature;
 use App\Models\Branch;
 use App\Models\BranchStockTransfer;
 use App\Models\CurrentStock;
+use App\Models\Permission;
 use App\Models\Product;
+use App\Models\Role;
 use App\Models\StockReservation;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -83,6 +87,63 @@ class BranchStockTransferTest extends TestCase
             'reference_type' => 'branch_transfer',
             'reference_id' => $record->id,
         ]);
+    }
+
+    public function test_transfer_create_permission_can_post_inter_branch_transfer(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $fromBranch = Branch::query()
+            ->where('organization_id', $admin->organization_id)
+            ->orderBy('id')
+            ->firstOrFail();
+        $toBranch = Branch::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_code' => 'TRC'.substr(uniqid(), -6),
+            'branch_name' => 'Transfer Permission Destination',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+
+        $permission = Permission::query()
+            ->where('permission_code', 'inventory.transfers.create')
+            ->firstOrFail();
+        $role = Role::query()->create([
+            'role_name' => 'Branch Transfer '.uniqid(),
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => $permission->id,
+        ]);
+        $user = User::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $fromBranch->id,
+            'role_id' => $role->id,
+            'username' => 'branch_transfer_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Branch Transfer User',
+            'access_scope' => 'org',
+            'login_channels' => ['backoffice'],
+            'is_active' => true,
+        ]);
+        $product = Product::query()
+            ->where('organization_id', $admin->organization_id)
+            ->firstOrFail();
+        CurrentStock::updateOrCreate(
+            ['product_code' => $product->product_code, 'branch_id' => $fromBranch->id],
+            ['shop_quantity' => 5, 'store_quantity' => 5],
+        );
+
+        Sanctum::actingAs($user);
+        $this->postJson('/api/v1/inventory/branch-transfer', [
+            'from_branch_id' => $fromBranch->id,
+            'to_branch_id' => $toBranch->id,
+            'product_code' => $product->product_code,
+            'quantity' => 1,
+            'from_location' => 'store',
+            'to_location' => 'store',
+        ])->assertCreated();
     }
 
     public function test_bulk_product_move_assigns_destination_and_transfers_source_locations(): void

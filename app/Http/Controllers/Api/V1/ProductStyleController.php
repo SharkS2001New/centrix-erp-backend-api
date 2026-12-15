@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Organization;
 use App\Models\Product;
 use App\Models\User;
+use App\Services\Auth\UserPermissionService;
 use App\Services\Catalog\ProductCatalogScopeService;
 use App\Services\Catalog\ProductStyleCatalogueService;
 use App\Services\Erp\ErpContext;
@@ -19,6 +20,27 @@ use Illuminate\Validation\ValidationException;
 
 class ProductStyleController extends Controller
 {
+    protected function assertCanManageProductCost(Request $request, array $data): void
+    {
+        if (! array_key_exists('last_cost_price', $data)) {
+            return;
+        }
+        $user = $request->user();
+        if (! $user) {
+            throw ValidationException::withMessages([
+                'last_cost_price' => ['Authentication is required to set cost price.'],
+            ]);
+        }
+        $allowed = (bool) $user->is_admin
+            || (bool) $user->is_super_admin
+            || app(UserPermissionService::class)->hasPermission($user, 'products.manage');
+        if (! $allowed) {
+            throw ValidationException::withMessages([
+                'last_cost_price' => ['Only administrators or users with products management permission can set cost price.'],
+            ]);
+        }
+    }
+
     /** @var list<string> */
     private const STYLE_PRODUCT_COLUMNS = [
         'organization_id',
@@ -150,6 +172,7 @@ class ProductStyleController extends Controller
                 : 'sometimes|nullable|date_format:Y-m-d';
         }
         $data = $request->validate($rules);
+        $this->assertCanManageProductCost($request, $data);
         $sizeLabel = trim($data['size_label']);
         $opening = $data['opening_stock'] ?? null;
         $shopQuantity = (float) ($opening['shop_quantity'] ?? 0);
@@ -230,6 +253,7 @@ class ProductStyleController extends Controller
             'sell_on_retail' => 'sometimes|boolean',
             'reorder_point' => 'nullable|numeric|min:0',
         ]);
+        $this->assertCanManageProductCost($request, $data);
 
         $write = $this->catalogScope->normalizeWriteData($user, $data, request: $request);
         $styleCode = preg_replace(
@@ -304,6 +328,7 @@ class ProductStyleController extends Controller
             'sell_on_retail' => 'sometimes|boolean',
             'reorder_point' => 'nullable|numeric|min:0',
         ]);
+        $this->assertCanManageProductCost($request, $data);
 
         if (isset($data['sizes'])) {
             $shared = [
