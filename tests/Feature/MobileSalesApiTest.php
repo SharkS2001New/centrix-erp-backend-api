@@ -2335,6 +2335,9 @@ class MobileSalesApiTest extends TestCase
             'role_name' => 'Cashier',
         ]);
         $this->grantRolePermissions($otherRep, ['sales.create', 'mobile_sales.orders.create']);
+        \App\Models\Role::query()->whereKey($otherRep->role_id)->update([
+            'role_name' => 'Intermediary',
+        ]);
         $admin = $this->makeMobileUser([
             'username' => 'mobile_eod_admin_'.uniqid(),
             'is_admin' => true,
@@ -2412,6 +2415,10 @@ class MobileSalesApiTest extends TestCase
         $this->assertSame(
             $otherRep->role?->role_name,
             $listedOtherRep['role_name'] ?? null,
+        );
+        $this->assertTrue(
+            (bool) ($listedOtherRep['is_intermediary'] ?? false),
+            json_encode($listedOtherRep),
         );
     }
 

@@ -112,6 +112,7 @@ class ReportController extends Controller
                 'full_name' => $row->full_name,
                 'username' => $row->username,
                 'role_name' => $row->role?->role_name,
+                'is_intermediary' => SalesReportUserScope::isCashierOrIntermediaryRole($row),
             ]);
         }
 
@@ -140,6 +141,7 @@ class ReportController extends Controller
                 'full_name' => $user->full_name,
                 'username' => $user->username,
                 'role_name' => $user->role?->role_name,
+                'is_intermediary' => SalesReportUserScope::isCashierOrIntermediaryRole($user),
             ]);
 
         return response()->json($paginator->toArray());

@@ -17,12 +17,13 @@ class WorkspaceSessionLabel
         $industry = is_string($industry) ? strtolower(trim($industry)) : null;
         $computerId = is_string($computerId) ? trim($computerId) : '';
 
-        // Centrix AS Mobile app client ids — even if an older build stored a wrong channel.
-        if ($computerId !== '' && (
-            str_starts_with(strtoupper($computerId), 'ASMOBILE_')
-            || str_starts_with(strtoupper($computerId), 'CENTRIXERPASMOBILEAPP')
-        )) {
-            return 'CentrixAsMobile';
+        // Native phone app uses ASMOBILE_. The PWA uses CentrixERPAsmobileapp.
+        $computerKey = strtoupper($computerId);
+        if (str_starts_with($computerKey, 'ASMOBILE_')) {
+            return 'CentrixAsMobile-Native';
+        }
+        if (str_starts_with($computerKey, 'CENTRIXERPASMOBILEAPP')) {
+            return 'CentrixAsMobile-PWA';
         }
 
         // Driving School product branding: the web shell is CentrixDriving and its manager

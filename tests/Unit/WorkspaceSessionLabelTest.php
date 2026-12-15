@@ -34,8 +34,17 @@ class WorkspaceSessionLabelTest extends TestCase
     public function test_asmobile_client_id_forces_centrix_as_mobile_label(): void
     {
         $this->assertSame(
-            'CentrixAsMobile',
+            'CentrixAsMobile-Native',
             WorkspaceSessionLabel::for('backoffice', 'backoffice', null, 'ASMOBILE_1794289422844'),
+        );
+        $this->assertSame(
+            'CentrixAsMobile-PWA',
+            WorkspaceSessionLabel::for(
+                'backoffice',
+                'backoffice',
+                null,
+                'CentrixERPAsmobileapp-android-1797367838941',
+            ),
         );
     }
 
