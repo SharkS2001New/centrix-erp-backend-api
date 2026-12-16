@@ -769,6 +769,8 @@ Route::prefix('v1')->group(function () {
                 ->middleware('erp.permission:spa.services.view|spa.appointments.view');
             Route::post('packages', [SpaCommerceController::class, 'storePackage'])
                 ->middleware('erp.permission:spa.services.edit|spa.appointments.edit');
+            Route::get('service-report', [SpaCommerceController::class, 'serviceReport'])
+                ->middleware('erp.permission:spa.appointments.view|spa.queue.view|spa.services.view|spa.staff.view|centrix_as_mobile.end_of_day_card.view|centrix_as_mobile.reports_card.view');
             Route::get('sales', [SpaCommerceController::class, 'sales'])
                 ->middleware('erp.permission:spa.appointments.view|spa.queue.view|spa.services.view');
             Route::post('checkout', [SpaCommerceController::class, 'checkout'])
@@ -2075,7 +2077,7 @@ Route::prefix('v1')->group(function () {
                 ->only(['index', 'show'])
                 ->middleware('erp.permission:accounting.view');
         });
-        Route::middleware(['erp.module:hr_payroll'])->group(function () {
+        Route::middleware(['erp.module:hr_payroll,spa'])->group(function () {
             Route::apiResource('departments', DepartmentController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:hr.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:hr.manage']);
@@ -2283,17 +2285,17 @@ Route::prefix('v1')->group(function () {
                 ->middlewareFor(['index', 'show'], ['erp.permission:hr.attendance.view|hr.attendance_history.view|hr.absents.view|hr.lateness.view|hr.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:hr.manage']);
             Route::post('pay-periods/ensure-runnable', [PayPeriodController::class, 'ensureRunnable'])
-                ->middleware('erp.permission:hr.manage|hr.payroll.run|hr.payroll.create');
+                ->middleware('erp.permission:hr.manage|hr.payroll.run|hr.payroll.create|spa.staff.edit');
             Route::apiResource('pay-periods', PayPeriodController::class)
-                ->middlewareFor(['index', 'show'], ['erp.permission:hr.view'])
-                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:hr.manage']);
+                ->middlewareFor(['index', 'show'], ['erp.permission:hr.view|spa.staff.view'])
+                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:hr.manage|spa.staff.edit']);
             Route::apiResource('payroll-runs', PayrollRunController::class)
-                ->middlewareFor(['index', 'show'], ['erp.permission:hr.view'])
-                ->middlewareFor(['store'], ['erp.permission:hr.manage|hr.payroll.create'])
-                ->middlewareFor(['update'], ['erp.permission:hr.manage|hr.payroll.edit'])
+                ->middlewareFor(['index', 'show'], ['erp.permission:hr.view|spa.staff.view'])
+                ->middlewareFor(['store'], ['erp.permission:hr.manage|hr.payroll.create|spa.staff.edit'])
+                ->middlewareFor(['update'], ['erp.permission:hr.manage|hr.payroll.edit|spa.staff.edit'])
                 ->middlewareFor(['destroy'], ['erp.permission:hr.manage|hr.payroll.delete']);
             Route::apiResource('payroll-lines', PayrollLineController::class)
-                ->middleware('erp.permission:hr.view');
+                ->middleware('erp.permission:hr.view|spa.staff.view');
         });
 
         Route::middleware(['erp.module:distribution'])->group(function () {

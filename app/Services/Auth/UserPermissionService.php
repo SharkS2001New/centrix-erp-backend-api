@@ -395,7 +395,9 @@ class UserPermissionService
 
     public function canApprovePayrollRuns(User $user): bool
     {
-        return $this->hasRoleAssignedPermission($user, 'hr.payroll.approve')
+        return $user->is_admin
+            || $this->hasRoleAssignedPermission($user, 'hr.payroll.approve')
+            || $this->hasRoleAssignedPermission($user, 'spa.staff.edit')
             || $this->hasAssignedCapability($user, 'hr.manage');
     }
 

@@ -71,6 +71,7 @@ return [
             'permission_application_ids' => [
                 'spa',
                 'centrix_as_mobile',
+                'hr',
                 'admin',
             ],
         ],

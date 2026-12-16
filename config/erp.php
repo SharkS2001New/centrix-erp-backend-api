@@ -253,6 +253,8 @@ return [
             'application_ids' => ['spa'],
             'modules' => array_merge($allModulesFalse, [
                 'spa' => true,
+                'hr_payroll' => true,
+                'admin' => true,
             ]),
             'default_channels' => ['backend'],
         ],

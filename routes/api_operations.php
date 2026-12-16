@@ -463,18 +463,18 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     // ---- HR / Payroll ----
-    Route::middleware(['erp.module:hr_payroll'])->prefix('payroll')->group(function () {
+    Route::middleware(['erp.module:hr_payroll,spa'])->prefix('payroll')->group(function () {
         Route::middleware('erp.permission:hr.view')->group(function () {
             Route::get('kenya-statutory', [PayrollOperationsController::class, 'kenyaStatutory']);
             Route::get('run-schedule', [PayrollOperationsController::class, 'runSchedule']);
             Route::get('calculate', [PayrollOperationsController::class, 'calculate']);
         });
-        Route::middleware('erp.permission:hr.manage|hr.payroll.run')->group(function () {
+        Route::middleware('erp.permission:hr.manage|hr.payroll.run|spa.staff.edit')->group(function () {
             Route::post('runs/{runId}/process', [PayrollOperationsController::class, 'processRun']);
             Route::post('runs/{runId}/process-auto', [PayrollOperationsController::class, 'processAuto']);
             Route::post('runs/{runId}/exclude-lines', [PayrollOperationsController::class, 'excludeLines']);
         });
-        Route::middleware('erp.permission:hr.manage|hr.payroll.approve')->group(function () {
+        Route::middleware('erp.permission:hr.manage|hr.payroll.approve|spa.staff.edit')->group(function () {
             Route::post('runs/{runId}/approve', [PayrollOperationsController::class, 'approveRun']);
             Route::post('runs/{runId}/reject', [PayrollOperationsController::class, 'rejectRun']);
             Route::post('runs/{runId}/mark-paid', [PayrollOperationsController::class, 'markPaidRun']);

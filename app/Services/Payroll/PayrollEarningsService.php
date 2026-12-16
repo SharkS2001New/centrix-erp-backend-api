@@ -8,11 +8,14 @@ use App\Models\EmployeeAttendance;
 use App\Models\EmployeeLeaveDay;
 use App\Models\EmployeeOvertime;
 use App\Models\PayPeriod;
+use App\Models\SaleItem;
+use App\Models\Spa\SpaService;
 use App\Services\Attendance\AttendanceDayPolicy;
 use App\Services\Attendance\AttendanceDayReconciler;
 use App\Services\Attendance\LeaveRequestCalculator;
 use App\Services\Hr\HrPayrollSettingsResolver;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Schema;
 
 class PayrollEarningsService
 {
@@ -138,9 +141,18 @@ class PayrollEarningsService
             $lockedMonthlyOvertime = max(0, (float) ($employee->monthly_overtime_amount ?? 0));
         }
         $overtimeTotal = round($punchOvertime + $lockedMonthlyOvertime, 2);
+        $commission = $this->serviceCommissionForEmployee($employee, $start, $end);
+        if ($commission > 0) {
+            $allowanceBreakdown['lines'][] = [
+                'id' => null,
+                'name' => 'Service commission',
+                'amount' => $commission,
+            ];
+            $allowances = round($allowances + $commission, 2);
+        }
 
         $grossBeforeOther = round($periodBasic + $allowances + $overtimeTotal, 2);
-        $contractGrossForOther = round($contractBasic + $allowanceBreakdown['monthly'], 2);
+        $contractGrossForOther = round($contractBasic + $allowanceBreakdown['monthly'] + $commission, 2);
         $other = 0.0;
         $deductionsDetail = [];
 
@@ -194,6 +206,7 @@ class PayrollEarningsService
                 'hour_ratio' => round($ratio, 4),
                 'daily_rate' => $dailyRate,
                 'overtime' => $overtimeTotal,
+                'service_commission' => $commission,
                 'punch_overtime' => $punchOvertime,
                 'locked_monthly_overtime' => $lockedMonthlyOvertime,
                 'attendance' => $attendanceSummary,
@@ -538,5 +551,67 @@ class PayrollEarningsService
     protected function attendanceCountsAsPaid(?string $status): bool
     {
         return in_array($status, ['present', 'late', 'half_day'], true);
+    }
+
+    /**
+     * Service commission earned in the pay period. It is part of gross salary.
+     */
+    protected function serviceCommissionForEmployee(Employee $employee, string $start, string $end): float
+    {
+        if (! Schema::hasTable('sale_items') || ! Schema::hasTable('sales') || ! Schema::hasTable('spa_services')) {
+            return 0.0;
+        }
+
+        $services = SpaService::query()
+            ->where('organization_id', $employee->organization_id)
+            ->get(['id', 'commission_percent', 'staff_ids'])
+            ->keyBy('id');
+        if ($services->isEmpty()) {
+            return 0.0;
+        }
+
+        $lines = SaleItem::query()
+            ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
+            ->where('sales.organization_id', $employee->organization_id)
+            ->whereDate('sales.created_at', '>=', $start)
+            ->whereDate('sales.created_at', '<=', $end)
+            ->where('sale_items.product_code', 'like', 'svc-%')
+            ->where(function ($query) {
+                $query->whereNull('sales.status')
+                    ->orWhereNotIn('sales.status', ['cancelled', 'void', 'voided']);
+            })
+            ->get(['sale_items.product_code', 'sale_items.amount', 'sales.cashier_id', 'sales.fulfillment_meta']);
+
+        $total = 0.0;
+        foreach ($lines as $line) {
+            if (! preg_match('/^svc-(\d+)$/i', (string) $line->product_code, $match)) {
+                continue;
+            }
+            $service = $services->get((int) $match[1]);
+            if (! $service) {
+                continue;
+            }
+            $meta = is_string($line->fulfillment_meta)
+                ? json_decode($line->fulfillment_meta, true)
+                : (array) $line->fulfillment_meta;
+            $metaStaff = (int) ($meta['spa']['staff_id'] ?? 0);
+            $assigned = array_values(array_filter(array_map('intval', (array) ($service->staff_ids ?? []))));
+            $staffId = $metaStaff > 0
+                ? $metaStaff
+                : (count($assigned) === 1 ? $assigned[0] : null);
+            if ($staffId === null && (int) ($employee->user_id ?? 0) === (int) $line->cashier_id) {
+                $staffId = (int) $employee->id;
+            }
+            if ($staffId !== (int) $employee->id) {
+                continue;
+            }
+            $percent = (float) $service->commission_percent;
+            if ($percent <= 0) {
+                continue;
+            }
+            $total += round(((float) $line->amount) * $percent / 100, 2);
+        }
+
+        return round($total, 2);
     }
 }

@@ -8,14 +8,19 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Sales\CheckoutRequest;
 use App\Http\Requests\Sales\StoreCartRequest;
 use App\Models\Customer;
+use App\Models\Employee;
 use App\Models\Product;
 use App\Models\Sale;
+use App\Models\SaleItem;
 use App\Models\Spa\SpaAppointment;
 use App\Models\Spa\SpaClientProfile;
 use App\Models\Spa\SpaPackage;
+use App\Models\Spa\SpaQueueEntry;
+use App\Models\Spa\SpaService;
 use App\Services\Auth\UserAccessService;
 use App\Services\Customers\CustomerNumberAllocator;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -206,6 +211,180 @@ class SpaCommerceController extends Controller
         return response()->json(['data' => $sales]);
     }
 
+    public function serviceReport(Request $request)
+    {
+        $orgId = (int) $this->access->organizationId($request->user(), $request);
+        $data = $request->validate([
+            'from' => ['nullable', 'date'],
+            'to' => ['nullable', 'date'],
+            'branch_id' => ['nullable', 'integer'],
+        ]);
+        $from = Carbon::parse($data['from'] ?? now()->toDateString())->startOfDay();
+        $to = Carbon::parse($data['to'] ?? $from->toDateString())->endOfDay();
+        if ($from->greaterThan($to)) {
+            throw ValidationException::withMessages(['to' => 'Choose an end date on or after the start date.']);
+        }
+        if ($from->diffInDays($to) > 366) {
+            throw ValidationException::withMessages(['to' => 'Choose a range of one year or less.']);
+        }
+        $branchId = isset($data['branch_id']) ? (int) $data['branch_id'] : null;
+
+        $bookings = $this->bookingCounts($orgId, $from, $to, $branchId);
+        $walkIns = 0;
+        if (Schema::hasTable('spa_queue_entries')) {
+            $walkIns = SpaQueueEntry::query()
+                ->where('organization_id', $orgId)
+                ->when($branchId, fn ($query) => $query->where('branch_id', $branchId))
+                ->whereBetween('arrived_at', [$from, $to])
+                ->count();
+        }
+
+        $sales = collect();
+        if (Schema::hasTable('sales')) {
+            $sales = Sale::query()
+                ->where('organization_id', $orgId)
+                ->when($branchId, fn ($query) => $query->where('branch_id', $branchId))
+                ->whereBetween('created_at', [$from, $to])
+                ->where(function ($query) {
+                    $query->whereNull('status')
+                        ->orWhereNotIn('status', ['cancelled', 'void', 'voided']);
+                })
+                ->orderBy('id')
+                ->limit(2000)
+                ->get(['id', 'order_total', 'order_discount', 'payment_method_code', 'customer_num', 'fulfillment_meta', 'cashier_id', 'created_at']);
+            $sales = $sales->filter(function (Sale $sale) {
+                $meta = is_array($sale->fulfillment_meta) ? $sale->fulfillment_meta : [];
+
+                return ($meta['spa']['source'] ?? null) === 'spa';
+            })->values();
+        }
+
+        $services = Schema::hasTable('spa_services')
+            ? SpaService::query()->where('organization_id', $orgId)->get(['id', 'name', 'commission_percent', 'staff_ids'])->keyBy('id')
+            : collect();
+        $staff = Schema::hasTable('employees')
+            ? Employee::query()->where('organization_id', $orgId)->get(['id', 'full_name', 'user_id'])->keyBy('id')
+            : collect();
+        $byUser = [];
+        foreach ($staff as $employee) {
+            if ($employee->user_id) {
+                $byUser[(int) $employee->user_id] = (int) $employee->id;
+            }
+        }
+
+        $serviceRevenue = 0.0;
+        $tips = 0.0;
+        $productExtras = 0.0;
+        $unassigned = 0.0;
+        $payments = [];
+        $byStaff = [];
+        $byService = [];
+        $byDay = [];
+        $customerNums = [];
+
+        $items = collect();
+        if ($sales->isNotEmpty() && Schema::hasTable('sale_items')) {
+            $items = SaleItem::query()
+                ->whereIn('sale_id', $sales->pluck('id'))
+                ->get(['sale_id', 'product_code', 'amount']);
+        }
+        $itemsBySale = $items->groupBy('sale_id');
+
+        foreach ($sales as $sale) {
+            $meta = is_array($sale->fulfillment_meta) ? $sale->fulfillment_meta : [];
+            $metaStaff = (int) ($meta['spa']['staff_id'] ?? 0);
+            $total = round((float) $sale->order_total, 2);
+            $method = strtoupper((string) ($sale->payment_method_code ?: 'CASH'));
+            $payments[$method] = round(($payments[$method] ?? 0) + $total, 2);
+            $day = $sale->created_at?->toDateString() ?: $from->toDateString();
+            $byDay[$day] = round(($byDay[$day] ?? 0) + $total, 2);
+            if ($sale->customer_num) {
+                $customerNums[(int) $sale->customer_num] = true;
+            }
+            foreach ($itemsBySale->get($sale->id, collect()) as $line) {
+                $code = (string) $line->product_code;
+                $amount = round((float) $line->amount, 2);
+                $isTip = strcasecmp($code, 'spa-tip') === 0;
+                $service = null;
+                if (! $isTip && preg_match('/^svc-(\d+)$/i', $code, $match)) {
+                    $service = $services->get((int) $match[1]);
+                    $serviceRevenue = round($serviceRevenue + $amount, 2);
+                    $name = (string) ($service->name ?? 'Service');
+                    $bucket = $byService[$code] ?? ['name' => $name, 'count' => 0, 'amount' => 0];
+                    $bucket['count']++;
+                    $bucket['amount'] = round($bucket['amount'] + $amount, 2);
+                    $byService[$code] = $bucket;
+                } elseif ($isTip) {
+                    $tips = round($tips + $amount, 2);
+                } else {
+                    $productExtras = round($productExtras + $amount, 2);
+                }
+                $assigned = $service
+                    ? array_values(array_filter(array_map('intval', (array) ($service->staff_ids ?? []))))
+                    : [];
+                $staffId = $metaStaff > 0
+                    ? $metaStaff
+                    : (count($assigned) === 1 ? $assigned[0] : ($byUser[(int) $sale->cashier_id] ?? 0));
+                if ($isTip || $service) {
+                    if ($staffId > 0 && isset($staff[$staffId])) {
+                        $row = $byStaff[$staffId] ?? ['name' => (string) $staff[$staffId]->full_name, 'services' => 0, 'tips' => 0, 'commission' => 0];
+                        if ($isTip) {
+                            $row['tips'] = round($row['tips'] + $amount, 2);
+                        } else {
+                            $row['services'] = round($row['services'] + $amount, 2);
+                            $percent = (float) $service->commission_percent;
+                            $row['commission'] = round($row['commission'] + ($amount * $percent / 100), 2);
+                        }
+                        $byStaff[$staffId] = $row;
+                    } elseif ($service) {
+                        $unassigned = round($unassigned + $amount, 2);
+                    }
+                }
+            }
+        }
+
+        $returning = $this->returningClients($orgId, array_keys($customerNums), $from);
+        $paymentRows = collect($payments)
+            ->map(fn ($amount, $method) => ['method' => $this->paymentLabel((string) $method), 'amount' => round((float) $amount, 2)])
+            ->sortByDesc('amount')
+            ->values();
+        $serviceRows = collect($byService)
+            ->sortByDesc('amount')
+            ->take(8)
+            ->values();
+        $staffRows = collect($byStaff)
+            ->sortByDesc(fn ($row) => $row['services'] + $row['tips'])
+            ->values();
+        $dayRows = collect($byDay)
+            ->map(fn ($amount, $day) => ['date' => $day, 'takings' => round((float) $amount, 2)])
+            ->sortBy('date')
+            ->values();
+
+        return response()->json(['data' => [
+            'from' => $from->toDateString(),
+            'to' => $to->toDateString(),
+            'bookings' => $bookings['bookings'],
+            'kept' => $bookings['kept'],
+            'no_shows' => $bookings['no_shows'],
+            'cancelled' => $bookings['cancelled'],
+            'still_open' => $bookings['still_open'],
+            'walk_ins' => $walkIns,
+            'service_revenue' => $serviceRevenue,
+            'tips' => $tips,
+            'product_extras' => $productExtras,
+            'discounts' => round((float) $sales->sum('order_discount'), 2),
+            'takings' => round((float) $sales->sum('order_total'), 2),
+            'checkouts' => $sales->count(),
+            'payments' => $paymentRows,
+            'staff' => $staffRows,
+            'unassigned' => $unassigned,
+            'top_services' => $serviceRows,
+            'clients_served' => count($customerNums),
+            'returning_clients' => $returning,
+            'days' => $dayRows,
+        ]]);
+    }
+
     public function checkout(Request $request)
     {
         $orgId = (int) $this->access->organizationId($request->user(), $request);
@@ -367,6 +546,74 @@ class SpaCommerceController extends Controller
             'payment' => ['method' => strtolower($splits[0]['method_code']), 'parts' => $data['payments']],
             'lines' => $data['lines'],
         ]], 201);
+    }
+
+    /**
+     * @return array{bookings: int, kept: int, no_shows: int, cancelled: int, still_open: int}
+     */
+    protected function bookingCounts(int $orgId, Carbon $from, Carbon $to, ?int $branchId): array
+    {
+        $empty = ['bookings' => 0, 'kept' => 0, 'no_shows' => 0, 'cancelled' => 0, 'still_open' => 0];
+        if (! Schema::hasTable('spa_appointments')) {
+            return $empty;
+        }
+        $rows = SpaAppointment::query()
+            ->where('organization_id', $orgId)
+            ->when($branchId, fn ($query) => $query->where('branch_id', $branchId))
+            ->whereBetween('starts_at', [$from, $to])
+            ->get(['status']);
+        $count = fn (array $statuses) => $rows->filter(fn ($row) => in_array(strtolower((string) $row->status), $statuses, true))->count();
+        $cancelled = $count(['cancelled']);
+        $noShows = $count(['no_show', 'no-show']);
+        $kept = $count(['completed']);
+        $open = $count(['booked', 'scheduled', 'confirmed', 'checked_in', 'waiting', 'called', 'in_progress']);
+
+        return [
+            'bookings' => $rows->count() - $cancelled,
+            'kept' => $kept,
+            'no_shows' => $noShows,
+            'cancelled' => $cancelled,
+            'still_open' => $open,
+        ];
+    }
+
+    /**
+     * @param  array<int, int>  $customerNums
+     */
+    protected function returningClients(int $orgId, array $customerNums, Carbon $from): int
+    {
+        if ($customerNums === [] || ! Schema::hasTable('sales')) {
+            return 0;
+        }
+        $earlier = Sale::query()
+            ->where('organization_id', $orgId)
+            ->whereIn('customer_num', $customerNums)
+            ->where('created_at', '<', $from)
+            ->where('created_at', '>=', $from->copy()->subYear())
+            ->where(function ($query) {
+                $query->whereNull('status')
+                    ->orWhereNotIn('status', ['cancelled', 'void', 'voided']);
+            })
+            ->get(['customer_num', 'fulfillment_meta']);
+        $seen = [];
+        foreach ($earlier as $sale) {
+            $meta = is_array($sale->fulfillment_meta) ? $sale->fulfillment_meta : [];
+            if (($meta['spa']['source'] ?? null) === 'spa') {
+                $seen[(int) $sale->customer_num] = true;
+            }
+        }
+
+        return count($seen);
+    }
+
+    protected function paymentLabel(string $method): string
+    {
+        return match (strtoupper($method)) {
+            'MPESA', 'M-PESA' => 'M-Pesa',
+            'CARD' => 'Card',
+            'CASH' => 'Cash',
+            default => ucfirst(strtolower($method)),
+        };
     }
 
     protected function methodCode(string $method): string
