@@ -574,7 +574,9 @@ class SpaController extends Controller
             $query->where('status', (string) $request->input('status'));
         }
 
-        $active = (clone $query)->whereIn('status', ['waiting', 'serving'])
+        $active = $this->scoped(SpaQueueEntry::query(), $request)
+            ->with(['service:id,name,duration_minutes'])
+            ->whereIn('status', ['waiting', 'serving'])
             ->orderByRaw('CASE WHEN queue_position = 0 THEN 0 ELSE 1 END')
             ->orderBy('queue_position')
             ->orderBy('arrived_at')
@@ -603,11 +605,15 @@ class SpaController extends Controller
             ->orderBy('arrived_at')
             ->orderBy('id')
             ->paginate($this->perPage($request))
-            ->through(fn (SpaQueueEntry $row) => $this->presentQueueEntry(
-                $row,
-                $waits[$row->id]['position'] ?? null,
-                $waits[$row->id]['wait'] ?? null,
-            )));
+            ->through(function (SpaQueueEntry $row) use ($waits) {
+                $slot = $waits[$row->id] ?? null;
+
+                return $this->presentQueueEntry(
+                    $row,
+                    is_array($slot) ? ($slot['position'] ?? null) : null,
+                    is_array($slot) ? ($slot['wait'] ?? null) : null,
+                );
+            }));
     }
 
     public function queueStore(Request $request)
