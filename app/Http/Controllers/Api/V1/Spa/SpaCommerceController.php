@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\V1\Operations\CheckoutController;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Sales\CheckoutRequest;
 use App\Http\Requests\Sales\StoreCartRequest;
+use App\Models\Branch;
 use App\Models\Customer;
 use App\Models\Employee;
 use App\Models\Product;
@@ -18,7 +19,9 @@ use App\Models\Spa\SpaPackage;
 use App\Models\Spa\SpaQueueEntry;
 use App\Models\Spa\SpaService;
 use App\Services\Auth\UserAccessService;
+use App\Services\Auth\UserPermissionService;
 use App\Services\Customers\CustomerNumberAllocator;
+use App\Services\Erp\ErpContext;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Schema;
@@ -218,6 +221,7 @@ class SpaCommerceController extends Controller
             'from' => ['nullable', 'date'],
             'to' => ['nullable', 'date'],
             'branch_id' => ['nullable', 'integer'],
+            'staff_id' => ['nullable', 'integer'],
         ]);
         $from = Carbon::parse($data['from'] ?? now()->toDateString())->startOfDay();
         $to = Carbon::parse($data['to'] ?? $from->toDateString())->endOfDay();
@@ -227,16 +231,21 @@ class SpaCommerceController extends Controller
         if ($from->diffInDays($to) > 366) {
             throw ValidationException::withMessages(['to' => 'Choose a range of one year or less.']);
         }
-        $branchId = isset($data['branch_id']) ? (int) $data['branch_id'] : null;
+        [$branchId, $staffFilter, $canChooseBranch, $canChooseStaff] = $this->reportScope($request, $orgId, $data);
 
-        $bookings = $this->bookingCounts($orgId, $from, $to, $branchId);
+        $bookings = (! $canChooseStaff && ! $staffFilter)
+            ? ['bookings' => 0, 'kept' => 0, 'no_shows' => 0, 'cancelled' => 0, 'still_open' => 0]
+            : $this->bookingCounts($orgId, $from, $to, $branchId, $staffFilter);
         $walkIns = 0;
+        if ($canChooseStaff || $staffFilter) {
         if (Schema::hasTable('spa_queue_entries')) {
             $walkIns = SpaQueueEntry::query()
                 ->where('organization_id', $orgId)
                 ->when($branchId, fn ($query) => $query->where('branch_id', $branchId))
+                ->when($staffFilter, fn ($query) => $query->where('staff_id', $staffFilter))
                 ->whereBetween('arrived_at', [$from, $to])
                 ->count();
+        }
         }
 
         $sales = collect();
@@ -244,6 +253,7 @@ class SpaCommerceController extends Controller
             $sales = Sale::query()
                 ->where('organization_id', $orgId)
                 ->when($branchId, fn ($query) => $query->where('branch_id', $branchId))
+                ->when(! $canChooseStaff && ! $staffFilter, fn ($query) => $query->where('cashier_id', $request->user()->id))
                 ->whereBetween('created_at', [$from, $to])
                 ->where(function ($query) {
                     $query->whereNull('status')
@@ -290,10 +300,28 @@ class SpaCommerceController extends Controller
         }
         $itemsBySale = $items->groupBy('sale_id');
 
+        $includedSales = 0;
+        $includedDiscount = 0.0;
         foreach ($sales as $sale) {
             $meta = is_array($sale->fulfillment_meta) ? $sale->fulfillment_meta : [];
             $metaStaff = (int) ($meta['spa']['staff_id'] ?? 0);
+            $saleLines = $itemsBySale->get($sale->id, collect());
+            if ($staffFilter) {
+                $saleLines = $saleLines->filter(function ($line) use ($staffFilter, $metaStaff, $services, $byUser, $sale) {
+                    return $this->lineStaffId($line, $metaStaff, $services, $byUser, (int) $sale->cashier_id) === $staffFilter;
+                })->values();
+                if ($saleLines->isEmpty()) {
+                    continue;
+                }
+            }
             $total = round((float) $sale->order_total, 2);
+            if ($staffFilter) {
+                $total = round((float) $saleLines->sum(fn ($line) => (float) $line->amount), 2);
+            }
+            $includedSales++;
+            if (! $staffFilter) {
+                $includedDiscount = round($includedDiscount + (float) $sale->order_discount, 2);
+            }
             $method = strtoupper((string) ($sale->payment_method_code ?: 'CASH'));
             $payments[$method] = round(($payments[$method] ?? 0) + $total, 2);
             $day = $sale->created_at?->toDateString() ?: $from->toDateString();
@@ -301,7 +329,7 @@ class SpaCommerceController extends Controller
             if ($sale->customer_num) {
                 $customerNums[(int) $sale->customer_num] = true;
             }
-            foreach ($itemsBySale->get($sale->id, collect()) as $line) {
+            foreach ($saleLines as $line) {
                 $code = (string) $line->product_code;
                 $amount = round((float) $line->amount, 2);
                 $isTip = strcasecmp($code, 'spa-tip') === 0;
@@ -327,6 +355,7 @@ class SpaCommerceController extends Controller
                     : (count($assigned) === 1 ? $assigned[0] : ($byUser[(int) $sale->cashier_id] ?? 0));
                 if ($staffId > 0 && isset($staff[$staffId])) {
                     $row = $byStaff[$staffId] ?? [
+                        'id' => $staffId,
                         'name' => (string) $staff[$staffId]->full_name,
                         'services' => 0,
                         'products' => 0,
@@ -378,9 +407,9 @@ class SpaCommerceController extends Controller
             'service_revenue' => $serviceRevenue,
             'tips' => $tips,
             'product_extras' => $productExtras,
-            'discounts' => round((float) $sales->sum('order_discount'), 2),
-            'takings' => round((float) $sales->sum('order_total'), 2),
-            'checkouts' => $sales->count(),
+            'discounts' => $includedDiscount,
+            'takings' => round((float) collect($byDay)->sum(), 2),
+            'checkouts' => $includedSales,
             'payments' => $paymentRows,
             'staff' => $staffRows,
             'unassigned' => $unassigned,
@@ -388,6 +417,12 @@ class SpaCommerceController extends Controller
             'clients_served' => count($customerNums),
             'returning_clients' => $returning,
             'days' => $dayRows,
+            'branch_id' => $branchId,
+            'staff_id' => $staffFilter,
+            'can_choose_branch' => $canChooseBranch,
+            'can_choose_staff' => $canChooseStaff,
+            'branches' => $this->reportBranches($orgId, $branchId, $canChooseBranch),
+            'staff_options' => $this->reportStaffOptions($orgId, $branchId, $staffFilter, $canChooseStaff, (int) $request->user()->id),
         ]]);
     }
 
@@ -557,7 +592,7 @@ class SpaCommerceController extends Controller
     /**
      * @return array{bookings: int, kept: int, no_shows: int, cancelled: int, still_open: int}
      */
-    protected function bookingCounts(int $orgId, Carbon $from, Carbon $to, ?int $branchId): array
+    protected function bookingCounts(int $orgId, Carbon $from, Carbon $to, ?int $branchId, ?int $staffId = null): array
     {
         $empty = ['bookings' => 0, 'kept' => 0, 'no_shows' => 0, 'cancelled' => 0, 'still_open' => 0];
         if (! Schema::hasTable('spa_appointments')) {
@@ -566,6 +601,7 @@ class SpaCommerceController extends Controller
         $rows = SpaAppointment::query()
             ->where('organization_id', $orgId)
             ->when($branchId, fn ($query) => $query->where('branch_id', $branchId))
+            ->when($staffId, fn ($query) => $query->where('staff_id', $staffId))
             ->whereBetween('starts_at', [$from, $to])
             ->get(['status']);
         $count = fn (array $statuses) => $rows->filter(fn ($row) => in_array(strtolower((string) $row->status), $statuses, true))->count();
@@ -684,6 +720,149 @@ class SpaCommerceController extends Controller
         $body = method_exists($response, 'getData') ? $response->getData(true) : [];
 
         return is_array($body) ? $body : [];
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @return array{0: ?int, 1: ?int, 2: bool, 3: bool}
+     */
+    protected function reportScope(Request $request, int $orgId, array $data): array
+    {
+        $user = $request->user();
+        $limited = $this->access->branchId($user);
+        $branchId = isset($data['branch_id']) ? (int) $data['branch_id'] : null;
+        if ($limited !== null) {
+            if ($branchId !== null && $branchId !== $limited) {
+                $this->access->assertBranchAccess($user, $branchId);
+            }
+            $branchId = $limited;
+        } elseif ($branchId) {
+            $this->access->assertBranchInOrganization($user, $branchId, $request);
+        }
+
+        $canChooseStaff = $this->canReviewOtherStaffSales($request);
+        $staffFilter = isset($data['staff_id']) ? (int) $data['staff_id'] : null;
+        if (! $canChooseStaff) {
+            $ownId = (int) Employee::query()
+                ->where('organization_id', $orgId)
+                ->where('user_id', $user->id)
+                ->value('id');
+            $staffFilter = $ownId > 0 ? $ownId : null;
+        } elseif ($staffFilter) {
+            $employee = Employee::query()
+                ->where('organization_id', $orgId)
+                ->whereKey($staffFilter)
+                ->first(['id', 'branch_id']);
+            if (! $employee) {
+                throw ValidationException::withMessages(['staff_id' => 'Choose a staff member at this shop.']);
+            }
+            if ($branchId && $employee->branch_id && (int) $employee->branch_id !== $branchId) {
+                throw ValidationException::withMessages(['staff_id' => 'That staff member is at another branch.']);
+            }
+        }
+
+        $canChooseBranch = $limited === null;
+
+        return [$branchId, $staffFilter, $canChooseBranch, $canChooseStaff];
+    }
+
+    protected function canReviewOtherStaffSales(Request $request): bool
+    {
+        $user = $request->user();
+        if (! $user) {
+            return false;
+        }
+        if ($user->is_admin || $user->is_super_admin) {
+            return true;
+        }
+        $gate = app(ErpContext::class)->gateForUser($user);
+        $permissions = app(UserPermissionService::class);
+        foreach ([
+            'spa.reports.view',
+            'spa.staff.view',
+            'centrix_as_mobile.reports_card.view',
+            'centrix_as_mobile.end_of_day_card.view',
+        ] as $code) {
+            if ($permissions->hasPermission($user, $code, $gate)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, SpaService>  $services
+     * @param  array<int, int>  $byUser
+     */
+    protected function lineStaffId($line, int $metaStaff, $services, array $byUser, int $cashierId): int
+    {
+        if ($metaStaff > 0) {
+            return $metaStaff;
+        }
+        $code = (string) $line->product_code;
+        if (preg_match('/^svc-(\d+)$/i', $code, $match)) {
+            $service = $services->get((int) $match[1]);
+            $assigned = array_values(array_filter(array_map('intval', (array) ($service->staff_ids ?? []))));
+            if (count($assigned) === 1) {
+                return $assigned[0];
+            }
+        }
+
+        return $byUser[$cashierId] ?? 0;
+    }
+
+    /**
+     * @return list<array{id: int, name: string}>
+     */
+    protected function reportBranches(int $orgId, ?int $branchId, bool $canChooseBranch): array
+    {
+        $query = Branch::query()->where('organization_id', $orgId)->orderBy('branch_name');
+        if (! $canChooseBranch && $branchId) {
+            $query->whereKey($branchId);
+        }
+        if (Schema::hasColumn('branches', 'is_active')) {
+            $query->where('is_active', true);
+        }
+
+        return $query->get(['id', 'branch_name'])
+            ->map(fn (Branch $branch) => [
+                'id' => (int) $branch->id,
+                'name' => (string) $branch->branch_name,
+            ])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @return list<array{id: int, name: string}>
+     */
+    protected function reportStaffOptions(int $orgId, ?int $branchId, ?int $staffFilter, bool $canChooseStaff, int $userId): array
+    {
+        $query = Employee::query()
+            ->where('organization_id', $orgId)
+            ->where('is_active', true)
+            ->orderBy('full_name');
+        if ($branchId) {
+            $query->where(function ($inner) use ($branchId) {
+                $inner->where('branch_id', $branchId)->orWhereNull('branch_id');
+            });
+        }
+        if (! $canChooseStaff) {
+            if ($staffFilter) {
+                $query->whereKey($staffFilter);
+            } else {
+                $query->where('user_id', $userId);
+            }
+        }
+
+        return $query->get(['id', 'full_name'])
+            ->map(fn (Employee $employee) => [
+                'id' => (int) $employee->id,
+                'name' => (string) $employee->full_name,
+            ])
+            ->values()
+            ->all();
     }
 
     protected function presentPackage(SpaPackage $row): array
