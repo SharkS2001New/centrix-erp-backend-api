@@ -14,6 +14,7 @@ use App\Services\Auth\UserPermissionService;
 use App\Services\Catalog\CatalogPricingBroadcastService;
 use App\Services\Catalog\ProductCatalogScopeService;
 use App\Services\Erp\ErpContext;
+use App\Services\Erp\IndustryRegistry;
 use App\Services\Inventory\BranchStockService;
 use App\Services\Inventory\OpeningStockService;
 use App\Services\Inventory\SalesRepStockAllocationService;
@@ -304,6 +305,13 @@ class ProductController extends BaseResourceController
         } else {
             // Active catalogue — never expose soft-deleted rows (POS/mobile/backend lists).
             $query->whereNull('products.deleted_at');
+        }
+
+        if ($this->spaShopCatalog($request)) {
+            // Shop goods for this salon (nails, hair, and similar). Treatments and tips
+            // are services, not products on this list.
+            $query->whereRaw('LOWER(products.product_code) <> ?', ['spa-tip'])
+                ->whereRaw('LOWER(products.product_code) NOT LIKE ?', ['svc-%']);
         }
 
         foreach ((array) $request->input('filter', []) as $col => $val) {
@@ -1812,5 +1820,24 @@ class ProductController extends BaseResourceController
         }
 
         return false;
+    }
+
+    /**
+     * Salon shops list goods sold with a visit. Retail inventory stays on commerce orgs.
+     */
+    protected function spaShopCatalog(Request $request): bool
+    {
+        $user = $request->user();
+        if (! $user) {
+            return false;
+        }
+
+        $gate = $this->erp->gateForUser($user);
+        $industry = IndustryRegistry::industryForProfile((string) ($gate->organization()?->deployment_profile ?? ''));
+        if ($industry === 'spa') {
+            return true;
+        }
+
+        return $gate->enabled('spa') && ! $gate->enabled('inventory');
     }
 }

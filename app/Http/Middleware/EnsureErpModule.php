@@ -40,6 +40,10 @@ class EnsureErpModule
             }
         }
 
+        if (! $enabled && $this->spaShopCatalogAllowed($request, $modules)) {
+            $enabled = true;
+        }
+
         if (! $enabled) {
             return response()->json([
                 'message' => 'This feature is not enabled for your organization.',
@@ -50,5 +54,30 @@ class EnsureErpModule
         $request->attributes->set('erp_gate', $gate);
 
         return $next($request);
+    }
+
+    /**
+     * Salon, spa, and kinyozi shops sell nails, hair, and similar goods without
+     * the retail inventory module. Service lines (svc-*) and tips stay on the
+     * services catalogue, not this product list.
+     *
+     * @param  list<string>  $modules
+     */
+    protected function spaShopCatalogAllowed(Request $request, array $modules): bool
+    {
+        if ($modules !== ['inventory'] || ! $request->user()) {
+            return false;
+        }
+
+        if (! $this->erp->gateForRequest($request)->enabled('spa')) {
+            return false;
+        }
+
+        $path = trim($request->path(), '/');
+        if (preg_match('#/(?:serialized-stock|assign-unassigned-branch|import-batch)(?:/|$)#', $path)) {
+            return false;
+        }
+
+        return (bool) preg_match('#(?:^|/)(?:products|vats|uoms|categories|sub-categories)(?:/|$)#', $path);
     }
 }

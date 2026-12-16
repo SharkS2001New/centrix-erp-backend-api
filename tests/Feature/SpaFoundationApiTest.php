@@ -557,6 +557,21 @@ class SpaFoundationApiTest extends TestCase
         ])->assertForbidden();
     }
 
+    public function test_spa_shop_can_list_products_without_the_inventory_module(): void
+    {
+        $this->organization->forceFill([
+            'deployment_profile' => 'spa_kinyozi',
+            'enabled_modules' => config('erp.profiles.spa_kinyozi.modules'),
+        ])->save();
+
+        $this->getJson('/api/v1/products')->assertOk();
+        $this->getJson('/api/v1/vats')->assertOk();
+
+        $this->getJson('/api/v1/current-stock')
+            ->assertForbidden()
+            ->assertJsonPath('message', 'This feature is not enabled for your organization.');
+    }
+
     protected function branchUser(Organization $organization, int $branchId, array $permissions): User
     {
         $role = Role::query()->create([

@@ -1609,27 +1609,21 @@ Route::prefix('v1')->group(function () {
                 ->middlewareFor(['update', 'destroy'], ['erp.permission:pos.till|sales.manage']);
         });
 
-        Route::get('products', [ProductController::class, 'index'])
-            ->middleware([
-                'erp.module:inventory,spa',
-                'erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|spa.services.view|spa.queue.view|spa.appointments.view',
-            ]);
-
         Route::middleware(['erp.module:inventory'])->group(function () {
             Route::apiResource('vats', VatController::class)
-                ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|pricing_tax.vat_rates.view|admin.vat_rates.view'])
+                ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|pricing_tax.vat_rates.view|admin.vat_rates.view|spa.services.view|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage|pricing_tax.vat_rates.create|pricing_tax.vat_rates.edit|pricing_tax.vat_rates.delete|admin.vat_rates.create|admin.vat_rates.edit|admin.vat_rates.delete']);
             Route::apiResource('uoms', UomController::class)
-                ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view'])
+                ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|spa.services.view|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage']);
             Route::apiResource('product-sizes', ProductSizeController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage|catalogue.products.create|catalogue.products.edit|catalogue.products.delete']);
             Route::apiResource('categories', CategoryController::class)
-                ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view'])
+                ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view|spa.services.view|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage']);
             Route::apiResource('sub-categories', SubCategoryController::class)
-                ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view|reports.view'])
+                ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view|reports.view|spa.services.view|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage']);
             Route::post('vats/import-batch', [VatImportController::class, 'store'])
                 ->middleware(['erp.permission:products.manage']);
@@ -1644,7 +1638,7 @@ Route::prefix('v1')->group(function () {
             Route::get('products/group-counts', [ProductController::class, 'groupCounts'])
                 ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view']);
             Route::get('products/generate-code', [ProductController::class, 'generateCode'])
-                ->middleware(['erp.permission:products.manage|catalogue.products.create']);
+                ->middleware(['erp.permission:products.manage|catalogue.products.create|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.create']);
             Route::get('product-styles/options', [ProductStyleController::class, 'options'])
                 ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|products.manage']);
             Route::get('product-styles', [ProductStyleController::class, 'index'])
@@ -1683,10 +1677,10 @@ Route::prefix('v1')->group(function () {
             Route::delete('products/{product}/image', [ProductController::class, 'deleteImage'])
                 ->middleware(['erp.permission:products.manage|catalogue.products.edit']);
             Route::apiResource('products', ProductController::class)
-                ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view'])
-                ->middlewareFor(['store'], ['erp.permission:products.manage|catalogue.products.create'])
-                ->middlewareFor(['update'], ['erp.permission:products.manage|catalogue.products.edit'])
-                ->middlewareFor(['destroy'], ['erp.permission:products.manage|catalogue.products.delete']);
+                ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|spa.services.view|spa.services.create|spa.services.edit|spa.queue.view|spa.appointments.view|centrix_as_mobile.products_card.view'])
+                ->middlewareFor(['store'], ['erp.permission:products.manage|catalogue.products.create|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.create'])
+                ->middlewareFor(['update'], ['erp.permission:products.manage|catalogue.products.edit|spa.services.edit|centrix_as_mobile.products_card.edit'])
+                ->middlewareFor(['destroy'], ['erp.permission:products.manage|catalogue.products.delete|spa.services.edit|centrix_as_mobile.products_card.delete']);
             Route::post('products/{productCode}/serialized-stock/reconcile', [SerializedInventoryController::class, 'reconcile'])
                 ->middleware('erp.permission:products.manage');
             Route::apiResource('retail-package-settings', RetailPackageSettingController::class)
