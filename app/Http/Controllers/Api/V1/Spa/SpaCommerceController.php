@@ -441,6 +441,7 @@ class SpaCommerceController extends Controller
             'customer_name' => ['nullable', 'string', 'max:255'],
             'customer_phone' => ['nullable', 'string', 'max:50'],
             'appointment_id' => ['nullable', 'integer'],
+            'queue_id' => ['nullable', 'integer'],
             'package_id' => ['nullable', 'integer'],
             'payments' => ['required', 'array', 'min:1'],
             'payments.*.method' => ['required', 'string', 'max:20'],
@@ -559,6 +560,7 @@ class SpaCommerceController extends Controller
                 'staff_id' => isset($data['staff_id']) ? (int) $data['staff_id'] : null,
                 'tip' => $tip,
                 'appointment_id' => isset($data['appointment_id']) ? (int) $data['appointment_id'] : null,
+                'queue_id' => isset($data['queue_id']) ? (int) $data['queue_id'] : null,
                 'package_id' => $package?->id,
             ];
             $sale->fulfillment_meta = $meta;
@@ -568,6 +570,12 @@ class SpaCommerceController extends Controller
             SpaAppointment::query()
                 ->where('organization_id', $orgId)
                 ->whereKey((int) $data['appointment_id'])
+                ->update(['status' => 'completed']);
+        }
+        if (! empty($data['queue_id']) && Schema::hasTable('spa_queue_entries')) {
+            SpaQueueEntry::query()
+                ->where('organization_id', $orgId)
+                ->whereKey((int) $data['queue_id'])
                 ->update(['status' => 'completed']);
         }
         if ($package && $packageApplied) {
