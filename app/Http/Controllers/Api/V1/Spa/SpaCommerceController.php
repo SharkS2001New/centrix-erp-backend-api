@@ -22,6 +22,7 @@ use App\Services\Auth\UserAccessService;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Customers\CustomerNumberAllocator;
 use App\Services\Erp\ErpContext;
+use App\Services\Spa\SpaCatalogDefaults;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Schema;
@@ -704,9 +705,7 @@ class SpaCommerceController extends Controller
             'sell_on_retail' => true,
             'organization_id' => $orgId,
             'branch_id' => $branchId > 0 ? $branchId : $template?->branch_id,
-            'unit_id' => $template?->unit_id,
-            'vat_id' => $template?->vat_id,
-            'subcategory_id' => $template?->subcategory_id,
+            ...app(SpaCatalogDefaults::class)->ids($orgId, $userId),
             'created_by' => $userId > 0 ? $userId : null,
         ]);
     }

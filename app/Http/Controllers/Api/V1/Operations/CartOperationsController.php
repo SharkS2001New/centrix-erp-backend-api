@@ -16,6 +16,7 @@ use App\Models\Customer;
 use App\Models\Product;
 use App\Models\Sale;
 use App\Models\Spa\SpaService;
+use App\Services\Spa\SpaCatalogDefaults;
 use App\Models\TemporaryCart;
 use App\Models\User;
 use App\Models\Voucher;
@@ -3555,10 +3556,7 @@ class CartOperationsController extends Controller
             return;
         }
 
-        $template = Product::query()
-            ->where('organization_id', $orgId)
-            ->whereNull('deleted_at')
-            ->first();
+        $defaults = app(SpaCatalogDefaults::class)->ids($orgId, $userId);
 
         foreach ($services as $service) {
             $code = 'svc-'.$service->id;
@@ -3587,9 +3585,7 @@ class CartOperationsController extends Controller
             Product::query()->create([
                 ...$attributes,
                 'product_code' => $code,
-                'unit_id' => $template?->unit_id,
-                'vat_id' => $template?->vat_id,
-                'subcategory_id' => $template?->subcategory_id,
+                ...$defaults,
                 'created_by' => $userId > 0 ? $userId : null,
             ]);
         }
