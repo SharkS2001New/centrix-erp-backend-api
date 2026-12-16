@@ -325,20 +325,26 @@ class SpaCommerceController extends Controller
                 $staffId = $metaStaff > 0
                     ? $metaStaff
                     : (count($assigned) === 1 ? $assigned[0] : ($byUser[(int) $sale->cashier_id] ?? 0));
-                if ($isTip || $service) {
-                    if ($staffId > 0 && isset($staff[$staffId])) {
-                        $row = $byStaff[$staffId] ?? ['name' => (string) $staff[$staffId]->full_name, 'services' => 0, 'tips' => 0, 'commission' => 0];
-                        if ($isTip) {
-                            $row['tips'] = round($row['tips'] + $amount, 2);
-                        } else {
-                            $row['services'] = round($row['services'] + $amount, 2);
-                            $percent = (float) $service->commission_percent;
-                            $row['commission'] = round($row['commission'] + ($amount * $percent / 100), 2);
-                        }
-                        $byStaff[$staffId] = $row;
+                if ($staffId > 0 && isset($staff[$staffId])) {
+                    $row = $byStaff[$staffId] ?? [
+                        'name' => (string) $staff[$staffId]->full_name,
+                        'services' => 0,
+                        'products' => 0,
+                        'tips' => 0,
+                        'commission' => 0,
+                    ];
+                    if ($isTip) {
+                        $row['tips'] = round($row['tips'] + $amount, 2);
                     } elseif ($service) {
-                        $unassigned = round($unassigned + $amount, 2);
+                        $row['services'] = round($row['services'] + $amount, 2);
+                        $percent = (float) $service->commission_percent;
+                        $row['commission'] = round($row['commission'] + ($amount * $percent / 100), 2);
+                    } else {
+                        $row['products'] = round($row['products'] + $amount, 2);
                     }
+                    $byStaff[$staffId] = $row;
+                } elseif ($service) {
+                    $unassigned = round($unassigned + $amount, 2);
                 }
             }
         }
@@ -353,7 +359,7 @@ class SpaCommerceController extends Controller
             ->take(8)
             ->values();
         $staffRows = collect($byStaff)
-            ->sortByDesc(fn ($row) => $row['services'] + $row['tips'])
+            ->sortByDesc(fn ($row) => $row['services'] + $row['products'] + $row['tips'])
             ->values();
         $dayRows = collect($byDay)
             ->map(fn ($amount, $day) => ['date' => $day, 'takings' => round((float) $amount, 2)])
