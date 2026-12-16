@@ -144,6 +144,12 @@ class SalePaymentStatus
         // while amount_paid is still short (that is exactly what these queues must surface).
         if ($bucket === self::UNPAID || $bucket === self::PARTIAL) {
             $query->whereNotIn('sales.status', ['cancelled', 'expired']);
+            $query->where(function ($parked) {
+                $parked->where('sales.status', '!=', 'pending')
+                    ->orWhereRaw(
+                        "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(sales.fulfillment_meta, '$.as_mobile_pending_order')), 'false') NOT IN ('true', '1')",
+                    );
+            });
         }
 
         match ($bucket) {

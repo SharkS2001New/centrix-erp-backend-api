@@ -15,6 +15,7 @@ use App\Models\CartLine;
 use App\Models\Customer;
 use App\Models\Product;
 use App\Models\Sale;
+use App\Models\Spa\SpaService;
 use App\Models\TemporaryCart;
 use App\Models\User;
 use App\Models\Voucher;
@@ -1725,6 +1726,7 @@ class CartOperationsController extends Controller
         $orgId = (int) ($this->userAccess()->organizationId($user, $request) ?? $user->organization_id ?? 0);
         $branchId = (int) ($cart->branch_id ?? $user->branch_id ?? 0);
         $codes = $items->pluck('product_code')->filter()->map(fn ($c) => trim((string) $c))->unique()->values()->all();
+        $this->ensureSpaServiceProducts($orgId, $codes, $branchId, (int) $user->id);
         $products = $this->productsKeyedByCode($orgId, $codes, withVat: false);
 
         $inventorySettings = $gate->moduleSettings('inventory');
@@ -1904,6 +1906,12 @@ class CartOperationsController extends Controller
             return;
         }
 
+        $this->ensureSpaServiceProducts(
+            $orgId,
+            $codes,
+            (int) ($cart->branch_id ?? 0),
+            (int) $user->id,
+        );
         $products = $this->productsKeyedByCode($orgId, $codes, withVat: true);
 
         $inventorySettings = $gate->moduleSettings('inventory');
@@ -3521,6 +3529,72 @@ class CartOperationsController extends Controller
      * @param  list<string>  $codes
      * @return \Illuminate\Support\Collection<string, Product>
      */
+    /**
+     * Salon services are sold with codes svc-{id}. Checkout needs a non-stock product row.
+     *
+     * @param  list<string>  $codes
+     */
+    protected function ensureSpaServiceProducts(int $orgId, array $codes, int $branchId, int $userId): void
+    {
+        $serviceIds = [];
+        foreach ($codes as $code) {
+            if (preg_match('/^svc-(\d+)$/i', trim((string) $code), $match) === 1) {
+                $serviceIds[(int) $match[1]] = true;
+            }
+        }
+        if ($orgId <= 0 || $serviceIds === []) {
+            return;
+        }
+
+        $services = SpaService::query()
+            ->where('organization_id', $orgId)
+            ->whereIn('id', array_keys($serviceIds))
+            ->where('active', true)
+            ->get();
+        if ($services->isEmpty()) {
+            return;
+        }
+
+        $template = Product::query()
+            ->where('organization_id', $orgId)
+            ->whereNull('deleted_at')
+            ->first();
+
+        foreach ($services as $service) {
+            $code = 'svc-'.$service->id;
+            $product = Product::withTrashed()
+                ->where('organization_id', $orgId)
+                ->whereRaw('LOWER(product_code) = ?', [strtolower($code)])
+                ->first();
+            $attributes = [
+                'product_name' => $service->name,
+                'unit_price' => $service->price,
+                'manage_stock' => false,
+                'track_imei' => false,
+                'track_batch_expiry' => false,
+                'sell_on_retail' => true,
+                'organization_id' => $orgId,
+                'branch_id' => $service->branch_id ?: ($branchId > 0 ? $branchId : null),
+            ];
+            if ($product) {
+                if ($product->trashed()) {
+                    $product->restore();
+                }
+                $product->fill($attributes)->save();
+                continue;
+            }
+
+            Product::query()->create([
+                ...$attributes,
+                'product_code' => $code,
+                'unit_id' => $template?->unit_id,
+                'vat_id' => $template?->vat_id,
+                'subcategory_id' => $template?->subcategory_id,
+                'created_by' => $userId > 0 ? $userId : null,
+            ]);
+        }
+    }
+
     protected function productsKeyedByCode(int $orgId, array $codes, bool $withVat = false)
     {
         $codes = array_values(array_unique(array_filter(array_map(

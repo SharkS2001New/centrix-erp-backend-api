@@ -168,6 +168,12 @@ class RouteOrderScope
         $query
             ->whereNotNull('sales.customer_num')
             ->where('sales.customer_num', '>', 0)
+            ->where(function ($parked) {
+                $parked->where('sales.status', '!=', 'pending')
+                    ->orWhereRaw(
+                        "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(sales.fulfillment_meta, '$.as_mobile_pending_order')), 'false') NOT IN ('true', '1')",
+                    );
+            })
             ->whereExists(function ($sub) {
                 $sub->select(DB::raw('1'))
                     ->from('customers')

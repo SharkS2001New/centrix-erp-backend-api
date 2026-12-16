@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Spa;
 use App\Http\Controllers\Controller;
 use App\Models\Branch;
 use App\Models\Employee;
+use App\Models\Organization;
 use App\Models\Spa\SpaAppointment;
 use App\Models\Spa\SpaQueueEntry;
 use App\Models\Spa\SpaResource;
@@ -23,6 +24,26 @@ use Illuminate\Validation\ValidationException;
 class SpaController extends Controller
 {
     public function __construct(protected UserAccessService $access) {}
+
+    public function profile(Request $request)
+    {
+        return response()->json(['data' => $this->presentSpaProfile($this->spaOrganization($request))]);
+    }
+
+    public function profileUpdate(Request $request)
+    {
+        $data = $request->validate([
+            'business_types' => ['required', 'array', 'min:1', 'max:4'],
+            'business_types.*' => ['string', 'distinct', Rule::in(['kinyozi', 'salon', 'spa', 'nails'])],
+        ]);
+        $org = $this->spaOrganization($request);
+        $settings = is_array($org->module_settings) ? $org->module_settings : [];
+        $spa = is_array($settings['spa'] ?? null) ? $settings['spa'] : [];
+        $spa['business_types'] = array_values($data['business_types']);
+        $org->putModuleSettingsSection('spa', $spa);
+
+        return response()->json(['data' => $this->presentSpaProfile($org)]);
+    }
 
     public function serviceList(Request $request)
     {
@@ -1032,6 +1053,64 @@ class SpaController extends Controller
                 'starts_at' => 'The selected resource or staff member has a conflicting appointment.',
             ]);
         }
+    }
+
+    protected function spaOrganization(Request $request): Organization
+    {
+        $orgId = $this->access->organizationId($request->user(), $request);
+
+        return Organization::query()->findOrFail($orgId);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function presentSpaProfile(Organization $org): array
+    {
+        $settings = is_array($org->module_settings) ? $org->module_settings : [];
+        $spa = is_array($settings['spa'] ?? null) ? $settings['spa'] : [];
+        $saved = array_values(array_filter(
+            (array) ($spa['business_types'] ?? []),
+            fn ($type) => in_array($type, ['kinyozi', 'salon', 'spa', 'nails'], true),
+        ));
+        $types = $saved !== [] ? $saved : $this->defaultSpaBusinessTypes((string) $org->business_type);
+        $labels = [
+            'kinyozi' => ['staff' => 'Barber', 'resource' => 'Chair', 'home' => 'queue'],
+            'salon' => ['staff' => 'Stylist', 'resource' => 'Chair', 'home' => 'calendar'],
+            'spa' => ['staff' => 'Therapist', 'resource' => 'Room', 'home' => 'rooms'],
+            'nails' => ['staff' => 'Technician', 'resource' => 'Station', 'home' => 'stations'],
+        ];
+        $primary = count($types) === 1 ? $labels[$types[0]]['home'] : 'dashboard';
+
+        return [
+            'business_types' => $types,
+            'configured' => $saved !== [],
+            'primary_view' => $primary,
+            'staff_label' => count($types) === 1 ? $labels[$types[0]]['staff'] : 'Staff',
+            'resource_label' => count($types) === 1 ? $labels[$types[0]]['resource'] : 'Resource',
+        ];
+    }
+
+    /**
+     * @return list<string>
+     */
+    protected function defaultSpaBusinessTypes(string $businessType): array
+    {
+        $value = trim(mb_strtolower($businessType));
+        if (str_contains($value, 'nail')) {
+            return ['nails'];
+        }
+        if ($value === 'barbershop' || $value === 'kinyozi') {
+            return ['kinyozi'];
+        }
+        if ($value === 'spa') {
+            return ['spa'];
+        }
+        if ($value === 'salon') {
+            return ['salon'];
+        }
+
+        return ['kinyozi', 'salon', 'spa', 'nails'];
     }
 
     protected function presentService(SpaService $row): array

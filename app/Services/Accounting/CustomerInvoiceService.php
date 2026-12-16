@@ -33,6 +33,11 @@ class CustomerInvoiceService
             return null;
         }
 
+        $meta = is_array($sale->fulfillment_meta) ? $sale->fulfillment_meta : [];
+        if (! empty($meta['as_mobile_pending_order']) && (string) $sale->status === 'pending') {
+            return null;
+        }
+
         $netSale = round((float) ($invoiceTotal ?? $sale->order_total), 2);
         if ($netSale <= 0.01) {
             // Net total wiped (full return) — never leave a live AR row as "Paid".

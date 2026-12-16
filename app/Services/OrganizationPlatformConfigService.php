@@ -883,7 +883,10 @@ class OrganizationPlatformConfigService
 
         return [
             'show_checkout_on_create_order' => (bool) ($sales['show_checkout_on_create_order'] ?? true),
-            'as_mobile_new_order_pending' => (bool) ($sales['as_mobile_new_order_pending'] ?? false),
+            'as_mobile_new_order_pending' => filter_var(
+                $sales['as_mobile_new_order_pending'] ?? false,
+                FILTER_VALIDATE_BOOLEAN,
+            ),
             'enable_mobile_orders' => (bool) ($sales['enable_mobile_orders'] ?? true),
             'enable_mobile_orders_returns_card' => (bool) ($sales['enable_mobile_orders_returns_card'] ?? false),
             'enable_mobile_orders_payments_card' => (bool) ($sales['enable_mobile_orders_payments_card'] ?? false),

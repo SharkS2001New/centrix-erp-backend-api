@@ -390,6 +390,28 @@ class CheckoutController extends Controller
     }
 
     /**
+     * Centrix AS Mobile sessions. Older installs kept login_channel=mobile on the
+     * token; the token name and client header still identify this app.
+     */
+    protected function isCentrixAsMobileCheckoutSession(User $user): bool
+    {
+        $token = $user->currentAccessToken();
+        $loginChannel = strtolower(trim((string) ($token?->login_channel ?? '')));
+        if ($loginChannel === UserLoginChannelService::CENTRIX_AS_MOBILE) {
+            return true;
+        }
+
+        $tokenName = (string) ($token?->name ?? '');
+        if (UserLoginChannelService::isCentrixAsMobileClientId($tokenName)) {
+            return true;
+        }
+
+        return UserLoginChannelService::isCentrixAsMobileClientId(
+            (string) request()->header('X-Centrix-Client', ''),
+        );
+    }
+
+    /**
      * Persist the sale, apply due stock movements, and optional KRA synchronously;
      * journals and notifications are finalized after the HTTP response.
      *
@@ -728,17 +750,23 @@ class CheckoutController extends Controller
             $cashDue = max(0, $total - $appendPriorPaid - $voucherPayment - $pointsPayment - $mpesaOnCart);
             $isMobileChannel = (string) $cart->channel === 'mobile';
             $asMobilePendingOrder = false;
-            if (
-                filter_var($input['save_as_pending_order'] ?? false, FILTER_VALIDATE_BOOLEAN)
-                && filter_var($salesSettings['as_mobile_new_order_pending'] ?? false, FILTER_VALIDATE_BOOLEAN)
-            ) {
-                $loginChannel = strtolower(trim((string) ($user->currentAccessToken()?->login_channel ?? '')));
-                if (
-                    (string) $cart->channel !== 'pos'
-                    || (string) ($cart->order_source ?? '') !== 'mobile'
-                    || $loginChannel !== UserLoginChannelService::CENTRIX_AS_MOBILE
-                    || (string) ($input['sales_workspace'] ?? '') !== 'centrix_as_mobile'
-                ) {
+            $pendingMode = filter_var($salesSettings['as_mobile_new_order_pending'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            $requestedPending = filter_var($input['save_as_pending_order'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            $asMobileSession = $this->isCentrixAsMobileCheckoutSession($user);
+            $asMobileCart = (string) $cart->channel === 'pos'
+                && (string) ($cart->order_source ?? '') === 'mobile'
+                && (string) ($input['sales_workspace'] ?? '') === 'centrix_as_mobile';
+            $canParkNewOrder = (int) ($cart->superseded_sale_id ?? 0) === 0
+                && ! filter_var($input['complete_existing_order'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            $newUnpaidCheckout = $canParkNewOrder
+                && $asMobileSession
+                && $asMobileCart
+                && filter_var($input['is_credit_sale'] ?? false, FILTER_VALIDATE_BOOLEAN)
+                && (float) ($input['pay_now'] ?? 0) <= 0.01
+                && empty($input['payment_splits'])
+                && $mpesaOnCart <= 0.01;
+            if ($pendingMode && $canParkNewOrder && ($requestedPending || $newUnpaidCheckout)) {
+                if (! $asMobileSession || ! $asMobileCart) {
                     throw new InvalidArgumentException(
                         'Pending new orders are only available from Centrix AS Mobile.',
                     );
@@ -751,9 +779,11 @@ class CheckoutController extends Controller
                 $input['pay_now'] = 0;
                 $input['amount_tendered'] = 0;
                 $input['till_amount_due'] = 0;
+                $input['deduct_stock'] = false;
+                $input['submit_kra'] = false;
                 $input['is_credit_sale'] = false;
                 $input['status'] = 'pending';
-                unset($input['payment_splits'], $input['payment_adjustments']);
+                unset($input['payment_splits'], $input['payment_adjustments'], $input['payment_method_code']);
                 $isCredit = false;
                 $payNow = 0;
             }
@@ -817,8 +847,7 @@ class CheckoutController extends Controller
                 && (string) ($cart->order_source ?? '') === 'mobile'
                 && (string) ($priorSale?->status ?? '') === 'pending'
                 && ! empty($priorSaleMeta['as_mobile_pending_order'])
-                && strtolower(trim((string) ($user->currentAccessToken()?->login_channel ?? '')))
-                    === UserLoginChannelService::CENTRIX_AS_MOBILE
+                && $this->isCentrixAsMobileCheckoutSession($user)
                 && (string) ($input['sales_workspace'] ?? '') === 'centrix_as_mobile';
             $completeExistingOrder = filter_var(
                 $input['complete_existing_order'] ?? false,

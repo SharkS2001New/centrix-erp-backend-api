@@ -50,7 +50,7 @@ class EnsureOrganizationLicenseActive
             ['api/v1/erp/capabilities', 'api/v1/erp/capabilities/version'],
             true,
         );
-        $isAdminPaymentRecoveryRequest = (bool) $user->is_admin && (
+        $isPaymentRecoveryRequest = (
             ($path === 'api/v1/erp/organization/billing' &&
                 $request->boolean('payment_options'))
             || in_array($path, [
@@ -58,7 +58,7 @@ class EnsureOrganizationLicenseActive
                 'api/v1/erp/organization/licence/status',
             ], true)
         );
-        if ($isAsMobile && ($isCapabilitiesRequest || $isAdminPaymentRecoveryRequest)) {
+        if ($isAsMobile && ($isCapabilitiesRequest || $isPaymentRecoveryRequest)) {
             return $next($request);
         }
 

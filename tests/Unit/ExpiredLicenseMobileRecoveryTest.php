@@ -17,13 +17,13 @@ use Tests\TestCase;
 
 class ExpiredLicenseMobileRecoveryTest extends TestCase
 {
-    public function test_centrix_as_mobile_can_reach_capabilities_and_admin_payment_recovery(): void
+    public function test_centrix_as_mobile_can_reach_capabilities_and_payment_recovery(): void
     {
         foreach ([
             ['/api/v1/erp/capabilities', false, []],
-            ['/api/v1/erp/organization/billing', true, ['payment_options' => '1']],
-            ['/api/v1/erp/organization/licence/stk', true, []],
-            ['/api/v1/erp/organization/licence/status', true, []],
+            ['/api/v1/erp/organization/billing', false, ['payment_options' => '1']],
+            ['/api/v1/erp/organization/licence/stk', false, []],
+            ['/api/v1/erp/organization/licence/status', false, []],
         ] as [$path, $isAdmin, $query]) {
             $request = $this->request($path, $isAdmin, $query, UserLoginChannelService::CENTRIX_AS_MOBILE);
             $middleware = new EnsureOrganizationLicenseActive($this->expiredLicenses());
@@ -40,7 +40,7 @@ class ExpiredLicenseMobileRecoveryTest extends TestCase
         }
     }
 
-    public function test_expired_payment_recovery_is_not_available_to_other_channels_or_non_admins(): void
+    public function test_expired_payment_recovery_stays_on_the_mobile_payment_routes(): void
     {
         foreach ([
             [
@@ -51,15 +51,15 @@ class ExpiredLicenseMobileRecoveryTest extends TestCase
             ],
             [
                 '/api/v1/erp/organization/billing',
-                false,
-                ['payment_options' => '1'],
-                UserLoginChannelService::CENTRIX_AS_MOBILE,
-            ],
-            [
-                '/api/v1/erp/organization/billing',
                 true,
                 [],
                 UserLoginChannelService::CENTRIX_AS_MOBILE,
+            ],
+            [
+                '/api/v1/erp/organization/licence/stk',
+                true,
+                [],
+                UserLoginChannelService::BACKOFFICE,
             ],
         ] as [$path, $isAdmin, $query, $channel]) {
             $request = $this->request($path, $isAdmin, $query, $channel);

@@ -140,6 +140,7 @@ use App\Http\Controllers\Api\V1\SalesRepStockAllocationController;
 use App\Http\Controllers\Api\V1\IntermediarySettlementController;
 use App\Http\Controllers\Api\V1\SerializedInventoryController;
 use App\Http\Controllers\Api\V1\Spa\SpaController;
+use App\Http\Controllers\Api\V1\Spa\SpaPayrollController;
 use App\Http\Controllers\Api\V1\StockReceiptController;
 use App\Http\Controllers\Api\V1\ExpiringBatchController;
 use App\Http\Controllers\Api\V1\StockReservationController;
@@ -724,6 +725,11 @@ Route::prefix('v1')->group(function () {
         Route::post('auth/switch-workspace', [AuthController::class, 'switchWorkspace']);
 
         Route::prefix('spa')->middleware('erp.module:spa')->group(function () {
+            Route::get('profile', [SpaController::class, 'profile'])
+                ->middleware('erp.permission:spa.services.view|spa.appointments.view|spa.queue.view');
+            Route::put('profile', [SpaController::class, 'profileUpdate'])
+                ->middleware('erp.permission:spa.services.edit');
+
             Route::get('services', [SpaController::class, 'serviceList'])
                 ->middleware('erp.permission:spa.services.view|spa.appointments.view|spa.queue.view');
             Route::post('services', [SpaController::class, 'serviceStore'])
@@ -745,6 +751,11 @@ Route::prefix('v1')->group(function () {
 
             Route::get('appointments', [SpaController::class, 'appointmentList'])
                 ->middleware('erp.permission:spa.appointments.view');
+            Route::get('payroll', [SpaPayrollController::class, 'show'])
+                ->middleware('erp.permission:spa.staff.view');
+            Route::post('payroll/payouts', [SpaPayrollController::class, 'pay'])
+                ->middleware('erp.permission:spa.staff.edit');
+
             Route::get('staff', [SpaController::class, 'staffList'])
                 ->middleware('erp.permission:spa.staff.view|spa.appointments.view|spa.queue.view');
             Route::get('staff/{staff}/schedule', [SpaController::class, 'staffSchedule'])
@@ -1569,6 +1580,12 @@ Route::prefix('v1')->group(function () {
                 ->middlewareFor(['index', 'show'], ['erp.permission:pos.till|pos.checkout.create|pos.terminal.view'])
                 ->middlewareFor(['update', 'destroy'], ['erp.permission:pos.till|sales.manage']);
         });
+
+        Route::get('products', [ProductController::class, 'index'])
+            ->middleware([
+                'erp.module:inventory,spa',
+                'erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|spa.services.view|spa.queue.view|spa.appointments.view',
+            ]);
 
         Route::middleware(['erp.module:inventory'])->group(function () {
             Route::apiResource('vats', VatController::class)
