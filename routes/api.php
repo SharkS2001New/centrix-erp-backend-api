@@ -754,6 +754,14 @@ Route::prefix('v1')->group(function () {
                 ->middleware('erp.permission:spa.appointments.view');
             Route::get('payroll', [SpaPayrollController::class, 'show'])
                 ->middleware('erp.permission:spa.staff.view|spa.appointments.view|spa.queue.view');
+            Route::get('payroll-sheet', [SpaPayrollController::class, 'sheet'])
+                ->middleware('erp.permission:spa.staff.view|hr.view');
+            Route::post('payroll/deductions', [SpaPayrollController::class, 'storeDeduction'])
+                ->middleware('erp.permission:spa.staff.edit|hr.manage');
+            Route::post('payroll/cash-advances', [SpaPayrollController::class, 'storeAdvance'])
+                ->middleware('erp.permission:spa.staff.edit|hr.manage');
+            Route::post('payroll/process', [SpaPayrollController::class, 'process'])
+                ->middleware('erp.permission:spa.staff.edit|hr.payroll.run|hr.manage');
             Route::post('payroll/payouts', [SpaPayrollController::class, 'pay'])
                 ->middleware('erp.permission:spa.staff.edit');
             Route::get('end-of-day', [\App\Http\Controllers\Api\V1\Operations\ReportController::class, 'eodReport'])

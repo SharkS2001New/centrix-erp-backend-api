@@ -37,18 +37,20 @@ class PayrollEarningsService
      *   include_allowances?: bool,
      *   include_other_deductions?: bool,
      *   include_overtime?: bool,
-     *   use_attendance_proration?: bool
+     *   use_attendance_proration?: bool,
+     *   service_payroll?: bool
      * }  $options
      * @return array<string, mixed>|null null when employee should be skipped
      */
     public function buildLineInput(Employee $employee, PayPeriod $period, array $options = []): ?array
     {
-        if (! $employee->shift_id) {
+        $servicePayroll = (bool) ($options['service_payroll'] ?? false);
+        if (! $employee->shift_id && ! $servicePayroll) {
             return null;
         }
 
         $contractBasic = (float) $employee->base_salary;
-        if ($contractBasic <= 0) {
+        if ($contractBasic <= 0 && ! $servicePayroll) {
             return null;
         }
 
@@ -123,6 +125,12 @@ class PayrollEarningsService
             $ratio = 1.0;
         }
 
+        if ($servicePayroll) {
+            $periodBasic = $this->openedRangeSalary($contractBasic, $start, $end);
+            $ratio = $contractBasic > 0 ? round($periodBasic / $contractBasic, 4) : 0.0;
+            $paidDays = $this->expectedWorkDays($employee, $start, $end);
+        }
+
         $allowanceBreakdown = $this->resolveAllowances(
             $employee,
             $contractBasic,
@@ -149,6 +157,9 @@ class PayrollEarningsService
                 'amount' => $commission,
             ];
             $allowances = round($allowances + $commission, 2);
+        }
+        if ($servicePayroll && $periodBasic <= 0 && $commission <= 0) {
+            return null;
         }
 
         $grossBeforeOther = round($periodBasic + $allowances + $overtimeTotal, 2);
@@ -437,6 +448,32 @@ class PayrollEarningsService
         ];
     }
 
+    /**
+     * Monthly salary for the dates that are open. A full calendar month pays the
+     * monthly salary. A shorter range in that month pays the matching share.
+     */
+    public function openedRangeSalary(float $monthly, string $start, string $end): float
+    {
+        if ($monthly <= 0) {
+            return 0.0;
+        }
+
+        $startDay = Carbon::parse($start)->startOfDay();
+        $endDay = Carbon::parse($end)->startOfDay();
+        $days = $startDay->diffInDays($endDay) + 1;
+        if ($startDay->format('Y-m') === $endDay->format('Y-m')) {
+            $monthDays = max(1, $startDay->daysInMonth);
+            if ($startDay->isSameDay($startDay->copy()->startOfMonth())
+                && $endDay->isSameDay($startDay->copy()->endOfMonth())) {
+                return round($monthly, 2);
+            }
+
+            return round($monthly * min(1, $days / $monthDays), 2);
+        }
+
+        return round($monthly * ($days / 30), 2);
+    }
+
     public function expectedWorkDays(Employee $employee, string $start, string $end): float
     {
         if ($this->payrollMonthDaysBasis((int) $employee->organization_id) === 'fixed_30') {
@@ -556,7 +593,7 @@ class PayrollEarningsService
     /**
      * Service commission earned in the pay period. It is part of gross salary.
      */
-    protected function serviceCommissionForEmployee(Employee $employee, string $start, string $end): float
+    public function serviceCommissionForEmployee(Employee $employee, string $start, string $end): float
     {
         if (! Schema::hasTable('sale_items') || ! Schema::hasTable('sales') || ! Schema::hasTable('spa_services')) {
             return 0.0;

@@ -39,6 +39,7 @@ class PayrollAutoProcessService
             app(PayrollCycleSettlementService::class)->restoreForRun($run, deletingRun: false);
         }
 
+        $servicePayroll = (bool) ($options['service_payroll'] ?? false);
         $earningsOptions = [
             'include_allowances' => (bool) ($options['include_allowances'] ?? true),
             'include_other_deductions' => (bool) (
@@ -47,7 +48,10 @@ class PayrollAutoProcessService
                 ?? true
             ),
             'include_overtime' => (bool) ($options['include_overtime'] ?? true),
-            'use_attendance_proration' => (bool) ($options['use_attendance_proration'] ?? true),
+            'use_attendance_proration' => $servicePayroll
+                ? false
+                : (bool) ($options['use_attendance_proration'] ?? true),
+            'service_payroll' => $servicePayroll,
         ];
 
         $departmentId = $options['department_id'] ?? null;
@@ -58,13 +62,26 @@ class PayrollAutoProcessService
 
         $employees = Employee::query()
             ->when($orgId, fn ($q) => $q->where('organization_id', $orgId))
-            ->when($run->branch_id !== null, fn ($q) => $q->where('branch_id', (int) $run->branch_id))
+            ->when(
+                $run->branch_id !== null && ! $servicePayroll,
+                fn ($q) => $q->where('branch_id', (int) $run->branch_id),
+            )
             ->where('is_driving_school_staff', false)
             ->when($departmentId, fn ($q) => $q->where('department_id', $departmentId))
             ->when($excludeIds !== [], fn ($q) => $q->whereNotIn('id', $excludeIds))
-            ->where('employment_status', 'active')
+            ->when(
+                $run->branch_id !== null && $servicePayroll,
+                fn ($q) => $q->where(fn ($scope) => $scope
+                    ->where('branch_id', (int) $run->branch_id)
+                    ->orWhereNull('branch_id')),
+            )
             ->where('is_active', true)
-            ->where('base_salary', '>', 0)
+            ->when(! $servicePayroll, fn ($q) => $q
+                ->where('employment_status', 'active')
+                ->where('base_salary', '>', 0))
+            ->when($servicePayroll, fn ($q) => $q->where(fn ($scope) => $scope
+                ->where('employment_status', 'active')
+                ->orWhereNull('employment_status')))
             ->orderBy('full_name')
             ->get();
 
@@ -86,7 +103,7 @@ class PayrollAutoProcessService
                 $onProgress($done, max(1, $total), $name);
             }
 
-            if (! $employee->shift_id) {
+            if (! $employee->shift_id && ! $servicePayroll) {
                 $skipped[] = [
                     'employee_id' => $employee->id,
                     'name' => $employee->full_name,
@@ -101,7 +118,9 @@ class PayrollAutoProcessService
                 $skipped[] = [
                     'employee_id' => $employee->id,
                     'name' => $employee->full_name,
-                    'reason' => 'No scheduled work days in pay period',
+                    'reason' => $servicePayroll
+                        ? 'No salary or service commission in these dates'
+                        : 'No scheduled work days in pay period',
                 ];
 
                 continue;

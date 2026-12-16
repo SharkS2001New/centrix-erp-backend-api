@@ -4,10 +4,17 @@ namespace App\Http\Controllers\Api\V1\Spa;
 
 use App\Http\Controllers\Controller;
 use App\Models\Employee;
+use App\Models\EmployeeCashAdvance;
+use App\Models\EmployeeDeduction;
+use App\Models\PayPeriod;
+use App\Models\PayrollRun;
 use App\Models\SaleItem;
 use App\Models\Spa\SpaService;
 use App\Models\Spa\SpaStaffPayout;
 use App\Services\Auth\UserAccessService;
+use App\Services\Hr\HrPayrollSettingsResolver;
+use App\Services\Payroll\PayrollEarningsService;
+use App\Http\Controllers\Api\V1\Operations\PayrollOperationsController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Schema;
@@ -205,5 +212,306 @@ class SpaPayrollController extends Controller
         $start = Carbon::createFromFormat('Y-m-d', $period.'-01')->startOfMonth();
 
         return [$start, $start->copy()->endOfMonth()];
+    }
+
+    /** GET /spa/payroll-sheet?from=&to= — salary and commission for the dates that are open. */
+    public function sheet(Request $request)
+    {
+        [$start, $end] = $this->openedRange($request);
+        $orgId = (int) $this->access->organizationId($request->user(), $request);
+        $branchId = $this->branchId($request);
+        $staff = $this->staffForBranch($orgId, $branchId);
+        $earnings = app(PayrollEarningsService::class);
+        $from = $start->toDateString();
+        $to = $end->toDateString();
+
+        $deductions = $staff->isEmpty()
+            ? collect()
+            : EmployeeDeduction::query()
+                ->whereIn('employee_id', $staff->pluck('id'))
+                ->where('is_active', true)
+                ->get()
+                ->groupBy('employee_id');
+        $advances = $staff->isEmpty()
+            ? collect()
+            : EmployeeCashAdvance::query()
+                ->whereIn('employee_id', $staff->pluck('id'))
+                ->whereIn('status', ['pending', 'open'])
+                ->whereDate('advance_date', '<=', $to)
+                ->orderByDesc('advance_date')
+                ->get()
+                ->groupBy('employee_id');
+
+        $rows = $staff->map(function (Employee $employee) use ($earnings, $deductions, $advances, $from, $to) {
+            $monthly = round((float) $employee->base_salary, 2);
+            $salary = $earnings->openedRangeSalary($monthly, $from, $to);
+            $commission = $earnings->serviceCommissionForEmployee($employee, $from, $to);
+            $deductionRows = ($deductions->get($employee->id) ?? collect())
+                ->map(function (EmployeeDeduction $row) use ($monthly, $commission) {
+                    $amount = $row->payrollDeductionAmount($monthly + $commission);
+
+                    return [
+                        'id' => (int) $row->id,
+                        'name' => (string) $row->name,
+                        'amount' => $amount,
+                    ];
+                })
+                ->filter(fn (array $row) => $row['amount'] > 0)
+                ->values();
+            $advanceRows = ($advances->get($employee->id) ?? collect())
+                ->map(fn (EmployeeCashAdvance $row) => [
+                    'id' => (int) $row->id,
+                    'amount' => round((float) $row->amount, 2),
+                    'balance' => round((float) $row->balance, 2),
+                    'status' => (string) $row->status,
+                    'date' => $row->advance_date?->toDateString(),
+                    'notes' => $row->notes,
+                    'deducts' => $row->payrollDeductionAmount(),
+                ])
+                ->values();
+            $deductionTotal = round((float) $deductionRows->sum('amount'), 2);
+            $advanceTotal = round((float) $advanceRows->sum('deducts'), 2);
+
+            return [
+                'id' => (int) $employee->id,
+                'name' => (string) $employee->full_name,
+                'monthly_salary' => $monthly,
+                'salary' => $salary,
+                'commission' => $commission,
+                'deductions' => $deductionTotal,
+                'cash_advances' => $advanceTotal,
+                'net' => round($salary + $commission - $deductionTotal - $advanceTotal, 2),
+                'deduction_rows' => $deductionRows,
+                'advance_rows' => $advanceRows,
+            ];
+        })->values();
+
+        $run = $this->runForRange($orgId, $branchId, $from, $to);
+
+        return response()->json(['data' => [
+            'from' => $from,
+            'to' => $to,
+            'run' => $run ? [
+                'id' => (int) $run->id,
+                'status' => (string) $run->status,
+                'total_gross' => round((float) $run->total_gross, 2),
+                'total_net' => round((float) $run->total_net, 2),
+            ] : null,
+            'staff' => $rows,
+            'totals' => [
+                'salary' => round((float) $rows->sum('salary'), 2),
+                'commission' => round((float) $rows->sum('commission'), 2),
+                'deductions' => round((float) $rows->sum('deductions'), 2),
+                'cash_advances' => round((float) $rows->sum('cash_advances'), 2),
+                'net' => round((float) $rows->sum('net'), 2),
+            ],
+        ]]);
+    }
+
+    /** POST /spa/payroll/deductions */
+    public function storeDeduction(Request $request)
+    {
+        $orgId = (int) $this->access->organizationId($request->user(), $request);
+        $data = $request->validate([
+            'employee_id' => ['required', 'integer', Rule::exists('employees', 'id')->where('organization_id', $orgId)],
+            'name' => ['required', 'string', 'max:200'],
+            'amount' => ['required', 'numeric', 'min:0.01'],
+            'notes' => ['nullable', 'string', 'max:500'],
+        ]);
+        $employee = Employee::query()->where('organization_id', $orgId)->findOrFail((int) $data['employee_id']);
+        $row = EmployeeDeduction::query()->create([
+            'employee_id' => $employee->id,
+            'branch_id' => $employee->branch_id,
+            'name' => $data['name'],
+            'calc_type' => 'fixed',
+            'amount' => round((float) $data['amount'], 2),
+            'is_active' => true,
+            'frequency' => EmployeeDeduction::FREQUENCY_ONE_TIME,
+            'start_date' => now()->toDateString(),
+            'notes' => $data['notes'] ?? null,
+        ]);
+
+        return response()->json(['data' => [
+            'id' => (int) $row->id,
+            'name' => $row->name,
+            'amount' => round((float) $row->amount, 2),
+        ]], 201);
+    }
+
+    /** POST /spa/payroll/cash-advances */
+    public function storeAdvance(Request $request)
+    {
+        $orgId = (int) $this->access->organizationId($request->user(), $request);
+        $hr = HrPayrollSettingsResolver::forOrganizationId($orgId);
+        if (! $hr['enable_cash_advance_deductions']) {
+            throw ValidationException::withMessages([
+                'amount' => ['Cash advances are turned off in payroll settings.'],
+            ]);
+        }
+        $data = $request->validate([
+            'employee_id' => ['required', 'integer', Rule::exists('employees', 'id')->where('organization_id', $orgId)],
+            'amount' => ['required', 'numeric', 'min:0.01'],
+            'advance_date' => ['nullable', 'date'],
+            'notes' => ['nullable', 'string', 'max:500'],
+        ]);
+        $employee = Employee::query()->where('organization_id', $orgId)->findOrFail((int) $data['employee_id']);
+        $amount = round((float) $data['amount'], 2);
+        $row = EmployeeCashAdvance::query()->create([
+            'employee_id' => $employee->id,
+            'organization_id' => $orgId,
+            'branch_id' => $employee->branch_id,
+            'advance_date' => $data['advance_date'] ?? now()->toDateString(),
+            'amount' => $amount,
+            'balance' => $amount,
+            'status' => 'open',
+            'repayment_mode' => 'full_next_cycle',
+            'notes' => $data['notes'] ?? null,
+        ]);
+
+        return response()->json(['data' => [
+            'id' => (int) $row->id,
+            'amount' => $amount,
+            'status' => 'open',
+        ]], 201);
+    }
+
+    /** POST /spa/payroll/process — open the dates and pay the team in one payroll run. */
+    public function process(Request $request)
+    {
+        [$start, $end] = $this->openedRange($request);
+        $orgId = (int) $this->access->organizationId($request->user(), $request);
+        $branchId = $this->branchId($request);
+        $from = $start->toDateString();
+        $to = $end->toDateString();
+        $period = PayPeriod::query()->firstOrCreate(
+            [
+                'organization_id' => $orgId,
+                'period_code' => $this->periodCode($from, $to),
+            ],
+            [
+                'period_start' => $from,
+                'period_end' => $to,
+                'status' => 'open',
+            ],
+        );
+
+        $run = $this->runForRange($orgId, $branchId, $from, $to);
+        if ($run && $run->status === 'paid') {
+            return response()->json([
+                'message' => 'This date range has already been paid. Open different dates to run payroll again.',
+            ], 422);
+        }
+
+        if (! $run) {
+            $hr = HrPayrollSettingsResolver::forOrganizationId($orgId);
+            $needsApproval = (bool) ($hr['require_payroll_approval'] ?? false);
+            $run = PayrollRun::query()->create([
+                'organization_id' => $orgId,
+                'pay_period_id' => $period->id,
+                'branch_id' => $branchId,
+                'run_date' => now()->toDateString(),
+                'status' => $needsApproval ? 'approved' : 'draft',
+                'approved_by' => $needsApproval ? $request->user()?->id : null,
+                'approved_at' => $needsApproval ? now() : null,
+                'total_gross' => 0,
+                'total_net' => 0,
+            ]);
+        }
+
+        $request->merge([
+            'sync' => true,
+            'service_payroll' => true,
+            'include_allowances' => true,
+            'include_deductions' => true,
+            'include_other_deductions' => true,
+            'include_overtime' => true,
+            'use_attendance_proration' => false,
+        ]);
+
+        return app(PayrollOperationsController::class)->processAuto($request, (string) $run->id);
+    }
+
+    /**
+     * @return array{0: Carbon, 1: Carbon}
+     */
+    protected function openedRange(Request $request): array
+    {
+        $data = $request->validate([
+            'from' => ['required', 'date'],
+            'to' => ['required', 'date', 'after_or_equal:from'],
+        ]);
+        $start = Carbon::parse($data['from'])->startOfDay();
+        $end = Carbon::parse($data['to'])->startOfDay();
+        if ($start->diffInDays($end) > 62) {
+            throw ValidationException::withMessages([
+                'to' => ['Choose a range of 62 days or less.'],
+            ]);
+        }
+        if ($end->greaterThan(now()->startOfDay())) {
+            throw ValidationException::withMessages([
+                'to' => ['The end date cannot be in the future.'],
+            ]);
+        }
+
+        return [$start, $end];
+    }
+
+    protected function periodCode(string $from, string $to): string
+    {
+        return 'spa-'.$from.'-'.$to;
+    }
+
+    protected function branchId(Request $request): ?int
+    {
+        $user = $request->user();
+        $locked = $user ? $this->access->branchId($user) : null;
+        $requested = $request->filled('branch_id') ? (int) $request->input('branch_id') : null;
+        if ($locked !== null) {
+            if ($requested !== null && $requested !== $locked) {
+                abort(403, 'You do not have access to this branch.');
+            }
+
+            return $locked;
+        }
+        if ($requested !== null && $user) {
+            $this->access->assertBranchInOrganization($user, $requested, $request);
+
+            return $requested;
+        }
+
+        return null;
+    }
+
+    protected function staffForBranch(int $orgId, ?int $branchId)
+    {
+        return Employee::query()
+            ->where('organization_id', $orgId)
+            ->where('is_active', true)
+            ->when($branchId !== null, fn ($query) => $query->where(fn ($scope) => $scope
+                ->where('branch_id', $branchId)
+                ->orWhereNull('branch_id')))
+            ->orderBy('full_name')
+            ->get();
+    }
+
+    protected function runForRange(int $orgId, ?int $branchId, string $from, string $to): ?PayrollRun
+    {
+        $period = PayPeriod::query()
+            ->where('organization_id', $orgId)
+            ->where('period_code', $this->periodCode($from, $to))
+            ->first();
+        if (! $period) {
+            return null;
+        }
+
+        return PayrollRun::query()
+            ->where('organization_id', $orgId)
+            ->where('pay_period_id', $period->id)
+            ->where('status', '!=', 'void')
+            ->when($branchId !== null, fn ($query) => $query->where(fn ($scope) => $scope
+                ->where('branch_id', $branchId)
+                ->orWhereNull('branch_id')))
+            ->orderByDesc('id')
+            ->first();
     }
 }

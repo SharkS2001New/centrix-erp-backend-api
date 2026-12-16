@@ -125,7 +125,7 @@ class PayrollOperationsController extends Controller
     public function processRun(Request $request, string $runId)
     {
         $run = $this->findScopedPayrollRun($request, $runId);
-        if ($run->payPeriod) {
+        if ($run->payPeriod && ! str_starts_with((string) $run->payPeriod->period_code, 'spa-')) {
             app(PayrollRunScheduleService::class)->assertCanRunPayrollForPeriod($run->payPeriod);
         }
         $orgId = (int) ($run->organization_id ?? $request->user()?->organization_id ?? 0);
@@ -314,7 +314,11 @@ class PayrollOperationsController extends Controller
             return response()->json(['message' => 'Payroll run has no pay period.'], 422);
         }
 
-        app(PayrollRunScheduleService::class)->assertCanRunPayrollForPeriod($period);
+        $servicePayroll = str_starts_with((string) $period->period_code, 'spa-')
+            && $request->boolean('service_payroll');
+        if (! $servicePayroll) {
+            app(PayrollRunScheduleService::class)->assertCanRunPayrollForPeriod($period);
+        }
 
         $orgId = (int) ($run->organization_id ?? $request->user()?->organization_id ?? 0);
 
@@ -327,6 +331,7 @@ class PayrollOperationsController extends Controller
             'include_deductions' => 'nullable|boolean',
             'include_overtime' => 'nullable|boolean',
             'use_attendance_proration' => 'nullable|boolean',
+            'service_payroll' => 'nullable|boolean',
         ]);
 
         $earningsOptions = [
@@ -337,7 +342,10 @@ class PayrollOperationsController extends Controller
                 ?? true
             ),
             'include_overtime' => (bool) ($options['include_overtime'] ?? true),
-            'use_attendance_proration' => (bool) ($options['use_attendance_proration'] ?? true),
+            'use_attendance_proration' => $servicePayroll
+                ? false
+                : (bool) ($options['use_attendance_proration'] ?? true),
+            'service_payroll' => $servicePayroll,
         ];
 
         $departmentId = $options['department_id'] ?? null;
@@ -362,8 +370,16 @@ class PayrollOperationsController extends Controller
         $skipped = $built['skipped'];
 
         if ($lines === []) {
+            $reason = collect($skipped)
+                ->map(fn ($row) => trim(($row['name'] ?? 'Employee').': '.($row['reason'] ?? '')))
+                ->filter()
+                ->implode('; ');
+            $message = $servicePayroll
+                ? 'No one in these dates has a salary or service commission to pay.'
+                : 'No eligible employees to process. Assign a work shift and ensure the pay period has working days.';
+
             return response()->json([
-                'message' => 'No eligible employees to process. Assign a work shift and ensure the pay period has working days.',
+                'message' => $reason === '' ? $message : $message.' '.$reason,
                 'skipped' => $skipped,
             ], 422);
         }
