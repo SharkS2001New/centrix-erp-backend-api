@@ -211,7 +211,7 @@ class RoleController extends BaseResourceController
         // Administration and other ERP application groups belong to their own admin screens.
         $decorate = static fn (array $payload): array => $drivingOnly
             ? self::drivingOnlyMatrix($payload)
-            : $payload;
+            : ($industry === 'spa' ? self::spaIndustryMatrix($payload) : $payload);
 
         // Cache per org + capabilities generation so module/section edits invalidate
         // via CapabilitiesCacheInvalidator → OrganizationCache::invalidateCapabilities.
@@ -263,6 +263,79 @@ class RoleController extends BaseResourceController
                 $application['modules'] ?? [],
                 static fn (array $module) => (string) ($module['module'] ?? '') === 'driving',
             ));
+            if ($modules === []) {
+                continue;
+            }
+            $application['modules'] = $modules;
+            $applications[] = $application;
+        }
+
+        $payload['groups'] = $groups;
+        $payload['applications'] = $applications;
+        $payload['permissions'] = PermissionMatrixService::flattenPermissionsFromGroups($groups);
+
+        return $payload;
+    }
+
+    /**
+     * Salon roles only see salon, client, till, and staff-pay permissions.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    private static function spaIndustryMatrix(array $payload): array
+    {
+        $allowedMobile = [
+            'app',
+            'products_card',
+            'orders_card',
+            'queue_card',
+            'staff_card',
+            'staff_earnings_card',
+            'staff_pay_card',
+            'sales_card',
+            'sales_price',
+            'end_of_day_card',
+            'customers_card',
+            'reports_card',
+            'reprint_card',
+        ];
+
+        $groups = [];
+        foreach ($payload['groups'] ?? [] as $group) {
+            if ((string) ($group['module'] ?? '') !== 'centrix_as_mobile') {
+                $groups[] = $group;
+                continue;
+            }
+            $features = array_values(array_filter(
+                $group['features'] ?? [],
+                static fn (array $feature) => in_array((string) ($feature['key'] ?? ''), $allowedMobile, true),
+            ));
+            if ($features === []) {
+                continue;
+            }
+            $group['features'] = $features;
+            $groups[] = $group;
+        }
+
+        $applications = [];
+        foreach ($payload['applications'] ?? [] as $application) {
+            $modules = [];
+            foreach ($application['modules'] ?? [] as $module) {
+                if ((string) ($module['module'] ?? '') !== 'centrix_as_mobile') {
+                    $modules[] = $module;
+                    continue;
+                }
+                $features = array_values(array_filter(
+                    $module['features'] ?? [],
+                    static fn (array $feature) => in_array((string) ($feature['key'] ?? ''), $allowedMobile, true),
+                ));
+                if ($features === []) {
+                    continue;
+                }
+                $module['features'] = $features;
+                $modules[] = $module;
+            }
             if ($modules === []) {
                 continue;
             }

@@ -75,6 +75,8 @@ return [
                 'orders_card' => ['label' => 'Orders card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'queue_card' => ['label' => 'Queue card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'staff_card' => ['label' => 'Staff card', 'actions' => ['view', 'create', 'edit', 'delete']],
+                'staff_earnings_card' => ['label' => 'Daily staff earnings card', 'actions' => ['view']],
+                'staff_pay_card' => ['label' => 'Salary and commission card', 'actions' => ['view', 'create', 'edit']],
                 'debtors_card' => ['label' => 'Debtors card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'sales_card' => ['label' => 'Sales card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'sales_price' => ['label' => 'Quantity popup selling price', 'actions' => ['update']],

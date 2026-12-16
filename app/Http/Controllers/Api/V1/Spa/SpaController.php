@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -71,6 +72,7 @@ class SpaController extends Controller
             'description' => ['nullable', 'string', 'max:2000'],
             'price' => ['nullable', 'numeric', 'min:0'],
             'duration_minutes' => ['required', 'integer', 'min:5', 'max:1440'],
+            'processing_minutes' => ['nullable', 'integer', 'min:0', 'max:480'],
             'active' => ['nullable', 'boolean'],
             'commission_percent' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'combo' => ['nullable', 'boolean'],
@@ -109,6 +111,9 @@ class SpaController extends Controller
             'combo' => filter_var($data['combo'] ?? false, FILTER_VALIDATE_BOOLEAN),
             'staff_ids' => $data['staff_ids'],
             'image_url' => $data['image_url'] ?? null,
+            ...(Schema::hasColumn('spa_services', 'processing_minutes')
+                ? ['processing_minutes' => (int) ($data['processing_minutes'] ?? 0)]
+                : []),
         ]);
 
         return response()->json(['data' => $this->presentService($row)], 201);
@@ -125,6 +130,7 @@ class SpaController extends Controller
             'description' => ['sometimes', 'nullable', 'string', 'max:2000'],
             'price' => ['sometimes', 'numeric', 'min:0'],
             'duration_minutes' => ['sometimes', 'integer', 'min:5', 'max:1440'],
+            'processing_minutes' => ['sometimes', 'integer', 'min:0', 'max:480'],
             'active' => ['sometimes', 'boolean'],
             'commission_percent' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:100'],
             'combo' => ['sometimes', 'boolean'],
@@ -159,6 +165,9 @@ class SpaController extends Controller
             $data['image_url'] = null;
         }
         unset($data['photo'], $data['clear_image']);
+        if (! Schema::hasColumn('spa_services', 'processing_minutes')) {
+            unset($data['processing_minutes']);
+        }
         $service->update($data);
 
         return response()->json(['data' => $this->presentService($service->fresh())]);
@@ -427,7 +436,7 @@ class SpaController extends Controller
             $this->assertServiceStaffAssignment($service, $staff);
             $this->lockAppointmentCapacity($orgId, $branchId, $resource?->id, $staff?->id);
             $startsAt = Carbon::parse($data['starts_at']);
-            $endsAt = $startsAt->copy()->addMinutes((int) $service->duration_minutes);
+            $endsAt = $startsAt->copy()->addMinutes($this->chairMinutes($service));
             $status = $data['status'] ?? 'scheduled';
             $this->assertStaffSchedule($orgId, $branchId, $staff?->id, $startsAt, $endsAt, $status);
             $this->assertAppointmentConflict($orgId, $branchId, $resource?->id, $staff?->id, $startsAt, $endsAt, null, $status);
@@ -494,7 +503,7 @@ class SpaController extends Controller
             $this->assertServiceStaffAssignment($service, $staff);
             $this->lockAppointmentCapacity($orgId, $branchId, $resource?->id, $staff?->id);
             $startsAt = array_key_exists('starts_at', $data) ? Carbon::parse($data['starts_at']) : $appointment->starts_at;
-            $endsAt = $startsAt->copy()->addMinutes((int) $service->duration_minutes);
+            $endsAt = $startsAt->copy()->addMinutes($this->chairMinutes($service));
             $status = $data['status'] ?? $appointment->status;
             $this->assertStaffSchedule($orgId, $branchId, $staff?->id, $startsAt, $endsAt, $status);
             $this->assertAppointmentConflict($orgId, $branchId, $resource?->id, $staff?->id, $startsAt, $endsAt, $appointment->id, $status);
@@ -1113,6 +1122,16 @@ class SpaController extends Controller
         return ['kinyozi', 'salon', 'spa', 'nails'];
     }
 
+    protected function chairMinutes(SpaService $service): int
+    {
+        $minutes = max(5, (int) $service->duration_minutes);
+        if (Schema::hasColumn('spa_services', 'processing_minutes')) {
+            $minutes += max(0, (int) ($service->processing_minutes ?? 0));
+        }
+
+        return $minutes;
+    }
+
     protected function presentService(SpaService $row): array
     {
         return [
@@ -1122,6 +1141,7 @@ class SpaController extends Controller
             'category' => $row->category,
             'price' => (float) $row->price,
             'duration_minutes' => (int) $row->duration_minutes,
+            'processing_minutes' => (int) ($row->processing_minutes ?? 0),
             'active' => (bool) $row->active,
             'commission' => (float) $row->commission_percent,
             'combo' => (bool) $row->combo,

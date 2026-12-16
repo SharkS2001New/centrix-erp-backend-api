@@ -21,6 +21,8 @@ class MobileAppModuleAccessService
         'orders' => 'centrix_as_mobile.orders_card.view',
         'queue' => 'centrix_as_mobile.queue_card.view',
         'staff' => 'centrix_as_mobile.staff_card.view',
+        'staff_earnings' => 'centrix_as_mobile.staff_earnings_card.view',
+        'staff_pay' => 'centrix_as_mobile.staff_pay_card.view',
         'debtors' => 'centrix_as_mobile.debtors_card.view',
         'sales' => 'centrix_as_mobile.sales_card.view',
         'end_of_day' => 'centrix_as_mobile.end_of_day_card.view',
@@ -283,6 +285,12 @@ class MobileAppModuleAccessService
         if ($isSpa) {
             $definitions['queue'] = [$spaModule, 'Queue'];
             $definitions['staff'] = [$spaModule, 'Staff'];
+            $definitions['staff_earnings'] = [$spaModule, 'Staff earnings'];
+            $definitions['staff_pay'] = [$spaModule, 'Salary and commission'];
+            $definitions['end_of_day'] = [$spaModule, 'End of day'];
+            $definitions['reports'] = [$spaModule, 'Reports'];
+            $definitions['reprint'] = [$spaModule, 'Past sales'];
+            $definitions['sales'] = [$spaModule, 'Walk-in POS'];
         }
 
         $cards = [];

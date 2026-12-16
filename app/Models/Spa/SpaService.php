@@ -12,7 +12,7 @@ class SpaService extends Model
 
     protected $fillable = [
         'organization_id', 'branch_id', 'name', 'category', 'description',
-        'price', 'duration_minutes', 'active', 'commission_percent', 'combo',
+        'price', 'duration_minutes', 'processing_minutes', 'active', 'commission_percent', 'combo',
         'staff_ids', 'image_url',
     ];
 

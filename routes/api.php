@@ -141,6 +141,7 @@ use App\Http\Controllers\Api\V1\IntermediarySettlementController;
 use App\Http\Controllers\Api\V1\SerializedInventoryController;
 use App\Http\Controllers\Api\V1\Spa\SpaController;
 use App\Http\Controllers\Api\V1\Spa\SpaPayrollController;
+use App\Http\Controllers\Api\V1\Spa\SpaCommerceController;
 use App\Http\Controllers\Api\V1\StockReceiptController;
 use App\Http\Controllers\Api\V1\ExpiringBatchController;
 use App\Http\Controllers\Api\V1\StockReservationController;
@@ -752,9 +753,26 @@ Route::prefix('v1')->group(function () {
             Route::get('appointments', [SpaController::class, 'appointmentList'])
                 ->middleware('erp.permission:spa.appointments.view');
             Route::get('payroll', [SpaPayrollController::class, 'show'])
-                ->middleware('erp.permission:spa.staff.view');
+                ->middleware('erp.permission:spa.staff.view|spa.appointments.view|spa.queue.view');
             Route::post('payroll/payouts', [SpaPayrollController::class, 'pay'])
                 ->middleware('erp.permission:spa.staff.edit');
+            Route::get('end-of-day', [\App\Http\Controllers\Api\V1\Operations\ReportController::class, 'eodReport'])
+                ->middleware('erp.permission:spa.staff.view|spa.appointments.view|spa.queue.view|centrix_as_mobile.end_of_day_card.view');
+            Route::get('clients', [SpaCommerceController::class, 'clients'])
+                ->middleware('erp.permission:spa.appointments.view|spa.queue.view|spa.services.view');
+            Route::post('clients', [SpaCommerceController::class, 'storeClient'])
+                ->middleware('erp.permission:spa.appointments.create|spa.queue.create|spa.services.edit');
+            Route::put('clients/{customerNum}/care', [SpaCommerceController::class, 'saveCare'])
+                ->whereNumber('customerNum')
+                ->middleware('erp.permission:spa.appointments.edit|spa.queue.edit|spa.services.edit');
+            Route::get('packages', [SpaCommerceController::class, 'packages'])
+                ->middleware('erp.permission:spa.services.view|spa.appointments.view');
+            Route::post('packages', [SpaCommerceController::class, 'storePackage'])
+                ->middleware('erp.permission:spa.services.edit|spa.appointments.edit');
+            Route::get('sales', [SpaCommerceController::class, 'sales'])
+                ->middleware('erp.permission:spa.appointments.view|spa.queue.view|spa.services.view');
+            Route::post('checkout', [SpaCommerceController::class, 'checkout'])
+                ->middleware('erp.permission:spa.queue.edit|spa.appointments.edit|pos.checkout.create|centrix_as_mobile.app.access');
 
             Route::get('staff', [SpaController::class, 'staffList'])
                 ->middleware('erp.permission:spa.staff.view|spa.appointments.view|spa.queue.view');

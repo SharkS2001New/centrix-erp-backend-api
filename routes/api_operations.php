@@ -119,7 +119,7 @@ Route::middleware('auth:sanctum')->group(function () {
     // Shop & Hotel orgs often lack Field Mobile (sales.mobile). Read-only order lists and
     // reconciliation must still work with all_channels=1 (same pattern as /mobile/expenses).
     Route::middleware([
-        'erp.module:sales.mobile,hospitality.bar_pos,hospitality.backend,sales.backend,sales.pos',
+        'erp.module:sales.mobile,hospitality.bar_pos,hospitality.backend,sales.backend,sales.pos,spa',
         'erp.mobile_sales',
         'erp.permission:sales.create|centrix_as_mobile.app.access|pos.checkout.create|pos.terminal.view|sales.view|hotel_bar_pos.terminal.view|hotel_bar_pos.checks.view|reports.view',
     ])->prefix('mobile')->group(function () {

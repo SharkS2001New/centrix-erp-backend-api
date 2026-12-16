@@ -20,10 +20,20 @@ class SpaPayrollController extends Controller
 
     public function show(Request $request)
     {
-        $this->assertReady();
+        $daily = $request->input('scope') === 'day';
+        if (! $daily) {
+            $this->assertReady();
+        }
         $orgId = (int) $this->access->organizationId($request->user(), $request);
-        $period = $this->period($request);
-        [$start, $end] = $this->periodBounds($period);
+        if ($daily) {
+            $day = Carbon::parse((string) $request->input('day', now()->toDateString()))->startOfDay();
+            $period = $day->toDateString();
+            $start = $day;
+            $end = $day->copy()->endOfDay();
+        } else {
+            $period = $this->period($request);
+            [$start, $end] = $this->periodBounds($period);
+        }
 
         $staff = Employee::query()
             ->where('organization_id', $orgId)
@@ -44,56 +54,80 @@ class SpaPayrollController extends Controller
         }
 
         $earned = [];
+        $takings = [];
         $unassigned = 0.0;
+        $unassignedTakings = 0.0;
         if (Schema::hasTable('sale_items') && Schema::hasTable('sales')) {
             $lines = SaleItem::query()
                 ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
                 ->where('sales.organization_id', $orgId)
                 ->whereBetween('sales.created_at', [$start, $end])
-                ->where('sale_items.product_code', 'like', 'svc-%')
+                ->where(function ($query) {
+                    $query->where('sale_items.product_code', 'like', 'svc-%')
+                        ->orWhere('sale_items.product_code', 'spa-tip');
+                })
                 ->where(function ($query) {
                     $query->whereNull('sales.status')
                         ->orWhereNotIn('sales.status', ['cancelled', 'void', 'voided']);
                 })
-                ->get(['sale_items.product_code', 'sale_items.amount', 'sales.cashier_id']);
+                ->get(['sale_items.product_code', 'sale_items.amount', 'sales.cashier_id', 'sales.fulfillment_meta']);
 
             foreach ($lines as $line) {
-                if (! preg_match('/^svc-(\d+)$/i', (string) $line->product_code, $match)) {
-                    continue;
-                }
-                $service = $services->get((int) $match[1]);
-                $percent = $service ? (float) $service->commission_percent : 0.0;
-                $commission = round(((float) $line->amount) * $percent / 100, 2);
-                if ($commission <= 0) {
+                $code = (string) $line->product_code;
+                $meta = is_string($line->fulfillment_meta)
+                    ? json_decode($line->fulfillment_meta, true)
+                    : (array) $line->fulfillment_meta;
+                $metaStaff = (int) ($meta['spa']['staff_id'] ?? 0);
+                $amount = round((float) $line->amount, 2);
+                $isTip = strcasecmp($code, 'spa-tip') === 0;
+                $service = null;
+                $commission = 0.0;
+                if (! $isTip && preg_match('/^svc-(\d+)$/i', $code, $match)) {
+                    $service = $services->get((int) $match[1]);
+                    $percent = $service ? (float) $service->commission_percent : 0.0;
+                    $commission = round($amount * $percent / 100, 2);
+                } elseif (! $isTip) {
                     continue;
                 }
                 $assigned = array_values(array_filter(array_map('intval', (array) ($service->staff_ids ?? []))));
-                $staffId = count($assigned) === 1
-                    ? $assigned[0]
-                    : ($byUser[(int) $line->cashier_id] ?? null);
+                $staffId = $metaStaff > 0
+                    ? $metaStaff
+                    : (count($assigned) === 1
+                        ? $assigned[0]
+                        : ($byUser[(int) $line->cashier_id] ?? null));
                 if ($staffId) {
-                    $earned[$staffId] = round(($earned[$staffId] ?? 0) + $commission, 2);
+                    $takings[$staffId] = round(($takings[$staffId] ?? 0) + $amount, 2);
+                    if ($commission > 0) {
+                        $earned[$staffId] = round(($earned[$staffId] ?? 0) + $commission, 2);
+                    }
                 } else {
-                    $unassigned = round($unassigned + $commission, 2);
+                    $unassignedTakings = round($unassignedTakings + $amount, 2);
+                    if ($commission > 0) {
+                        $unassigned = round($unassigned + $commission, 2);
+                    }
                 }
             }
         }
 
-        $paid = SpaStaffPayout::query()
-            ->where('organization_id', $orgId)
-            ->where('period', $period)
-            ->get()
-            ->groupBy(fn (SpaStaffPayout $row) => $row->staff_id.'|'.$row->kind);
+        $paid = (! $daily && Schema::hasTable('spa_staff_payouts'))
+            ? SpaStaffPayout::query()
+                ->where('organization_id', $orgId)
+                ->where('period', $period)
+                ->get()
+                ->groupBy(fn (SpaStaffPayout $row) => $row->staff_id.'|'.$row->kind)
+            : collect();
 
-        $rows = $staff->map(function (Employee $employee) use ($earned, $paid) {
+        $rows = $staff->map(function (Employee $employee) use ($earned, $takings, $paid) {
             $salary = round((float) $employee->base_salary, 2);
             $commission = round((float) ($earned[$employee->id] ?? 0), 2);
+            $made = round((float) ($takings[$employee->id] ?? 0), 2);
             $salaryPaid = round((float) ($paid->get($employee->id.'|salary')?->sum('amount') ?? 0), 2);
             $commissionPaid = round((float) ($paid->get($employee->id.'|commission')?->sum('amount') ?? 0), 2);
 
             return [
                 'id' => (int) $employee->id,
                 'name' => (string) $employee->full_name,
+                'takings' => $made,
                 'salary' => $salary,
                 'salary_paid' => $salaryPaid,
                 'salary_due' => round(max(0, $salary - $salaryPaid), 2),
@@ -105,7 +139,9 @@ class SpaPayrollController extends Controller
 
         return response()->json(['data' => [
             'period' => $period,
+            'scope' => $daily ? 'day' : 'month',
             'unassigned_commission' => $unassigned,
+            'unassigned_takings' => $unassignedTakings,
             'staff' => $rows,
         ]]);
     }
