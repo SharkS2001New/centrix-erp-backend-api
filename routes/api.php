@@ -1621,10 +1621,10 @@ Route::prefix('v1')->group(function () {
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage|catalogue.products.create|catalogue.products.edit|catalogue.products.delete']);
             Route::apiResource('categories', CategoryController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view|spa.services.view|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.view'])
-                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage']);
+                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.create']);
             Route::apiResource('sub-categories', SubCategoryController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view|reports.view|spa.services.view|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.view'])
-                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage']);
+                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.create']);
             Route::post('vats/import-batch', [VatImportController::class, 'store'])
                 ->middleware(['erp.permission:products.manage']);
             Route::post('uoms/import-batch', [UomImportController::class, 'store'])
