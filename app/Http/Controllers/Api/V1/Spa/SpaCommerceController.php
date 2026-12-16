@@ -717,8 +717,18 @@ class SpaCommerceController extends Controller
      */
     protected function invokeForm(Request $request, string $formClass, array $payload, callable $call): array
     {
-        $sub = Request::create($request->path(), 'POST', $payload);
+        $sub = Request::create(
+            $request->path(),
+            'POST',
+            $payload,
+            [],
+            [],
+            [],
+            json_encode($payload) ?: '{}',
+        );
         $sub->headers->replace($request->headers->all());
+        $sub->headers->set('Content-Type', 'application/json');
+        $sub->headers->set('Accept', 'application/json');
         $sub->setUserResolver(fn () => $request->user());
         /** @var StoreCartRequest|CheckoutRequest $form */
         $form = $formClass::createFrom($sub);

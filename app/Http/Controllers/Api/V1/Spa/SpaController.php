@@ -781,7 +781,16 @@ class SpaController extends Controller
         $data = $request->validate([
             'status' => ['required', Rule::in(['waiting', 'serving', 'completed', 'cancelled'])],
         ]);
-        $entry->update(['status' => $data['status']]);
+        $updates = ['status' => $data['status']];
+        if (Schema::hasColumn('spa_queue_entries', 'started_at')) {
+            if ($data['status'] === 'serving' && $entry->started_at === null) {
+                $updates['started_at'] = now();
+            }
+            if ($data['status'] === 'waiting') {
+                $updates['started_at'] = null;
+            }
+        }
+        $entry->update($updates);
 
         return response()->json(['data' => $this->presentQueueEntry($entry->fresh(['service', 'resource', 'staff']))]);
     }
@@ -1207,6 +1216,7 @@ class SpaController extends Controller
             'resource_id' => $row->resource_id,
             'resource_name' => $row->resource?->name,
             'arrived_at' => $row->arrived_at?->toIso8601String(),
+            'started_at' => $row->started_at?->toIso8601String(),
             'status' => $row->status,
             'position' => $position,
             'estimated_wait_minutes' => $estimatedWaitMinutes,
