@@ -1612,10 +1612,10 @@ Route::prefix('v1')->group(function () {
         Route::middleware(['erp.module:inventory'])->group(function () {
             Route::apiResource('vats', VatController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|pricing_tax.vat_rates.view|admin.vat_rates.view|spa.services.view|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.view'])
-                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage|pricing_tax.vat_rates.create|pricing_tax.vat_rates.edit|pricing_tax.vat_rates.delete|admin.vat_rates.create|admin.vat_rates.edit|admin.vat_rates.delete']);
+                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage|pricing_tax.vat_rates.create|pricing_tax.vat_rates.edit|pricing_tax.vat_rates.delete|admin.vat_rates.create|admin.vat_rates.edit|admin.vat_rates.delete|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.create']);
             Route::apiResource('uoms', UomController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|spa.services.view|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.view'])
-                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage']);
+                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage|spa.services.create|spa.services.edit|centrix_as_mobile.products_card.create']);
             Route::apiResource('product-sizes', ProductSizeController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:products.manage|catalogue.products.create|catalogue.products.edit|catalogue.products.delete']);
