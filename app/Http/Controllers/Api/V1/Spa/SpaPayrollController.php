@@ -228,7 +228,7 @@ class SpaPayrollController extends Controller
         $run = $this->runForRange($orgId, $branchId, $from, $to);
 
         if ($run && in_array($run->status, ['processed', 'paid'], true)) {
-            $lines = PayrollLine::query()
+            $rows = PayrollLine::query()
                 ->with('employee:id,full_name,base_salary')
                 ->where('payroll_run_id', $run->id)
                 ->when($branchId !== null, fn ($query) => $query->whereHas('employee', fn ($employee) => $employee

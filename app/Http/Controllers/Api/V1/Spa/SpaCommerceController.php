@@ -46,9 +46,29 @@ class SpaCommerceController extends Controller
             ->orderBy('customer_name')
             ->limit(300)
             ->get(['customer_num', 'customer_name', 'phone_number', 'email', 'customer_type']);
+        $salesStats = collect();
+        if (Schema::hasTable('sales')
+            && Schema::hasColumn('sales', 'customer_num')
+            && Schema::hasColumn('sales', 'fulfillment_meta')
+            && Schema::hasColumn('sales', 'order_total')
+            && $clients->isNotEmpty()) {
+            $salesQuery = Sale::query()
+                ->where('organization_id', $orgId)
+                ->whereIn('customer_num', $clients->pluck('customer_num'))
+                ->where('fulfillment_meta->spa->source', 'spa');
+            if (Schema::hasColumn('sales', 'status')) {
+                $salesQuery->whereNotIn('status', ['cancelled', 'void', 'voided']);
+            }
+            $salesStats = $salesQuery
+                ->selectRaw('customer_num, COUNT(*) as visits, COALESCE(SUM(order_total), 0) as spent')
+                ->groupBy('customer_num')
+                ->get()
+                ->keyBy('customer_num');
+        }
 
-        return response()->json(['data' => $clients->map(function (Customer $customer) use ($profiles) {
+        return response()->json(['data' => $clients->map(function (Customer $customer) use ($profiles, $salesStats) {
             $profile = $profiles->get($customer->customer_num);
+            $stats = $salesStats->get($customer->customer_num);
 
             return [
                 'id' => (string) $customer->customer_num,
@@ -56,8 +76,8 @@ class SpaCommerceController extends Controller
                 'phone' => (string) ($customer->phone_number ?? ''),
                 'email' => (string) ($customer->email ?? ''),
                 'status' => 'Active',
-                'visits' => 0,
-                'spent' => 0,
+                'visits' => (int) ($stats?->visits ?? 0),
+                'spent' => round((float) ($stats?->spent ?? 0), 2),
                 'loyalty' => 0,
                 'formula' => (string) ($profile->formula ?? ''),
                 'allergies' => (string) ($profile->allergies ?? ''),
@@ -444,9 +464,10 @@ class SpaCommerceController extends Controller
             'appointment_id' => ['nullable', 'integer'],
             'queue_id' => ['nullable', 'integer'],
             'package_id' => ['nullable', 'integer'],
-            'payments' => ['required', 'array', 'min:1'],
+            'payments' => ['sometimes', 'array'],
             'payments.*.method' => ['required', 'string', 'max:20'],
             'payments.*.amount' => ['required', 'numeric', 'min:0.01'],
+            'payments.*.reference' => ['nullable', 'string', 'max:120'],
             'branch_id' => ['nullable', 'integer'],
         ]);
 
@@ -461,6 +482,18 @@ class SpaCommerceController extends Controller
                 ->first();
             if (! $package || $package->remaining_sessions < 1) {
                 throw ValidationException::withMessages(['package_id' => 'That package has no sessions left.']);
+            }
+            if ((int) ($data['customer_num'] ?? 0) !== (int) $package->customer_num) {
+                throw ValidationException::withMessages(['package_id' => 'That package belongs to a different client.']);
+            }
+            $packageServiceLines = collect($data['lines'])
+                ->filter(fn (array $line) => preg_match('/^svc-\d+$/i', (string) $line['product_code']))
+                ->values();
+            if ($packageServiceLines->count() !== 1
+                || (float) $packageServiceLines->first()['quantity'] !== 1.0) {
+                throw ValidationException::withMessages([
+                    'package_id' => 'A package session can be used for one service with quantity 1.',
+                ]);
             }
         }
 
@@ -516,12 +549,13 @@ class SpaCommerceController extends Controller
 
         $pay = 0.0;
         $splits = [];
-        foreach ($data['payments'] as $payment) {
+        foreach ($data['payments'] ?? [] as $payment) {
             $amount = round((float) $payment['amount'], 2);
             $pay += $amount;
             $splits[] = [
                 'method_code' => $this->methodCode((string) $payment['method']),
                 'amount' => $amount,
+                'reference_number' => $payment['reference'] ?? null,
             ];
         }
         if ($serverDue > 0 && abs($serverDue - $pay) > 0.05 && $pay > 0) {
@@ -533,11 +567,26 @@ class SpaCommerceController extends Controller
                     ? round($serverDue - $allocated, 2)
                     : round($serverDue * ($split['amount'] / $pay), 2);
                 $allocated += $amount;
-                $scaled[] = ['method_code' => $split['method_code'], 'amount' => $amount];
+                $scaled[] = [
+                    'method_code' => $split['method_code'],
+                    'amount' => $amount,
+                    'reference_number' => $split['reference_number'],
+                ];
             }
             $splits = $scaled;
             $pay = $serverDue;
         }
+        if ($serverDue > 0.01 && $pay <= 0) {
+            throw ValidationException::withMessages([
+                'payments' => 'Add payment methods for the amount due.',
+            ]);
+        }
+        if ($serverDue <= 0.01 && $package && $packageApplied) {
+            $splits = [];
+            $pay = 0;
+        }
+        $primaryMethod = $splits[0]['method_code']
+            ?? $this->methodCode((string) ($data['payments'][0]['method'] ?? 'CASH'));
 
         $salePayload = $this->invokeForm($request, CheckoutRequest::class, [
             'customer_num' => $data['customer_num'] ?? null,
@@ -548,7 +597,7 @@ class SpaCommerceController extends Controller
             'pay_now' => round($pay, 2),
             'amount_tendered' => round($pay, 2),
             'till_amount_due' => round($pay, 2),
-            'payment_method_code' => $splits[0]['method_code'],
+            'payment_method_code' => $primaryMethod,
             'payment_splits' => $splits,
         ], fn (CheckoutRequest $form) => app(CheckoutController::class)->fromCart($form, $cartId));
 
@@ -593,7 +642,10 @@ class SpaCommerceController extends Controller
             'clientId' => isset($data['customer_num']) ? (string) $data['customer_num'] : '',
             'staffId' => isset($data['staff_id']) ? (string) $data['staff_id'] : '',
             'tip' => $tip,
-            'payment' => ['method' => strtolower($splits[0]['method_code']), 'parts' => $data['payments']],
+            'payment' => [
+                'method' => strtolower($primaryMethod),
+                'parts' => $data['payments'] ?? [],
+            ],
             'lines' => $data['lines'],
         ]], 201);
     }

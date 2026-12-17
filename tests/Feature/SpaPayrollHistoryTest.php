@@ -128,4 +128,84 @@ class SpaPayrollHistoryTest extends TestCase
             ->assertJsonPath('data.lines.0.housing_levy', 100)
             ->assertJsonPath('data.lines.0.paye', 200);
     }
+
+    public function test_payroll_sheet_returns_saved_rows_and_totals_for_processed_run(): void
+    {
+        $organizationId = (int) $this->admin->organization_id;
+        $organization = Organization::query()->findOrFail($organizationId);
+        $organization->forceFill([
+            'deployment_profile' => 'spa_kinyozi',
+            'enabled_modules' => config('erp.profiles.spa_kinyozi.modules'),
+        ])->save();
+        $period = PayPeriod::query()->create([
+            'organization_id' => $organizationId,
+            'period_code' => 'spa-2026-11-01-2026-11-30',
+            'period_start' => '2026-11-01',
+            'period_end' => '2026-11-30',
+            'status' => 'closed',
+        ]);
+        $run = PayrollRun::query()->create([
+            'organization_id' => $organizationId,
+            'pay_period_id' => $period->id,
+            'branch_id' => $this->admin->branch_id,
+            'run_date' => '2026-12-01',
+            'status' => 'processed',
+            'total_gross' => 10000,
+            'total_net' => 8500,
+        ]);
+        $employee = Employee::query()
+            ->where('organization_id', $organizationId)
+            ->where(fn ($query) => $query
+                ->where('branch_id', $this->admin->branch_id)
+                ->orWhereNull('branch_id'))
+            ->firstOrFail();
+        PayrollLine::query()->create([
+            'payroll_run_id' => $run->id,
+            'employee_id' => $employee->id,
+            'gross_pay' => 10000,
+            'nssf' => 300,
+            'shif' => 200,
+            'housing_levy' => 100,
+            'paye' => 200,
+            'other_deductions' => 200,
+            'deductions' => 1000,
+            'net_pay' => 9000,
+            'taxable_income' => 10000,
+            'employer_nssf' => 300,
+            'employer_housing' => 100,
+            'statutory_meta' => [
+                'payroll' => [
+                    'period_basic' => 9000,
+                    'service_commission' => 1000,
+                    'deductions_detail' => [
+                        [
+                            'type' => 'employee_deduction',
+                            'id' => 51,
+                            'name' => 'Uniform',
+                            'amount' => 200,
+                        ],
+                        [
+                            'type' => 'cash_advance',
+                            'id' => 61,
+                            'name' => 'Cash advance',
+                            'advance_date' => '2026-11-20',
+                            'balance_before' => 500,
+                            'amount' => 500,
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+
+        $this->getJson('/api/v1/spa/payroll-sheet?from=2026-11-01&to=2026-11-30')
+            ->assertOk()
+            ->assertJsonPath('data.run.id', $run->id)
+            ->assertJsonPath('data.staff.0.id', $employee->id)
+            ->assertJsonPath('data.staff.0.salary', 9000)
+            ->assertJsonPath('data.staff.0.commission', 1000)
+            ->assertJsonPath('data.totals.salary', 9000)
+            ->assertJsonPath('data.totals.commission', 1000)
+            ->assertJsonPath('data.totals.deductions', 200)
+            ->assertJsonPath('data.totals.cash_advances', 500);
+    }
 }

@@ -1154,6 +1154,7 @@ class SpaController extends Controller
             'branch_id' => $row->branch_id,
             'name' => $row->name,
             'category' => $row->category,
+            'description' => $row->description,
             'price' => (float) $row->price,
             'duration_minutes' => (int) $row->duration_minutes,
             'processing_minutes' => (int) ($row->processing_minutes ?? 0),
@@ -1172,6 +1173,7 @@ class SpaController extends Controller
             'branch_id' => $row->branch_id,
             'name' => $row->name,
             'type' => $row->type,
+            'description' => $row->description,
             'status' => $row->status,
         ];
     }
