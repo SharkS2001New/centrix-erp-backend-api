@@ -10,6 +10,7 @@ use App\Jobs\InitializeStockTakeSessionJob;
 use App\Jobs\ResetStockTakeStocksJob;
 use App\Jobs\SaveStockTakeCountsJob;
 use App\Models\CurrentStock;
+use App\Models\InventoryTransaction;
 use App\Models\Product;
 use App\Models\StockTakeLine;
 use App\Models\StockTakeSession;
@@ -650,47 +651,105 @@ class StockTakeOperationsController extends Controller
 
     public function completeStockTakeSession(StockTakeSession $session, User $user): StockTakeSession
     {
-        return DB::transaction(function () use ($session, $user) {
+        $session->refresh();
+        if ($session->status === 'completed') {
+            return $session;
+        }
+
+        // A full-store session is hundreds of lines. One transaction holds every
+        // stock row until the end, then a sale deadlocks it and the queue rolls
+        // the whole count back. Commit in small batches; a retry is safe because
+        // a line already at the counted balance has no variance left to post.
+        $lineIds = StockTakeLine::query()
+            ->where('session_id', $session->id)
+            ->where('is_counted', true)
+            ->orderBy('id')
+            ->pluck('id');
+
+        foreach ($lineIds->chunk(20) as $chunk) {
+            $this->runInventoryDeadlockSafe(function () use ($session, $user, $chunk) {
+                $this->applyCountedStockTakeLines($session, $user, $chunk->all());
+            });
+        }
+
+        return $this->runInventoryDeadlockSafe(function () use ($session, $user) {
             $lockedSession = StockTakeSession::query()
                 ->where('id', $session->id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            if ($lockedSession->status === 'completed') {
-                throw new InvalidArgumentException('Session already completed.');
+            if ($lockedSession->status !== 'completed') {
+                $lockedSession->update([
+                    'status' => 'completed',
+                    'completed_by' => $user->id,
+                    'completed_at' => now(),
+                ]);
             }
 
-            $lines = StockTakeLine::where('session_id', $lockedSession->id)->lockForUpdate()->get();
-            $orgId = (int) ($user->organization_id
-                ?? DB::table('branches')->where('id', $lockedSession->branch_id)->value('organization_id'));
-            $productRows = collect();
-            foreach ($lines->pluck('product_code')->unique()->chunk(1000) as $productCodes) {
-                $productRows = $productRows->concat(
-                    Product::query()
-                        ->where('organization_id', $orgId)
-                        ->whereIn('product_code', $productCodes)
-                        ->get(['product_code', 'branch_id', 'manage_stock', 'track_imei', 'last_cost_price']),
-                );
-            }
-            $sessionBranchId = (int) $lockedSession->branch_id;
-            $products = $productRows
-                ->groupBy('product_code')
-                ->map(function ($group) use ($sessionBranchId) {
-                    $managing = $group->filter(fn ($product) => (bool) $product->manage_stock);
-                    $pool = $managing->isNotEmpty() ? $managing : $group;
+            $gate = $this->erp->gateForUser($user);
+            app(StockTakeJournalService::class)->postIfEnabled(
+                $lockedSession->fresh(),
+                $this->stockTakeVarianceLinesFromLedger($lockedSession),
+                $user,
+                $gate,
+            );
 
-                    return $pool->sortBy(function ($product) use ($sessionBranchId) {
-                        if ((int) $product->branch_id === $sessionBranchId) {
-                            return 0;
-                        }
+            return $lockedSession->fresh();
+        });
+    }
 
-                        return $product->branch_id === null ? 1 : 2;
-                    })->first();
-                });
+    /**
+     * @param  list<int>  $lineIds
+     */
+    private function applyCountedStockTakeLines(StockTakeSession $session, User $user, array $lineIds): void
+    {
+        if ($lineIds === []) {
+            return;
+        }
 
-            $adjustedLines = collect();
+        $lockedSession = StockTakeSession::query()
+            ->where('id', $session->id)
+            ->lockForUpdate()
+            ->firstOrFail();
 
-            foreach ($lines as $line) {
+        if ($lockedSession->status === 'completed') {
+            return;
+        }
+
+        $lines = StockTakeLine::query()
+            ->where('session_id', $lockedSession->id)
+            ->whereIn('id', $lineIds)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+        $orgId = (int) ($user->organization_id
+            ?? DB::table('branches')->where('id', $lockedSession->branch_id)->value('organization_id'));
+        $productRows = collect();
+        foreach ($lines->pluck('product_code')->unique()->chunk(1000) as $productCodes) {
+            $productRows = $productRows->concat(
+                Product::query()
+                    ->where('organization_id', $orgId)
+                    ->whereIn('product_code', $productCodes)
+                    ->get(['product_code', 'branch_id', 'manage_stock', 'track_imei', 'last_cost_price']),
+            );
+        }
+        $sessionBranchId = (int) $lockedSession->branch_id;
+        $products = $productRows
+            ->groupBy('product_code')
+            ->map(function ($group) use ($sessionBranchId) {
+                $managing = $group->filter(fn ($product) => (bool) $product->manage_stock);
+                $pool = $managing->isNotEmpty() ? $managing : $group;
+
+                return $pool->sortBy(function ($product) use ($sessionBranchId) {
+                    if ((int) $product->branch_id === $sessionBranchId) {
+                        return 0;
+                    }
+
+                    return $product->branch_id === null ? 1 : 2;
+                })->first();
+            });
+
+        foreach ($lines as $line) {
                 $product = $products->get($line->product_code);
                 if (! $product || ! $product->manage_stock) {
                     continue;
@@ -790,25 +849,30 @@ class StockTakeOperationsController extends Controller
                     (float) $line->counted_quantity,
                     $otherLocationBefore,
                 );
-
-                $adjustedLines->push($line);
             }
+    }
 
-            $lockedSession->update([
-                'status' => 'completed',
-                'completed_by' => $user->id,
-                'completed_at' => now(),
-            ]);
+    /**
+     * Journal from the posted variances so a retry after a partial close still
+     * records every movement, and a second run does not post the entry twice.
+     */
+    private function stockTakeVarianceLinesFromLedger(StockTakeSession $session)
+    {
+        return InventoryTransaction::query()
+            ->where('reference_type', 'stock_take_session')
+            ->where('reference_id', $session->id)
+            ->where('transaction_type', 'STOCK_TAKE')
+            ->where('notes', 'Stock take variance')
+            ->orderBy('id')
+            ->get()
+            ->map(function (InventoryTransaction $transaction) {
+                $line = new StockTakeLine;
+                $line->product_code = $transaction->product_code;
+                $line->stock_location = $transaction->stock_location;
+                $line->system_quantity = $transaction->quantity_before;
+                $line->counted_quantity = $transaction->quantity_after;
 
-            $gate = $this->erp->gateForUser($user);
-            app(StockTakeJournalService::class)->postIfEnabled(
-                $lockedSession->fresh(),
-                $adjustedLines,
-                $user,
-                $gate,
-            );
-
-            return $lockedSession->fresh();
-        });
+                return $line;
+            });
     }
 }

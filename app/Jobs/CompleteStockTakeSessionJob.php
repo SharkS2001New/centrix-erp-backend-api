@@ -18,6 +18,11 @@ class CompleteStockTakeSessionJob implements ShouldQueue
 
     public int $timeout = 1800;
 
+    public int $tries = 3;
+
+    /** @var list<int> */
+    public array $backoff = [15, 60];
+
     public function __construct(
         public string $taskId,
     ) {}
@@ -50,6 +55,17 @@ class CompleteStockTakeSessionJob implements ShouldQueue
                 'status' => $completed->status,
             ]);
         } catch (\Throwable $e) {
+            $sessionId = (int) ($task->payload['session_id'] ?? 0);
+            $session = $sessionId > 0 ? StockTakeSession::query()->find($sessionId) : null;
+            if ($session !== null && $session->status === 'completed') {
+                $tasks->markCompleted($task, [
+                    'session_id' => $sessionId,
+                    'status' => $session->status,
+                ]);
+
+                return;
+            }
+
             Log::warning('CompleteStockTakeSessionJob failed', [
                 'task_id' => $this->taskId,
                 'error' => $e->getMessage(),
