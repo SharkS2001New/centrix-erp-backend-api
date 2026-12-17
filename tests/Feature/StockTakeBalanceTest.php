@@ -145,6 +145,64 @@ class StockTakeBalanceTest extends TestCase
         ])->assertUnprocessable()->assertJsonValidationErrors(['status']);
     }
 
+    public function test_store_carton_count_sets_store_pieces_and_leaves_shop_unchanged(): void
+    {
+        $uom = Uom::query()->create([
+            'full_name' => 'Carton',
+            'uom_type' => 'carton',
+            'conversion_factor' => 12,
+            'uses_small_packaging' => true,
+            'small_packaging_label' => 'piece',
+            'is_active' => true,
+            'organization_id' => $this->user->organization_id,
+            'created_by' => $this->user->id,
+        ]);
+        $this->product->update([
+            'unit_id' => $uom->id,
+            'manage_stock' => true,
+        ]);
+
+        // 7 cartons on hand in the store (84 pieces). Shop holds a different balance.
+        CurrentStock::query()->updateOrCreate(
+            ['product_code' => $this->product->product_code, 'branch_id' => $this->user->branch_id],
+            ['shop_quantity' => 50, 'store_quantity' => 84],
+        );
+
+        $session = StockTakeSession::create([
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'session_code' => 'ST-CTN-'.uniqid(),
+            'status' => 'in_progress',
+            'stock_location' => 'store',
+            'started_by' => $this->user->id,
+        ]);
+        StockTakeLine::create([
+            'session_id' => $session->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'store',
+            'system_quantity' => 84,
+            'counted_quantity' => 120,
+            'is_counted' => true,
+        ]);
+
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/complete")->assertOk();
+
+        $stock = CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->firstOrFail();
+
+        $this->assertEqualsWithDelta(50, (float) $stock->shop_quantity, 0.001);
+        $this->assertEqualsWithDelta(120, (float) $stock->store_quantity, 0.001);
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'store',
+            'transaction_type' => 'STOCK_TAKE',
+            'quantity_change' => 36,
+            'quantity_after' => 120,
+        ]);
+    }
+
     public function test_store_stock_take_saves_and_applies_multiple_product_counts(): void
     {
         $products = Product::query()
@@ -346,7 +404,10 @@ class StockTakeBalanceTest extends TestCase
         ])->assertOk();
         $this->postJson("/api/v1/inventory/stock-take/{$session->id}/complete")->assertOk();
 
-        $stock->refresh();
+        $stock = CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->firstOrFail();
         $this->assertSame(10.0, (float) $stock->store_quantity);
         $this->assertSame(18.0, (float) $stock->shop_quantity);
 
@@ -358,7 +419,10 @@ class StockTakeBalanceTest extends TestCase
             'notes' => 'Stock flow reconciliation',
         ])->assertCreated();
 
-        $stock->refresh();
+        $stock = CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->firstOrFail();
         $this->assertSame(10.0, (float) $stock->store_quantity);
         $this->assertSame(16.0, (float) $stock->shop_quantity);
 

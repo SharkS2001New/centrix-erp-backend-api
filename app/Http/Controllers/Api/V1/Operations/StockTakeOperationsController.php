@@ -669,10 +669,24 @@ class StockTakeOperationsController extends Controller
                     Product::query()
                         ->where('organization_id', $orgId)
                         ->whereIn('product_code', $productCodes)
-                        ->get(['product_code', 'manage_stock', 'track_imei', 'last_cost_price']),
+                        ->get(['product_code', 'branch_id', 'manage_stock', 'track_imei', 'last_cost_price']),
                 );
             }
-            $products = $productRows->keyBy('product_code');
+            $sessionBranchId = (int) $lockedSession->branch_id;
+            $products = $productRows
+                ->groupBy('product_code')
+                ->map(function ($group) use ($sessionBranchId) {
+                    $managing = $group->filter(fn ($product) => (bool) $product->manage_stock);
+                    $pool = $managing->isNotEmpty() ? $managing : $group;
+
+                    return $pool->sortBy(function ($product) use ($sessionBranchId) {
+                        if ((int) $product->branch_id === $sessionBranchId) {
+                            return 0;
+                        }
+
+                        return $product->branch_id === null ? 1 : 2;
+                    })->first();
+                });
 
             $adjustedLines = collect();
 
@@ -693,10 +707,16 @@ class StockTakeOperationsController extends Controller
                     (string) $line->product_code,
                     (int) $lockedSession->branch_id,
                 );
+                $stockLocation = $this->normalizeStockLocation((string) $line->stock_location);
                 $liveQty = $this->stockOnHand(
                     (string) $line->product_code,
                     (int) $lockedSession->branch_id,
-                    (string) $line->stock_location,
+                    $stockLocation,
+                );
+                $otherLocationBefore = $this->stockOnHand(
+                    (string) $line->product_code,
+                    (int) $lockedSession->branch_id,
+                    $stockLocation === 'store' ? 'shop' : 'store',
                 );
                 if ($product->track_imei) {
                     $countedIds = collect((array) $line->counted_serial_unit_ids)
@@ -754,7 +774,7 @@ class StockTakeOperationsController extends Controller
                 $this->postStockLedger([
                     'branch_id' => $lockedSession->branch_id,
                     'product_code' => $line->product_code,
-                    'stock_location' => $line->stock_location,
+                    'stock_location' => $stockLocation,
                     'transaction_type' => 'STOCK_TAKE',
                     'reference_type' => 'stock_take_session',
                     'reference_id' => $lockedSession->id,
@@ -763,6 +783,13 @@ class StockTakeOperationsController extends Controller
                     'created_by' => $user->id,
                     'notes' => 'Stock take variance',
                 ], true);
+                $this->alignStockLocationBalance(
+                    (string) $line->product_code,
+                    (int) $lockedSession->branch_id,
+                    $stockLocation,
+                    (float) $line->counted_quantity,
+                    $otherLocationBefore,
+                );
 
                 $adjustedLines->push($line);
             }

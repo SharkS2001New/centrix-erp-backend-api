@@ -86,9 +86,19 @@ class StockTakeLineController extends BaseResourceController
             ->leftJoin('stock_take_sessions as sts', 'sts.id', '=', 'stock_take_lines.session_id')
             ->leftJoin('branches as b', 'b.id', '=', 'sts.branch_id')
             ->leftJoin('products as p', function ($join) {
-                $join->on('p.product_code', '=', 'stock_take_lines.product_code')
-                    ->on('p.organization_id', '=', 'b.organization_id')
-                    ->whereNull('p.deleted_at');
+                // One catalog row per code. A branch product and an organization
+                // product would otherwise duplicate the line and show a different
+                // carton size than the quantity that gets saved.
+                $join->whereRaw('p.id = (
+                    SELECT p2.id
+                    FROM products p2
+                    WHERE p2.product_code = stock_take_lines.product_code
+                      AND p2.organization_id = b.organization_id
+                      AND p2.deleted_at IS NULL
+                      AND (p2.branch_id = sts.branch_id OR p2.branch_id IS NULL)
+                    ORDER BY CASE WHEN p2.branch_id = sts.branch_id THEN 0 ELSE 1 END, p2.id
+                    LIMIT 1
+                )');
             })
             ->leftJoin('uoms as u', 'u.id', '=', 'p.unit_id')
             ->leftJoin('current_stock as cs', function ($join) {

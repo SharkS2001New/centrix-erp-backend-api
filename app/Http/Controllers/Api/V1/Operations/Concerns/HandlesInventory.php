@@ -29,6 +29,11 @@ trait HandlesInventory
     /** @var array<string, bool> */
     protected array $trackImeiCache = [];
 
+    protected function normalizeStockLocation(string $location): string
+    {
+        return strtolower(trim($location)) === 'store' ? 'store' : 'shop';
+    }
+
     protected function stockOnHand(string $productCode, int $branchId, string $location = 'shop'): float
     {
         $row = CurrentStock::where('product_code', $productCode)
@@ -39,7 +44,7 @@ trait HandlesInventory
             return 0.0;
         }
 
-        return $location === 'store'
+        return $this->normalizeStockLocation($location) === 'store'
             ? (float) $row->store_quantity
             : (float) $row->shop_quantity;
     }
@@ -81,7 +86,7 @@ trait HandlesInventory
     {
         $branchId = (int) $data['branch_id'];
         $productCode = (string) $data['product_code'];
-        $location = $data['stock_location'] ?? 'shop';
+        $location = $this->normalizeStockLocation((string) ($data['stock_location'] ?? 'shop'));
         $change = (float) $data['quantity_change'];
 
         if ($change == 0.0) {
@@ -105,6 +110,11 @@ trait HandlesInventory
 
             $before = $this->stockOnHand($productCode, $branchId, $location);
             $after = $before + $change;
+            $otherBefore = $this->stockOnHand(
+                $productCode,
+                $branchId,
+                $location === 'store' ? 'shop' : 'store',
+            );
 
             // Only block stock-out deductions. Restocks / returns (positive changes) must always
             // be allowed — even when on-hand is already negative from prior below-stock sales.
@@ -244,9 +254,16 @@ trait HandlesInventory
 
             // Keep current_stock in lockstep with quantity_after even when the DB
             // trigger is missing (schema expects trg_sync_stock AFTER INSERT).
+            // Then pin the chosen location to that balance and put the other
+            // location back if the trigger wrote the movement onto the wrong column.
             $this->applyLedgerBalanceToCurrentStock($productCode, $branchId, (string) $location, $after);
-
-            $this->syncProductStockTotals($productCode, $branchId);
+            $this->alignStockLocationBalance(
+                $productCode,
+                $branchId,
+                (string) $location,
+                $after,
+                $otherBefore,
+            );
 
             return $txn;
         };
@@ -294,6 +311,7 @@ trait HandlesInventory
         string $location,
         float $quantityAfter,
     ): void {
+        $location = $this->normalizeStockLocation($location);
         $column = $location === 'store' ? 'store_quantity' : 'shop_quantity';
 
         $updated = CurrentStock::query()
@@ -324,6 +342,65 @@ trait HandlesInventory
                     'last_updated' => now(),
                 ]);
         }
+    }
+
+    /**
+     * Stock take / receive / adjust must leave the chosen location at $expected
+     * and must not move the other location. Corrects a ledger trigger that
+     * applied the movement to shop when the count was for store, or the reverse.
+     */
+    protected function alignStockLocationBalance(
+        string $productCode,
+        int $branchId,
+        string $location,
+        float $expected,
+        float $otherLocationBefore,
+    ): void {
+        $location = $this->normalizeStockLocation($location);
+        $expected = round($expected, 4);
+        $otherLocationBefore = round($otherLocationBefore, 4);
+        $shop = $location === 'shop' ? $expected : $otherLocationBefore;
+        $store = $location === 'store' ? $expected : $otherLocationBefore;
+
+        $exists = CurrentStock::query()
+            ->where('product_code', $productCode)
+            ->where('branch_id', $branchId)
+            ->exists();
+
+        if ($exists) {
+            // Affected-row count is 0 when the balances are already correct.
+            // That must not fall through to an insert of the same primary key.
+            CurrentStock::query()
+                ->where('product_code', $productCode)
+                ->where('branch_id', $branchId)
+                ->update([
+                    'shop_quantity' => $shop,
+                    'store_quantity' => $store,
+                    'last_updated' => now(),
+                ]);
+            $this->syncProductStockTotals($productCode, $branchId);
+
+            return;
+        }
+
+        try {
+            CurrentStock::query()->insert([
+                'product_code' => $productCode,
+                'branch_id' => $branchId,
+                'shop_quantity' => $shop,
+                'store_quantity' => $store,
+            ]);
+        } catch (QueryException) {
+            CurrentStock::query()
+                ->where('product_code', $productCode)
+                ->where('branch_id', $branchId)
+                ->update([
+                    'shop_quantity' => $shop,
+                    'store_quantity' => $store,
+                    'last_updated' => now(),
+                ]);
+        }
+        $this->syncProductStockTotals($productCode, $branchId);
     }
 
     protected function reverseSaleStockDeductions(Sale $sale, User $user): void
