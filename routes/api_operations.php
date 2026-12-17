@@ -302,6 +302,7 @@ Route::middleware('auth:sanctum')->group(function () {
         ->group(function () {
             Route::get('branch-transfer/branches', [BranchStockTransferController::class, 'branches']);
             Route::post('branch-transfer', [BranchStockTransferController::class, 'store']);
+            Route::post('branch-transfer/bulk', [BranchStockTransferController::class, 'storeMany']);
         });
 
     Route::middleware(['erp.module:inventory', 'erp.permission:inventory.stock_take.create|inventory.manage'])

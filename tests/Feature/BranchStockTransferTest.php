@@ -25,18 +25,14 @@ class BranchStockTransferTest extends TestCase
         $user = User::where('username', 'admin')->firstOrFail();
         Sanctum::actingAs($user);
 
-        $branches = Branch::query()
-            ->where('organization_id', $user->organization_id)
-            ->orderBy('id')
-            ->limit(2)
-            ->get();
-
-        if ($branches->count() < 2) {
-            $this->markTestSkipped('Need at least two branches in demo data.');
-        }
-
-        $fromBranch = $branches[0];
-        $toBranch = $branches[1];
+        $fromBranch = Branch::query()->findOrFail($user->branch_id);
+        $toBranch = Branch::query()->create([
+            'organization_id' => $user->organization_id,
+            'branch_code' => 'MULTI'.substr(uniqid(), -6),
+            'branch_name' => 'Multi-transfer destination',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
         $product = Product::query()->firstOrFail();
         $productCode = $product->product_code;
 
@@ -87,6 +83,143 @@ class BranchStockTransferTest extends TestCase
             'reference_type' => 'branch_transfer',
             'reference_id' => $record->id,
         ]);
+    }
+
+    public function test_branch_stock_transfer_moves_multiple_products_atomically(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+
+        $fromBranch = Branch::query()->findOrFail($user->branch_id);
+        $toBranch = Branch::query()->create([
+            'organization_id' => $user->organization_id,
+            'branch_code' => 'MULTI'.substr(uniqid(), -6),
+            'branch_name' => 'Multi-transfer destination',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $productCodes = ['MULTITRANSFER-A-'.uniqid(), 'MULTITRANSFER-B-'.uniqid()];
+        foreach ($productCodes as $index => $productCode) {
+            Product::query()->create([
+                'product_code' => $productCode,
+                'product_name' => 'Multi-transfer item '.($index + 1),
+                'subcategory_id' => 1,
+                'unit_id' => 1,
+                'unit_price' => 10,
+                'discount_percentage' => 0,
+                'vat_id' => 1,
+                'organization_id' => $user->organization_id,
+                'branch_id' => $fromBranch->id,
+                'manage_stock' => true,
+            ]);
+            CurrentStock::updateOrCreate(
+                ['product_code' => $productCode, 'branch_id' => $fromBranch->id],
+                ['shop_quantity' => 0, 'store_quantity' => 10],
+            );
+            CurrentStock::updateOrCreate(
+                ['product_code' => $productCode, 'branch_id' => $toBranch->id],
+                ['shop_quantity' => 0, 'store_quantity' => 2],
+            );
+        }
+
+        $this->postJson('/api/v1/inventory/branch-transfer/bulk', [
+            'from_branch_id' => $fromBranch->id,
+            'to_branch_id' => $toBranch->id,
+            'from_location' => 'store',
+            'to_location' => 'store',
+            'notes' => 'Multi-item transfer test',
+            'items' => [
+                ['product_code' => $productCodes[0], 'quantity' => 3],
+                ['product_code' => $productCodes[1], 'quantity' => 4],
+            ],
+        ])->assertCreated()
+            ->assertJsonPath('transferred_items', 2)
+            ->assertJsonCount(2, 'data');
+
+        foreach ($productCodes as $index => $productCode) {
+            $quantity = $index === 0 ? 3 : 4;
+            $this->assertSame(
+                10.0 - $quantity,
+                (float) CurrentStock::query()
+                    ->where('product_code', $productCode)
+                    ->where('branch_id', $fromBranch->id)
+                    ->value('store_quantity'),
+            );
+            $this->assertSame(
+                2.0 + $quantity,
+                (float) CurrentStock::query()
+                    ->where('product_code', $productCode)
+                    ->where('branch_id', $toBranch->id)
+                    ->value('store_quantity'),
+            );
+            $this->assertDatabaseHas('branch_stock_transfers', [
+                'from_branch_id' => $fromBranch->id,
+                'to_branch_id' => $toBranch->id,
+                'product_code' => $productCode,
+                'quantity' => $quantity,
+            ]);
+        }
+    }
+
+    public function test_multi_item_branch_transfer_rolls_back_when_any_item_lacks_stock(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+
+        $fromBranch = Branch::query()->findOrFail($user->branch_id);
+        $toBranch = Branch::query()->create([
+            'organization_id' => $user->organization_id,
+            'branch_code' => 'ROLLBACK'.substr(uniqid(), -6),
+            'branch_name' => 'Multi-transfer rollback destination',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $productCodes = ['MULTIROLLBACK-A-'.uniqid(), 'MULTIROLLBACK-B-'.uniqid()];
+        foreach ($productCodes as $index => $productCode) {
+            Product::query()->create([
+                'product_code' => $productCode,
+                'product_name' => 'Multi-transfer rollback item '.($index + 1),
+                'subcategory_id' => 1,
+                'unit_id' => 1,
+                'unit_price' => 10,
+                'discount_percentage' => 0,
+                'vat_id' => 1,
+                'organization_id' => $user->organization_id,
+                'branch_id' => $fromBranch->id,
+                'manage_stock' => true,
+            ]);
+            CurrentStock::updateOrCreate(
+                ['product_code' => $productCode, 'branch_id' => $fromBranch->id],
+                ['shop_quantity' => 0, 'store_quantity' => $index === 0 ? 10 : 1],
+            );
+        }
+
+        $this->postJson('/api/v1/inventory/branch-transfer/bulk', [
+            'from_branch_id' => $fromBranch->id,
+            'to_branch_id' => $toBranch->id,
+            'from_location' => 'store',
+            'to_location' => 'store',
+            'items' => [
+                ['product_code' => $productCodes[0], 'quantity' => 3],
+                ['product_code' => $productCodes[1], 'quantity' => 2],
+            ],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['items']);
+
+        foreach ($productCodes as $index => $productCode) {
+            $this->assertSame(
+                $index === 0 ? 10.0 : 1.0,
+                (float) CurrentStock::query()
+                    ->where('product_code', $productCode)
+                    ->where('branch_id', $fromBranch->id)
+                    ->value('store_quantity'),
+            );
+            $this->assertDatabaseMissing('branch_stock_transfers', [
+                'from_branch_id' => $fromBranch->id,
+                'to_branch_id' => $toBranch->id,
+                'product_code' => $productCode,
+            ]);
+        }
     }
 
     public function test_transfer_create_permission_can_post_inter_branch_transfer(): void

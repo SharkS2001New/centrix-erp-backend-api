@@ -170,3 +170,28 @@ focused stock-take regressions were rerun: 2 passed, 17 assertions.
   `technical_detail` (stack trace) before changing completion behavior.
 - No code, stock, accounting records, or production infrastructure were
   changed.
+
+## 2026-12-17 follow-up — multi-item inter-branch transfers
+
+- The inter-branch transfer screen only staged one product and posted the
+  legacy single-product payload. The existing bulk product-move endpoint is not
+  suitable: it relocates all stock and reassigns product ownership.
+- Added `POST /api/v1/inventory/branch-transfer/bulk`, accepting a list of
+  product codes and base quantities with shared branch, location, and notes
+  fields. It validates products within the user's organization and posts all
+  lines in one database transaction; any failed line rolls the whole transfer
+  back. The original single-item route and response remain unchanged.
+- Updated the transfer form to stage multiple products, edit each line's
+  quantity, prevent duplicate products, and clear staged lines when the source
+  branch changes.
+
+### Verification
+
+- PHP lint, Pint on the new request, and `git diff --check` passed.
+- Legacy single-item and multi-item transfer tests passed (2 tests, 15
+  assertions). The rollback test initially skipped because its fixture relied
+  on a second seeded branch; after making that fixture self-contained, the
+  rollback test passed (1 test, 7 assertions).
+- Frontend ESLint and production build passed.
+- No production stock or database records were changed. No commit or push was
+  made.

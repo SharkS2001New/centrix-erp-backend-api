@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Operations;
 use App\Http\Controllers\Api\V1\Operations\Concerns\HandlesInventory;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Inventory\BranchStockTransferRequest;
+use App\Http\Requests\Inventory\BulkBranchStockTransferRequest;
 use App\Models\Branch;
 use App\Models\BranchStockTransfer;
 use App\Models\CurrentStock;
@@ -105,6 +106,98 @@ class BranchStockTransferController extends Controller
         ], InAppNotificationEvents::STOCK_TRANSFER);
 
         return response()->json($result, 201);
+    }
+
+    public function storeMany(BulkBranchStockTransferRequest $request)
+    {
+        $data = $request->validated();
+        $user = $request->user();
+        $organizationId = (int) ($user->organization_id ?? 0);
+        $items = collect($data['items'])
+            ->map(fn (array $item) => [
+                'product_code' => trim((string) $item['product_code']),
+                'quantity' => (float) $item['quantity'],
+            ])
+            ->values();
+        $productCodes = $items->pluck('product_code')->all();
+        if (count(array_unique($productCodes)) !== count($productCodes)) {
+            throw ValidationException::withMessages([
+                'items' => ['A product can only be added once to a transfer.'],
+            ]);
+        }
+
+        try {
+            $transfers = DB::transaction(function () use ($data, $items, $productCodes, $user, $organizationId) {
+                $branchCount = Branch::query()
+                    ->where('organization_id', $organizationId)
+                    ->whereIn('id', [(int) $data['from_branch_id'], (int) $data['to_branch_id']])
+                    ->where('is_active', true)
+                    ->count();
+                if ($branchCount !== 2) {
+                    throw ValidationException::withMessages([
+                        'to_branch_id' => ['Choose active source and destination branches in your organization.'],
+                    ]);
+                }
+
+                $products = Product::query()
+                    ->where('organization_id', $organizationId)
+                    ->whereIn('product_code', $productCodes)
+                    ->orderBy('product_code')
+                    ->lockForUpdate()
+                    ->get(['product_code']);
+                if ($products->count() !== count($productCodes)) {
+                    throw ValidationException::withMessages([
+                        'items' => ['One or more selected products are unavailable in your organization.'],
+                    ]);
+                }
+
+                $transfers = [];
+                foreach ($items as $item) {
+                    $transfers[] = $this->transferBetweenBranches([
+                        'from_branch_id' => (int) $data['from_branch_id'],
+                        'to_branch_id' => (int) $data['to_branch_id'],
+                        'product_code' => $item['product_code'],
+                        'quantity' => $item['quantity'],
+                        'from_location' => (string) $data['from_location'],
+                        'to_location' => (string) $data['to_location'],
+                        'notes' => $data['notes'] ?? null,
+                    ], $user);
+                }
+
+                return $transfers;
+            });
+        } catch (InvalidArgumentException $exception) {
+            throw ValidationException::withMessages([
+                'items' => [$exception->getMessage()],
+            ]);
+        }
+
+        foreach ($transfers as $transfer) {
+            app(OperationalAuditService::class)->logStockMovement($user, 'branch_transfer', [
+                'transfer_id' => (int) $transfer->id,
+                'product_code' => (string) $transfer->product_code,
+                'from_branch_id' => (int) $transfer->from_branch_id,
+                'to_branch_id' => (int) $transfer->to_branch_id,
+                'from_location' => (string) $transfer->from_location,
+                'to_location' => (string) $transfer->to_location,
+                'quantity' => (float) $transfer->quantity,
+            ]);
+        }
+
+        app(AdminNotificationService::class)->notifyPermission($user, 'inventory.manage', [
+            'type' => 'info',
+            'severity' => 'warning',
+            'title' => 'Branch stock transfer posted',
+            'message' => ($user->full_name ?: $user->username)
+                .' transferred '.count($transfers).' products between branches.',
+            'action_url' => '/inventory/transfers',
+        ], InAppNotificationEvents::STOCK_TRANSFER);
+
+        return response()->json([
+            'data' => $transfers,
+            'transferred_items' => count($transfers),
+            'message' => 'Stock transferred between branches.',
+        ], 201);
     }
 
     public function bulkMoveProducts(Request $request)
