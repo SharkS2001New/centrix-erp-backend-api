@@ -7,6 +7,7 @@ use App\Models\Product;
 use App\Services\Ai\AiSettingsResolver;
 use App\Services\Erp\AdvancedDataImportPageRegistry;
 use App\Services\Erp\CapabilityGate;
+use App\Services\Erp\IndustryRegistry;
 use App\Services\Erp\OrderWorkflowService;
 use App\Services\Sales\ClassicPosThemeSettings;
 use App\Services\Sales\PosCashRoundingSettings;
@@ -31,6 +32,37 @@ class OrganizationPlatformConfigService
     public function platformControlledSalesKeys(): array
     {
         return config('erp.platform_controlled.sales', []);
+    }
+
+    /**
+     * Percent above or below the current selling price. Null means no limit.
+     * A missing value stays at the 20% default.
+     */
+    public static function mobilePriceAdjustmentPercent(array $salesSettings): ?float
+    {
+        if (! array_key_exists('as_mobile_price_adjustment_percent', $salesSettings)) {
+            return 20.0;
+        }
+
+        return self::normalizeMobilePriceAdjustmentPercent(
+            $salesSettings['as_mobile_price_adjustment_percent'],
+        );
+    }
+
+    public static function normalizeMobilePriceAdjustmentPercent(mixed $value): ?float
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (! is_numeric($value)) {
+            return 20.0;
+        }
+        $percent = (float) $value;
+        if (! is_finite($percent) || $percent < 0) {
+            return 20.0;
+        }
+
+        return min(1000.0, $percent);
     }
 
     /** @return list<string> */
@@ -114,8 +146,20 @@ class OrganizationPlatformConfigService
         $currentSales = $gate->moduleSettings('sales');
         $currentSales['serialized_inventory_enabled'] = $gate->serializedInventoryEnabled();
         $nextSales = $currentSales;
+        $supportsSerializedInventory = IndustryRegistry::supportsSerializedInventory($org->deployment_profile);
 
         if (array_key_exists('serialized_inventory_enabled', $salesPlatform)
+            && filter_var($salesPlatform['serialized_inventory_enabled'], FILTER_VALIDATE_BOOLEAN)
+            && ! $supportsSerializedInventory) {
+            throw ValidationException::withMessages([
+                'sales_platform.serialized_inventory_enabled' => [
+                    'IMEI tracking is only available for Retail & Distribution organizations.',
+                ],
+            ]);
+        }
+
+        if ($supportsSerializedInventory
+            && array_key_exists('serialized_inventory_enabled', $salesPlatform)
             && ! filter_var($salesPlatform['serialized_inventory_enabled'], FILTER_VALIDATE_BOOLEAN)
             && Product::withTrashed()
                 ->where('organization_id', $org->id)
@@ -132,6 +176,12 @@ class OrganizationPlatformConfigService
             if (array_key_exists($key, $salesPlatform)) {
                 $nextSales[$key] = $salesPlatform[$key];
             }
+        }
+
+        if (array_key_exists('as_mobile_price_adjustment_percent', $salesPlatform)) {
+            $nextSales['as_mobile_price_adjustment_percent'] = self::normalizeMobilePriceAdjustmentPercent(
+                $salesPlatform['as_mobile_price_adjustment_percent'],
+            );
         }
 
         // Sold-order line items are mandatory for every organization.
@@ -751,6 +801,7 @@ class OrganizationPlatformConfigService
             'require_product_images' => false,
             'as_mobile_ask_quantity_on_add' => false,
             'as_mobile_allow_price_update' => false,
+            'as_mobile_price_adjustment_percent' => 20,
             'as_mobile_pos_mode' => 'modern',
             'as_mobile_legacy_pos_mode' => false,
             'as_mobile_show_order_items_by_line' => true,
@@ -914,6 +965,9 @@ class OrganizationPlatformConfigService
             'require_product_images' => (bool) ($sales['require_product_images'] ?? false),
             'as_mobile_ask_quantity_on_add' => (bool) ($sales['as_mobile_ask_quantity_on_add'] ?? false),
             'as_mobile_allow_price_update' => (bool) ($sales['as_mobile_allow_price_update'] ?? false),
+            'as_mobile_price_adjustment_percent' => array_key_exists('as_mobile_price_adjustment_percent', $customSales)
+                ? self::normalizeMobilePriceAdjustmentPercent($customSales['as_mobile_price_adjustment_percent'])
+                : 20,
             'as_mobile_pos_mode' => self::resolveAsMobilePosMode($sales),
             'as_mobile_legacy_pos_mode' => (bool) ($sales['as_mobile_legacy_pos_mode'] ?? false),
             'as_mobile_show_order_items_by_line' => true,

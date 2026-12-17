@@ -38,7 +38,8 @@ class CapabilityGate
 
     public function serializedInventoryEnabled(): bool
     {
-        if (! $this->organization) {
+        if (! $this->organization
+            || ! IndustryRegistry::supportsSerializedInventory($this->organization->deployment_profile)) {
             return false;
         }
 
@@ -1065,6 +1066,9 @@ class CapabilityGate
             'require_product_images' => (bool) ($this->moduleSettings('sales')['require_product_images'] ?? false),
             'as_mobile_ask_quantity_on_add' => (bool) ($this->moduleSettings('sales')['as_mobile_ask_quantity_on_add'] ?? false),
             'as_mobile_allow_price_update' => (bool) ($this->moduleSettings('sales')['as_mobile_allow_price_update'] ?? false),
+            'as_mobile_price_adjustment_percent' => \App\Services\OrganizationPlatformConfigService::mobilePriceAdjustmentPercent(
+                $this->moduleSettings('sales'),
+            ),
             'as_mobile_post_login_screen' => in_array(
                 (string) ($this->moduleSettings('sales')['as_mobile_post_login_screen'] ?? 'module_home'),
                 ['module_home', 'operations_dashboard'],

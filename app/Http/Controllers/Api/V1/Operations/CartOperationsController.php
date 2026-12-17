@@ -617,7 +617,7 @@ class CartOperationsController extends Controller
             'lines.*.serial_unit_id' => 'nullable|integer|min:1',
             'lines.*.unit_price' => 'nullable|numeric|min:0',
             'lines.*.display_unit_price' => 'nullable|numeric|min:0',
-            'lines.*.price_adjustment_multiplier' => 'nullable|numeric|between:0.8,1.2',
+            'lines.*.price_adjustment_multiplier' => 'nullable|numeric|gt:0',
             'lines.*.retail_quantity_unit' => 'nullable|in:small,middle,full',
             'lines.*.uom' => 'nullable|string|max:64',
             'lines.*.product_vat' => 'nullable|numeric|min:0',
@@ -3379,7 +3379,7 @@ class CartOperationsController extends Controller
     /**
      * Apply an explicitly requested AS Mobile price adjustment after calculating
      * the authoritative catalog price. The client can choose a multiplier only;
-     * the server owns both the reference price and the ±20% limit.
+     * the server owns both the reference price and the organization limit.
      *
      * @param  array<string, mixed>  $line
      * @param  array<string, mixed>  $salesSettings
@@ -3409,9 +3409,19 @@ class CartOperationsController extends Controller
         }
 
         $multiplier = (float) $line['price_adjustment_multiplier'];
-        if (! is_finite($multiplier) || $multiplier < 0.8 || $multiplier > 1.2) {
+        $percent = \App\Services\OrganizationPlatformConfigService::mobilePriceAdjustmentPercent($salesSettings);
+        if ($percent !== null) {
+            $low = 1 - ($percent / 100);
+            $high = 1 + ($percent / 100);
+            if (! is_finite($multiplier) || $multiplier < $low - 0.000001 || $multiplier > $high + 0.000001) {
+                $label = rtrim(rtrim(number_format($percent, 2, '.', ''), '0'), '.');
+                throw ValidationException::withMessages([
+                    'price_adjustment_multiplier' => ["Price must be within {$label}% of the current selling price."],
+                ]);
+            }
+        } elseif (! is_finite($multiplier) || $multiplier <= 0) {
             throw ValidationException::withMessages([
-                'price_adjustment_multiplier' => ['Price must be within 20% of the current selling price.'],
+                'price_adjustment_multiplier' => ['Enter a selling price greater than zero.'],
             ]);
         }
         if (abs($multiplier - 1) < 0.000001) {

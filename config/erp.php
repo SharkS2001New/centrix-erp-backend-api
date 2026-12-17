@@ -315,6 +315,7 @@ return [
             'enable_product_mixtures',
             'as_mobile_ask_quantity_on_add',
             'as_mobile_allow_price_update',
+            'as_mobile_price_adjustment_percent',
             'as_mobile_pos_mode',
             'as_mobile_legacy_pos_mode',
             'as_mobile_show_order_items_by_line',
@@ -678,6 +679,8 @@ return [
             // When true, AS mobile POS/Orders Add opens a quantity popup; off (default) adds qty 1 directly.
             'as_mobile_ask_quantity_on_add' => false,
             'as_mobile_allow_price_update' => false,
+            // 20 keeps today’s limit. Null, set by Platform Admin, means no limit.
+            'as_mobile_price_adjustment_percent' => 20,
             'as_mobile_legacy_pos_mode' => false,
             'as_mobile_pos_mode' => null,
             'as_mobile_show_order_items_by_line' => true,
