@@ -1364,6 +1364,10 @@ class MobileSalesService
             }
         }
 
+        $paymentCode = strtoupper(trim((string) ($sale->payment_method_code ?? '')));
+        $isCreditSale = (bool) $sale->is_credit_sale
+            || in_array($paymentCode, ['CREDIT', 'INVOICE', 'CREDIT_INVOICE'], true);
+
         return [
             'id' => $sale->id,
             'branch_id' => $sale->branch_id !== null ? (int) $sale->branch_id : null,
@@ -1387,6 +1391,9 @@ class MobileSalesService
             'status' => $sale->status,
             'status_name' => $labels[$sale->status] ?? ucfirst(str_replace('_', ' ', (string) $sale->status)),
             'payment_status' => $sale->payment_status,
+            'payment_method_code' => $sale->payment_method_code,
+            'is_credit_sale' => $isCreditSale,
+            'payment_method' => $isCreditSale ? 'Credit/Invoice' : ($sale->payment_method_code ?: null),
             'createdBy' => $viewer && (int) ($sale->cashier_id ?? 0) === (int) $viewer->id
                 ? (string) ($viewer->username ?? '')
                 : ($sale->cashier?->username ?? ''),
@@ -1414,6 +1421,8 @@ class MobileSalesService
             'sales.order_discount',
             'sales.status',
             'sales.payment_status',
+            'sales.payment_method_code',
+            'sales.is_credit_sale',
             'sales.channel',
             'sales.created_at',
             'sales.cashier_id',
