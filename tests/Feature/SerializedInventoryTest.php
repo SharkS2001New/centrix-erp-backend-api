@@ -10,10 +10,11 @@ use App\Models\Sale;
 use App\Models\StockTakeLine;
 use App\Models\StockTakeSession;
 use App\Models\User;
+use App\Services\Erp\CapabilityGate;
+use App\Services\Erp\PermissionMatrixService;
 use App\Services\Inventory\SerializedInventoryService;
 use App\Services\OrganizationPlatformConfigService;
 use App\Services\Sales\MobileSalesService;
-use App\Services\Erp\PermissionMatrixService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
@@ -290,6 +291,51 @@ class SerializedInventoryTest extends TestCase
                 ->where('branch_id', $this->branchId)
                 ->value('shop_quantity'),
         );
+    }
+
+    public function test_imei_tracking_is_unavailable_for_spa_industry(): void
+    {
+        $organization = $this->admin->organization;
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['serialized_inventory_enabled'] = true;
+        $organization->update([
+            'deployment_profile' => 'spa_kinyozi',
+            'module_settings' => $settings,
+        ]);
+        $this->admin->refresh();
+        Sanctum::actingAs($this->admin);
+
+        $this->assertFalse(
+            app(CapabilityGate::class)
+                ->forOrganization($organization->fresh())
+                ->serializedInventoryEnabled(),
+        );
+        $this->getJson('/api/v1/erp/capabilities')
+            ->assertOk()
+            ->assertJsonPath('module_settings.sales.serialized_inventory_enabled', false);
+
+        $code = 'SPA-IMEI-'.uniqid();
+        $this->postJson('/api/v1/products', [
+            'product_code' => $code,
+            'product_name' => 'Kinyozi service',
+            'subcategory_id' => $this->product->subcategory_id,
+            'unit_id' => $this->product->unit_id,
+            'vat_id' => $this->product->vat_id,
+            'unit_price' => 500,
+            'manage_stock' => true,
+            'track_imei' => true,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['track_imei']);
+
+        $this->assertDatabaseMissing('products', ['product_code' => $code]);
+
+        try {
+            app(OrganizationPlatformConfigService::class)
+                ->applySalesPlatformConfig($organization->fresh(), ['serialized_inventory_enabled' => true]);
+            $this->fail('Expected platform configuration to reject IMEI tracking for SPA organizations.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('sales_platform.serialized_inventory_enabled', $exception->errors());
+        }
     }
 
     public function test_shop_only_organization_can_only_register_serialized_units_in_shop(): void

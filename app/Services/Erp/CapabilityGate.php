@@ -38,8 +38,10 @@ class CapabilityGate
 
     public function serializedInventoryEnabled(): bool
     {
-        if (! $this->organization
-            || ! IndustryRegistry::supportsSerializedInventory($this->organization->deployment_profile)) {
+        if (
+            ! $this->organization
+            || IndustryRegistry::industryForProfile((string) $this->organization->deployment_profile) !== 'commerce'
+        ) {
             return false;
         }
 

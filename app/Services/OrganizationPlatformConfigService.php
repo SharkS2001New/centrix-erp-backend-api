@@ -160,7 +160,9 @@ class OrganizationPlatformConfigService
         $currentSales = $gate->moduleSettings('sales');
         $currentSales['serialized_inventory_enabled'] = $gate->serializedInventoryEnabled();
         $nextSales = $currentSales;
-        $supportsSerializedInventory = IndustryRegistry::supportsSerializedInventory($org->deployment_profile);
+        $supportsSerializedInventory = IndustryRegistry::industryForProfile(
+            (string) $org->deployment_profile,
+        ) === 'commerce';
 
         if (array_key_exists('serialized_inventory_enabled', $salesPlatform)
             && filter_var($salesPlatform['serialized_inventory_enabled'], FILTER_VALIDATE_BOOLEAN)

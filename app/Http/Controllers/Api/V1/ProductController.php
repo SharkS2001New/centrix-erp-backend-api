@@ -995,7 +995,7 @@ class ProductController extends BaseResourceController
         $data['track_imei'] = (bool) ($data['track_imei'] ?? false);
         if ($data['track_imei'] && ! $this->serializedInventoryEnabledForRequest($request)) {
             throw ValidationException::withMessages([
-                'track_imei' => ['IMEI tracking is not enabled for this organization. Ask a Platform Admin to enable serialized inventory.'],
+                'track_imei' => ['IMEI tracking is only available for Retail & Distribution organizations with serialized inventory enabled.'],
             ]);
         }
         if ($data['track_imei'] && (! $data['manage_stock'] || $amountEnabled)) {
@@ -1137,7 +1137,7 @@ class ProductController extends BaseResourceController
             $requestedTracking = (bool) $data['track_imei'];
             if ($requestedTracking && ! $this->serializedInventoryEnabledForRequest($request)) {
                 throw ValidationException::withMessages([
-                    'track_imei' => ['IMEI tracking is not enabled for this organization. Ask a Platform Admin to enable serialized inventory.'],
+                    'track_imei' => ['IMEI tracking is only available for Retail & Distribution organizations with serialized inventory enabled.'],
                 ]);
             }
             if ($requestedTracking !== (bool) $model->track_imei) {

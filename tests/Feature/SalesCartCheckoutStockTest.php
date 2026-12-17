@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\Api\V1\Operations\CartOperationsController;
 use App\Http\Middleware\EnsureOrganizationLicenseActive;
 use App\Models\CartLine;
 use App\Models\CurrentStock;
@@ -13,12 +14,14 @@ use App\Models\Product;
 use App\Models\RetailPackageSetting;
 use App\Models\Role;
 use App\Models\Sale;
+use App\Models\Spa\SpaService;
 use App\Models\StockReservation;
 use App\Models\Uom;
 use App\Models\User;
 use App\Services\Sales\MobileSalesService;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
+use ReflectionMethod;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
 
@@ -63,6 +66,40 @@ class SalesCartCheckoutStockTest extends TestCase
         ]);
 
         $this->assertEquals($before - 5, $this->availableShop());
+    }
+
+    public function test_spa_service_products_have_uom_defaults_and_do_not_track_imei(): void
+    {
+        $organization = $this->user->organization;
+        $organization->update(['deployment_profile' => 'spa_kinyozi']);
+        Uom::query()
+            ->where('organization_id', $this->user->organization_id)
+            ->update(['is_active' => false]);
+
+        $service = SpaService::query()->create([
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'name' => 'Kinyozi service ' . uniqid(),
+            'price' => 500,
+            'active' => true,
+        ]);
+
+        $controller = app(CartOperationsController::class);
+        $method = new ReflectionMethod($controller, 'ensureSpaServiceProducts');
+        $method->invoke(
+            $controller,
+            (int) $this->user->organization_id,
+            ['svc-'.$service->id],
+            (int) $this->user->branch_id,
+            (int) $this->user->id,
+        );
+
+        $product = Product::query()->where('product_code', 'svc-'.$service->id)->firstOrFail();
+        $this->assertNotNull($product->unit_id);
+        $this->assertNotNull($product->vat_id);
+        $this->assertNotNull($product->subcategory_id);
+        $this->assertFalse((bool) $product->track_imei);
+        $this->assertFalse((bool) $product->track_batch_expiry);
     }
 
     public function test_selected_retail_package_quantity_is_converted_for_stock_and_preserved_on_sale(): void
