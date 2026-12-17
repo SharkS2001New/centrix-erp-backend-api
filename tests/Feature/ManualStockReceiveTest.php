@@ -28,6 +28,16 @@ class ManualStockReceiveTest extends TestCase
 
     public function test_manual_receive_allows_multiple_products_on_one_receipt_ref(): void
     {
+        $organization = Organization::query()->findOrFail($this->user->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['allow_sell_from_shop'] = true;
+        $settings['sales']['allow_sell_from_store'] = true;
+        $settings['sales']['retail_shop_wholesale_store_stock'] = true;
+        $organization->update([
+            'deployment_profile' => 'wholesale_retail',
+            'module_settings' => $settings,
+        ]);
+
         $products = Product::query()->limit(2)->get();
         $this->assertGreaterThanOrEqual(2, $products->count(), 'Need at least two products in demo data');
 

@@ -51,6 +51,39 @@ class StockAdjustTest extends TestCase
         $this->assertEquals($before + 6, $this->onHandShop());
     }
 
+    public function test_store_adjustment_changes_store_and_leaves_shop_unchanged(): void
+    {
+        $organization = Organization::query()->findOrFail($this->user->organization_id);
+        $settings = is_array($organization->module_settings) ? $organization->module_settings : [];
+        $settings['sales']['allow_sell_from_shop'] = true;
+        $settings['sales']['allow_sell_from_store'] = true;
+        $settings['sales']['retail_shop_wholesale_store_stock'] = true;
+        $organization->update([
+            'deployment_profile' => 'wholesale_retail',
+            'module_settings' => $settings,
+        ]);
+
+        CurrentStock::query()->updateOrCreate(
+            ['product_code' => $this->productCode, 'branch_id' => $this->user->branch_id],
+            ['shop_quantity' => 11, 'store_quantity' => 4],
+        );
+
+        $this->postJson('/api/v1/inventory/adjust', [
+            'branch_id' => $this->user->branch_id,
+            'product_code' => $this->productCode,
+            'stock_location' => 'store',
+            'quantity_change' => 6,
+            'notes' => 'Store count correction',
+        ])->assertCreated();
+
+        $stock = CurrentStock::query()
+            ->where('product_code', $this->productCode)
+            ->where('branch_id', $this->user->branch_id)
+            ->firstOrFail();
+        $this->assertEquals(11.0, (float) $stock->shop_quantity);
+        $this->assertEquals(10.0, (float) $stock->store_quantity);
+    }
+
     public function test_negative_adjustment_decreases_shop_stock(): void
     {
         $before = $this->onHandShop();

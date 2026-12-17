@@ -468,87 +468,176 @@ class StockTakeOperationsController extends Controller
 
     public function resetStockTakeStocksSync(StockTakeSession $session, User $user): array
     {
-        return DB::transaction(function () use ($session, $user) {
-            $lockedSession = StockTakeSession::query()
-                ->where('id', $session->id)
-                ->lockForUpdate()
-                ->firstOrFail();
+        $session->refresh();
+        if ($session->status === 'completed') {
+            throw new InvalidArgumentException('Session already completed.');
+        }
 
-            if ($lockedSession->status === 'completed') {
-                throw new InvalidArgumentException('Session already completed.');
+        // Refuse IMEI stock before any line is zeroed, so a large reset does
+        // not leave the first batches at zero and the rest untouched.
+        $this->assertStockTakeResetHasNoImeiOnHand($session, $user);
+
+        $lineIds = StockTakeLine::query()
+            ->where('session_id', $session->id)
+            ->orderBy('id')
+            ->pluck('id');
+
+        $linesUpdated = 0;
+        $ledgerPosts = 0;
+        foreach ($lineIds->chunk(20) as $chunk) {
+            $result = $this->runInventoryDeadlockSafe(function () use ($session, $user, $chunk) {
+                return $this->resetStockTakeLines($session, $user, $chunk->all());
+            });
+            $linesUpdated += (int) ($result['lines_updated'] ?? 0);
+            $ledgerPosts += (int) ($result['ledger_adjustments'] ?? 0);
+        }
+
+        return [
+            'session_id' => $session->id,
+            'lines_updated' => $linesUpdated,
+            'ledger_adjustments' => $ledgerPosts,
+        ];
+    }
+
+    private function assertStockTakeResetHasNoImeiOnHand(StockTakeSession $session, User $user): void
+    {
+        $orgId = (int) ($user->organization_id
+            ?? DB::table('branches')->where('id', $session->branch_id)->value('organization_id'));
+        $lines = StockTakeLine::query()
+            ->where('session_id', $session->id)
+            ->get(['product_code', 'stock_location']);
+        if ($lines->isEmpty()) {
+            return;
+        }
+
+        $imeiCodes = Product::query()
+            ->where('organization_id', $orgId)
+            ->whereIn('product_code', $lines->pluck('product_code')->unique()->values())
+            ->where('track_imei', true)
+            ->pluck('product_code')
+            ->map(fn ($code) => (string) $code)
+            ->all();
+        $imeiLookup = array_fill_keys($imeiCodes, true);
+
+        foreach ($lines as $line) {
+            if (! isset($imeiLookup[(string) $line->product_code])) {
+                continue;
             }
-
-            $lines = StockTakeLine::query()
-                ->where('session_id', $lockedSession->id)
-                ->lockForUpdate()
-                ->get();
-
-            $orgId = (int) ($user->organization_id
-                ?? DB::table('branches')->where('id', $lockedSession->branch_id)->value('organization_id'));
-
-            $ledgerPosts = 0;
-            $linesUpdated = 0;
-
-            foreach ($lines as $line) {
-                $product = Product::query()
-                    ->where('organization_id', $orgId)
-                    ->where('product_code', $line->product_code)
-                    ->first(['manage_stock', 'track_imei']);
-                if (! $product || ! $product->manage_stock) {
-                    continue;
-                }
-
-                $this->lockCurrentStockForUpdate(
-                    (string) $line->product_code,
-                    (int) $lockedSession->branch_id,
+            $liveQty = $this->stockOnHand(
+                (string) $line->product_code,
+                (int) $session->branch_id,
+                (string) $line->stock_location,
+            );
+            if (abs($liveQty) >= 0.0001) {
+                throw new InvalidArgumentException(
+                    'IMEI-tracked stock cannot be reset to zero. Count the devices and explicitly mark missing units lost or damaged.',
                 );
-                $liveQty = $this->stockOnHand(
-                    (string) $line->product_code,
-                    (int) $lockedSession->branch_id,
-                    (string) $line->stock_location,
-                );
+            }
+        }
+    }
 
-                if (abs($liveQty) >= 0.0001) {
-                    if ($product->track_imei) {
-                        throw new InvalidArgumentException(
-                            'IMEI-tracked stock cannot be reset to zero. Count the devices and explicitly mark missing units lost or damaged.',
-                        );
+    /**
+     * @param  list<int>  $lineIds
+     * @return array{lines_updated: int, ledger_adjustments: int}
+     */
+    private function resetStockTakeLines(StockTakeSession $session, User $user, array $lineIds): array
+    {
+        if ($lineIds === []) {
+            return ['lines_updated' => 0, 'ledger_adjustments' => 0];
+        }
+
+        $lockedSession = StockTakeSession::query()
+            ->where('id', $session->id)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        if ($lockedSession->status === 'completed') {
+            throw new InvalidArgumentException('Session already completed.');
+        }
+
+        $lines = StockTakeLine::query()
+            ->where('session_id', $lockedSession->id)
+            ->whereIn('id', $lineIds)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        $orgId = (int) ($user->organization_id
+            ?? DB::table('branches')->where('id', $lockedSession->branch_id)->value('organization_id'));
+        $products = Product::query()
+            ->where('organization_id', $orgId)
+            ->whereIn('product_code', $lines->pluck('product_code')->unique()->values())
+            ->get(['product_code', 'branch_id', 'manage_stock', 'track_imei', 'last_cost_price'])
+            ->groupBy('product_code')
+            ->map(function ($group) use ($lockedSession) {
+                $sessionBranchId = (int) $lockedSession->branch_id;
+                $managing = $group->filter(fn ($product) => (bool) $product->manage_stock);
+                $pool = $managing->isNotEmpty() ? $managing : $group;
+
+                return $pool->sortBy(function ($product) use ($sessionBranchId) {
+                    if ((int) $product->branch_id === $sessionBranchId) {
+                        return 0;
                     }
-                    $unitCost = max(0, (float) (Product::query()
-                        ->where('organization_id', $orgId)
-                        ->where('product_code', $line->product_code)
-                        ->value('last_cost_price') ?? 0));
 
-                    $this->postStockLedger([
-                        'branch_id' => $lockedSession->branch_id,
-                        'product_code' => $line->product_code,
-                        'stock_location' => $line->stock_location,
-                        'transaction_type' => 'STOCK_TAKE',
-                        'reference_type' => 'stock_take_session',
-                        'reference_id' => $lockedSession->id,
-                        'quantity_change' => -$liveQty,
-                        'unit_cost' => $unitCost > 0 ? $unitCost : null,
-                        'created_by' => $user->id,
-                        'notes' => 'Stock take reset to zero',
-                    ], true);
-                    $ledgerPosts++;
-                }
+                    return $product->branch_id === null ? 1 : 2;
+                })->first();
+            });
 
-                $line->update([
-                    'system_quantity' => 0,
-                    'counted_quantity' => 0,
-                    'is_counted' => false,
-                    'counted_serial_unit_ids' => null,
-                ]);
-                $linesUpdated++;
+        $ledgerPosts = 0;
+        $linesUpdated = 0;
+
+        foreach ($lines as $line) {
+            $product = $products->get($line->product_code);
+            if (! $product || ! $product->manage_stock) {
+                continue;
             }
 
-            return [
-                'session_id' => $lockedSession->id,
-                'lines_updated' => $linesUpdated,
-                'ledger_adjustments' => $ledgerPosts,
-            ];
-        });
+            $this->lockCurrentStockForUpdate(
+                (string) $line->product_code,
+                (int) $lockedSession->branch_id,
+            );
+            $liveQty = $this->stockOnHand(
+                (string) $line->product_code,
+                (int) $lockedSession->branch_id,
+                (string) $line->stock_location,
+            );
+
+            if (abs($liveQty) >= 0.0001) {
+                if ($product->track_imei) {
+                    throw new InvalidArgumentException(
+                        'IMEI-tracked stock cannot be reset to zero. Count the devices and explicitly mark missing units lost or damaged.',
+                    );
+                }
+                $unitCost = max(0, (float) ($product->last_cost_price ?? 0));
+
+                $this->postStockLedger([
+                    'branch_id' => $lockedSession->branch_id,
+                    'product_code' => $line->product_code,
+                    'stock_location' => $line->stock_location,
+                    'transaction_type' => 'STOCK_TAKE',
+                    'reference_type' => 'stock_take_session',
+                    'reference_id' => $lockedSession->id,
+                    'quantity_change' => -$liveQty,
+                    'unit_cost' => $unitCost > 0 ? $unitCost : null,
+                    'created_by' => $user->id,
+                    'notes' => 'Stock take reset to zero',
+                ], true);
+                $ledgerPosts++;
+            }
+
+            $line->update([
+                'system_quantity' => 0,
+                'counted_quantity' => 0,
+                'is_counted' => false,
+                'counted_serial_unit_ids' => null,
+            ]);
+            $linesUpdated++;
+        }
+
+        return [
+            'lines_updated' => $linesUpdated,
+            'ledger_adjustments' => $ledgerPosts,
+        ];
     }
 
     /**

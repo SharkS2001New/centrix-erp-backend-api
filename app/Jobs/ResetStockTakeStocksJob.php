@@ -18,6 +18,11 @@ class ResetStockTakeStocksJob implements ShouldQueue
 
     public int $timeout = 1800;
 
+    public int $tries = 3;
+
+    /** @var list<int> */
+    public array $backoff = [15, 60];
+
     public function __construct(
         public string $taskId,
     ) {}

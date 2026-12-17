@@ -184,6 +184,11 @@ class StockTakeLineController extends BaseResourceController
                 ->pluck('imei', 'unit_id');
 
         foreach ($lines as $line) {
+            $line->sell_by_amount = (bool) $line->sell_by_amount;
+            $line->track_imei = (bool) $line->track_imei;
+            if ($line->uses_small_packaging !== null) {
+                $line->uses_small_packaging = (bool) $line->uses_small_packaging;
+            }
             $line->counted_serial_imeis = collect((array) ($line->counted_serial_unit_ids ?? []))
                 ->map(fn ($id) => $primaryImeis->get((int) $id))
                 ->filter()
