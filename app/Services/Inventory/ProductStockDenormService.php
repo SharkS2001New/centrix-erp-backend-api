@@ -10,9 +10,6 @@ use Illuminate\Support\Facades\DB;
  */
 class ProductStockDenormService
 {
-    /** @var array<int, int> */
-    protected static array $branchCountByOrg = [];
-
     public function syncFromCurrentStock(string $productCode, int $branchId): void
     {
         $row = DB::table('current_stock')
@@ -29,29 +26,37 @@ class ProductStockDenormService
             return;
         }
 
-        if (! array_key_exists($orgId, self::$branchCountByOrg)) {
-            self::$branchCountByOrg[$orgId] = (int) DB::table('branches')
-                ->where('organization_id', $orgId)
-                ->count();
-        }
-        $branchCount = self::$branchCountByOrg[$orgId];
+        $shop = (float) $row->shop_quantity;
+        $store = (float) $row->store_quantity;
 
-        $query = Product::query()
+        // The branch catalogue row mirrors this branch only.
+        Product::query()
             ->where('organization_id', $orgId)
-            ->where('product_code', $productCode);
+            ->where('product_code', $productCode)
+            ->where('branch_id', $branchId)
+            ->update([
+                'stock_in_shop' => $shop,
+                'stock_in_store' => $store,
+            ]);
 
-        if ($branchCount > 1) {
-            // Multi-branch: only branch-scoped catalog rows mirror branch stock.
-            $query->where('branch_id', $branchId);
-        } else {
-            $query->where(function ($q) use ($branchId) {
-                $q->whereNull('branch_id')->orWhere('branch_id', $branchId);
-            });
-        }
+        // The products list with no branch selected reads the organization row.
+        // That row is the total on-hand, so a store receipt or stock take is
+        // visible there and not only on the stock-take sheet.
+        $totals = DB::table('current_stock')
+            ->join('branches', 'branches.id', '=', 'current_stock.branch_id')
+            ->where('branches.organization_id', $orgId)
+            ->where('current_stock.product_code', $productCode)
+            ->selectRaw('COALESCE(SUM(current_stock.shop_quantity), 0) as shop_quantity')
+            ->selectRaw('COALESCE(SUM(current_stock.store_quantity), 0) as store_quantity')
+            ->first();
 
-        $query->update([
-            'stock_in_shop' => $row->shop_quantity,
-            'stock_in_store' => $row->store_quantity,
-        ]);
+        Product::query()
+            ->where('organization_id', $orgId)
+            ->where('product_code', $productCode)
+            ->whereNull('branch_id')
+            ->update([
+                'stock_in_shop' => (float) ($totals->shop_quantity ?? $shop),
+                'stock_in_store' => (float) ($totals->store_quantity ?? $store),
+            ]);
     }
 }

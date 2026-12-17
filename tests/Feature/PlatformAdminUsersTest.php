@@ -40,6 +40,13 @@ class PlatformAdminUsersTest extends TestCase
         config(['erp.platform_require_two_factor' => true]);
         $this->actingAsPlatformOwner();
 
+        $this->getJson('/api/v1/admin/platform-admins/permission-catalog')
+            ->assertOk()
+            ->assertJsonFragment([
+                'code' => PlatformAdminPermissions::BLOGS,
+                'label' => 'Platform blogs',
+            ]);
+
         $res = $this->postJson('/api/v1/admin/platform-admins', [
             'username' => 'ops.admin',
             'email' => 'ops.admin@example.test',
@@ -48,6 +55,7 @@ class PlatformAdminUsersTest extends TestCase
             'password_confirmation' => 'Password1!',
             'platform_permissions' => [
                 PlatformAdminPermissions::OPERATIONS,
+                PlatformAdminPermissions::BLOGS,
                 PlatformAdminPermissions::ADMINS,
             ],
         ]);
@@ -61,7 +69,11 @@ class PlatformAdminUsersTest extends TestCase
         $this->assertSame(strtoupper($created->username), strtoupper((string) data_get($res->json(), 'data.username')));
         $this->assertTrue((bool) $created->is_super_admin);
         $this->assertSame(
-            [PlatformAdminPermissions::OPERATIONS, PlatformAdminPermissions::ADMINS],
+            [
+                PlatformAdminPermissions::OPERATIONS,
+                PlatformAdminPermissions::BLOGS,
+                PlatformAdminPermissions::ADMINS,
+            ],
             $created->platform_permissions,
         );
     }

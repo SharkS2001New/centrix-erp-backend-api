@@ -749,9 +749,13 @@ class StockTakeOperationsController extends Controller
         // stock row until the end, then a sale deadlocks it and the queue rolls
         // the whole count back. Commit in small batches; a retry is safe because
         // a line already at the counted balance has no variance left to post.
+        // Shop lines first. Each shop alignment restores the store balance it
+        // read, which is still the receipt. Store counts run after that and
+        // are the last write, so a shop line cannot put the store back.
         $lineIds = StockTakeLine::query()
             ->where('session_id', $session->id)
             ->where('is_counted', true)
+            ->orderByRaw("CASE WHEN stock_location = 'store' THEN 1 ELSE 0 END")
             ->orderBy('id')
             ->pluck('id');
 
@@ -760,6 +764,12 @@ class StockTakeOperationsController extends Controller
                 $this->applyCountedStockTakeLines($session, $user, $chunk->all());
             });
         }
+
+        // A shop alignment can restore the store to the balance it read before
+        // the store count. Pin each counted location on its own, then copy
+        // that on-hand figure onto the product so the catalogue matches the
+        // closed stock take.
+        $this->pinCountedStockTakeBalances($session);
 
         return $this->runInventoryDeadlockSafe(function () use ($session, $user) {
             $lockedSession = StockTakeSession::query()
@@ -785,6 +795,29 @@ class StockTakeOperationsController extends Controller
 
             return $lockedSession->fresh();
         });
+    }
+
+    private function pinCountedStockTakeBalances(StockTakeSession $session): void
+    {
+        $lines = StockTakeLine::query()
+            ->where('session_id', $session->id)
+            ->where('is_counted', true)
+            ->whereNull('counted_serial_unit_ids')
+            ->orderBy('id')
+            ->get(['id', 'product_code', 'stock_location', 'counted_quantity']);
+
+        foreach ($lines->chunk(20) as $chunk) {
+            $this->runInventoryDeadlockSafe(function () use ($session, $chunk) {
+                foreach ($chunk as $line) {
+                    $this->pinStockLocationQuantity(
+                        (string) $line->product_code,
+                        (int) $session->branch_id,
+                        (string) $line->stock_location,
+                        (float) $line->counted_quantity,
+                    );
+                }
+            });
+        }
     }
 
     /**

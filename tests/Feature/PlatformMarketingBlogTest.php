@@ -15,6 +15,27 @@ class PlatformMarketingBlogTest extends TestCase
 {
     use RefreshesErpDatabase;
 
+    public function test_blogs_permission_is_independent_and_legacy_billing_access_is_preserved(): void
+    {
+        config(['erp.platform_require_two_factor' => false]);
+        $admin = User::where('username', 'superadmin')->firstOrFail();
+        $admin->forceFill([
+            'platform_permissions' => [\App\Services\Platform\PlatformAdminPermissions::BLOGS],
+        ])->save();
+        Sanctum::actingAs($admin->fresh());
+
+        $this->getJson('/api/v1/admin/marketing-blogs')->assertOk();
+        $this->getJson('/api/v1/admin/platform-plans')
+            ->assertForbidden()
+            ->assertJsonPath('required_permission', 'billing');
+
+        $admin->forceFill([
+            'platform_permissions' => [\App\Services\Platform\PlatformAdminPermissions::BILLING],
+        ])->save();
+        Sanctum::actingAs($admin->fresh());
+        $this->getJson('/api/v1/admin/marketing-blogs')->assertOk();
+    }
+
     public function test_html_sanitizer_strips_scripts_and_keeps_images(): void
     {
         $html = '<p>Hello</p><script>alert(1)</script><img src="https://example.com/a.jpg" alt="x" onerror="alert(1)"><a href="javascript:alert(1)">bad</a>';

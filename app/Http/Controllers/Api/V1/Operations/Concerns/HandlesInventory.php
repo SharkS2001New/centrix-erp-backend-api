@@ -403,6 +403,46 @@ trait HandlesInventory
         $this->syncProductStockTotals($productCode, $branchId);
     }
 
+    /**
+     * Set one location to an absolute quantity and copy both locations onto
+     * the product catalogue. Does not rewrite the other location.
+     */
+    protected function pinStockLocationQuantity(
+        string $productCode,
+        int $branchId,
+        string $location,
+        float $expected,
+    ): void {
+        $location = $this->normalizeStockLocation($location);
+        $column = $location === 'store' ? 'store_quantity' : 'shop_quantity';
+        $expected = round($expected, 4);
+
+        $this->lockCurrentStockForUpdate($productCode, $branchId);
+        $exists = CurrentStock::query()
+            ->where('product_code', $productCode)
+            ->where('branch_id', $branchId)
+            ->exists();
+
+        if ($exists) {
+            CurrentStock::query()
+                ->where('product_code', $productCode)
+                ->where('branch_id', $branchId)
+                ->update([
+                    $column => $expected,
+                    'last_updated' => now(),
+                ]);
+        } else {
+            CurrentStock::query()->insert([
+                'product_code' => $productCode,
+                'branch_id' => $branchId,
+                'shop_quantity' => $location === 'shop' ? $expected : 0,
+                'store_quantity' => $location === 'store' ? $expected : 0,
+            ]);
+        }
+
+        $this->syncProductStockTotals($productCode, $branchId);
+    }
+
     protected function reverseSaleStockDeductions(Sale $sale, User $user): void
     {
         if (! $sale->stock_balanced) {

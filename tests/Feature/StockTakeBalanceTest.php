@@ -715,4 +715,136 @@ class StockTakeBalanceTest extends TestCase
             'quantity_change' => -3,
         ]);
     }
+
+    public function test_both_locations_reset_then_store_receipt_then_complete_sets_each_count(): void
+    {
+        $organization = Organization::query()->findOrFail($this->user->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['allow_sell_from_shop'] = true;
+        $settings['sales']['allow_sell_from_store'] = true;
+        $settings['sales']['retail_shop_wholesale_store_stock'] = true;
+        $organization->update([
+            'deployment_profile' => 'wholesale_retail',
+            'module_settings' => $settings,
+        ]);
+
+        $this->product->update([
+            'manage_stock' => true,
+            'track_imei' => false,
+            'branch_id' => $this->user->branch_id,
+        ]);
+        CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->update(['shop_quantity' => 0, 'store_quantity' => 0]);
+        CurrentStock::query()->updateOrCreate(
+            ['product_code' => $this->product->product_code, 'branch_id' => $this->user->branch_id],
+            ['shop_quantity' => 20, 'store_quantity' => 15],
+        );
+
+        $session = StockTakeSession::create([
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'session_code' => 'ST-BOTH-'.uniqid(),
+            'status' => 'in_progress',
+            'stock_location' => 'both',
+            'started_by' => $this->user->id,
+        ]);
+        // Store line is inserted first so it is applied before the shop line.
+        // A later shop alignment must not put the store back to the receipt.
+        $storeLine = StockTakeLine::create([
+            'session_id' => $session->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'store',
+            'system_quantity' => 15,
+            'counted_quantity' => 15,
+            'is_counted' => false,
+        ]);
+        $shopLine = StockTakeLine::create([
+            'session_id' => $session->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'system_quantity' => 20,
+            'counted_quantity' => 20,
+            'is_counted' => false,
+        ]);
+
+        app(StockTakeOperationsController::class)->resetStockTakeStocksSync($session, $this->user);
+
+        $stock = CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->firstOrFail();
+        $this->assertEqualsWithDelta(0, (float) $stock->shop_quantity, 0.001);
+        $this->assertEqualsWithDelta(0, (float) $stock->store_quantity, 0.001);
+
+        $this->postJson('/api/v1/inventory/receive', [
+            'product_code' => $this->product->product_code,
+            'branch_id' => $this->user->branch_id,
+            'units_received' => 12,
+            'cost_price' => 40,
+            'stock_location' => 'store',
+            'invoice_number' => 'GRN-ST-STORE-'.uniqid(),
+        ])->assertCreated();
+
+        $stock = CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->firstOrFail();
+        $this->assertEqualsWithDelta(0, (float) $stock->shop_quantity, 0.001);
+        $this->assertEqualsWithDelta(12, (float) $stock->store_quantity, 0.001);
+        $this->assertEqualsWithDelta(12, (float) $this->product->fresh()->stock_in_store, 0.001);
+
+        $this->getJson('/api/v1/stock-take-lines?'.http_build_query([
+            'filter' => ['session_id' => $session->id],
+            'per_page' => 1,
+        ]))
+            ->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonCount(2, 'data');
+
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/save-counts", [
+            'lines' => [
+                ['id' => $shopLine->id, 'counted_quantity' => 4],
+                ['id' => $storeLine->id, 'counted_quantity' => 9],
+            ],
+        ])->assertOk()->assertJsonPath('updated', 2);
+
+        $this->postJson("/api/v1/inventory/stock-take/{$session->id}/complete")->assertOk();
+
+        $stock = CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->user->branch_id)
+            ->firstOrFail();
+        $this->assertEqualsWithDelta(4, (float) $stock->shop_quantity, 0.001);
+        $this->assertEqualsWithDelta(9, (float) $stock->store_quantity, 0.001);
+        $this->assertEqualsWithDelta(4, (float) $this->product->fresh()->stock_in_shop, 0.001);
+        $this->assertEqualsWithDelta(9, (float) $this->product->fresh()->stock_in_store, 0.001);
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $this->product->product_code,
+            'branch_id' => $this->user->branch_id,
+            'stock_location' => 'store',
+            'transaction_type' => 'STOCK_TAKE',
+            'reference_type' => 'stock_take_session',
+            'reference_id' => $session->id,
+            'notes' => 'Stock take variance',
+            'quantity_after' => 9,
+        ]);
+
+        $this->postJson('/api/v1/inventory/receive', [
+            'product_code' => $this->product->product_code,
+            'branch_id' => $this->user->branch_id,
+            'units_received' => 2,
+            'cost_price' => 40,
+            'stock_location' => 'store',
+            'invoice_number' => 'GRN-ST-CLOSED-'.uniqid(),
+        ])->assertCreated();
+
+        $closedSessionLines = $this->getJson('/api/v1/stock-take-lines?'.http_build_query([
+            'filter' => ['session_id' => $session->id],
+            'per_page' => 1,
+        ]))->assertOk()->json('data');
+        $closedStoreLine = collect($closedSessionLines)->firstWhere('id', $storeLine->id);
+        $this->assertEqualsWithDelta(11, (float) data_get($closedStoreLine, 'live_quantity'), 0.001);
+        $this->assertEqualsWithDelta(11, (float) $this->product->fresh()->stock_in_store, 0.001);
+    }
 }

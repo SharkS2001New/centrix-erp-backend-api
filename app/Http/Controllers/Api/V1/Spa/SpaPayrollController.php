@@ -7,6 +7,7 @@ use App\Models\Employee;
 use App\Models\EmployeeCashAdvance;
 use App\Models\EmployeeDeduction;
 use App\Models\PayPeriod;
+use App\Models\PayrollLine;
 use App\Models\PayrollRun;
 use App\Models\SaleItem;
 use App\Models\Spa\SpaService;
@@ -224,69 +225,133 @@ class SpaPayrollController extends Controller
         $earnings = app(PayrollEarningsService::class);
         $from = $start->toDateString();
         $to = $end->toDateString();
-
-        $deductions = $staff->isEmpty()
-            ? collect()
-            : EmployeeDeduction::query()
-                ->whereIn('employee_id', $staff->pluck('id'))
-                ->where('is_active', true)
-                ->get()
-                ->groupBy('employee_id');
-        $advances = $staff->isEmpty()
-            ? collect()
-            : EmployeeCashAdvance::query()
-                ->whereIn('employee_id', $staff->pluck('id'))
-                ->whereIn('status', ['pending', 'open'])
-                ->whereDate('advance_date', '<=', $to)
-                ->orderByDesc('advance_date')
-                ->get()
-                ->groupBy('employee_id');
-
-        $rows = $staff->map(function (Employee $employee) use ($earnings, $deductions, $advances, $from, $to) {
-            $monthly = round((float) $employee->base_salary, 2);
-            $salary = $earnings->openedRangeSalary($monthly, $from, $to);
-            $commission = $earnings->serviceCommissionForEmployee($employee, $from, $to);
-            $deductionRows = ($deductions->get($employee->id) ?? collect())
-                ->map(function (EmployeeDeduction $row) use ($monthly, $commission) {
-                    $amount = $row->payrollDeductionAmount($monthly + $commission);
-
-                    return [
-                        'id' => (int) $row->id,
-                        'name' => (string) $row->name,
-                        'amount' => $amount,
-                    ];
-                })
-                ->filter(fn (array $row) => $row['amount'] > 0)
-                ->values();
-            $advanceRows = ($advances->get($employee->id) ?? collect())
-                ->map(fn (EmployeeCashAdvance $row) => [
-                    'id' => (int) $row->id,
-                    'amount' => round((float) $row->amount, 2),
-                    'balance' => round((float) $row->balance, 2),
-                    'status' => (string) $row->status,
-                    'date' => $row->advance_date?->toDateString(),
-                    'notes' => $row->notes,
-                    'deducts' => $row->payrollDeductionAmount(),
-                ])
-                ->values();
-            $deductionTotal = round((float) $deductionRows->sum('amount'), 2);
-            $advanceTotal = round((float) $advanceRows->sum('deducts'), 2);
-
-            return [
-                'id' => (int) $employee->id,
-                'name' => (string) $employee->full_name,
-                'monthly_salary' => $monthly,
-                'salary' => $salary,
-                'commission' => $commission,
-                'deductions' => $deductionTotal,
-                'cash_advances' => $advanceTotal,
-                'net' => round($salary + $commission - $deductionTotal - $advanceTotal, 2),
-                'deduction_rows' => $deductionRows,
-                'advance_rows' => $advanceRows,
-            ];
-        })->values();
-
         $run = $this->runForRange($orgId, $branchId, $from, $to);
+
+        if ($run && in_array($run->status, ['processed', 'paid'], true)) {
+            $lines = PayrollLine::query()
+                ->with('employee:id,full_name,base_salary')
+                ->where('payroll_run_id', $run->id)
+                ->when($branchId !== null, fn ($query) => $query->whereHas('employee', fn ($employee) => $employee
+                    ->where('branch_id', $branchId)
+                    ->orWhereNull('branch_id')))
+                ->get()
+                ->map(function (PayrollLine $line) {
+                $employee = $line->employee;
+                $payroll = data_get($line->statutory_meta, 'payroll', []);
+                $details = collect($payroll['deductions_detail'] ?? []);
+                $advanceRows = $details
+                    ->where('type', 'cash_advance')
+                    ->map(fn (array $row) => [
+                        'id' => (int) ($row['id'] ?? 0),
+                        'amount' => round((float) ($row['balance_before'] ?? $row['amount'] ?? 0), 2),
+                        'balance' => round((float) ($row['balance_before'] ?? 0), 2),
+                        'status' => 'deducted',
+                        'date' => $row['advance_date'] ?? null,
+                        'notes' => $row['name'] ?? null,
+                        'deducts' => round((float) ($row['amount'] ?? 0), 2),
+                    ])
+                    ->values();
+                $deductionRows = $details
+                    ->where('type', '!=', 'cash_advance')
+                    ->map(fn (array $row) => [
+                        'id' => (int) ($row['id'] ?? 0),
+                        'name' => (string) ($row['name'] ?? 'Deduction'),
+                        'amount' => round((float) ($row['amount'] ?? 0), 2),
+                    ])
+                    ->values();
+
+                return [
+                    'id' => (int) $line->employee_id,
+                    'name' => (string) ($employee?->full_name ?? 'Staff'),
+                    'monthly_salary' => (float) ($employee?->base_salary ?? 0),
+                    'salary' => round((float) ($payroll['period_basic'] ?? $payroll['basic_salary'] ?? 0), 2),
+                    'commission' => round((float) ($payroll['service_commission'] ?? 0), 2),
+                    'gross_pay' => round((float) $line->gross_pay, 2),
+                    'deductions' => round((float) $deductionRows->sum('amount'), 2),
+                    'cash_advances' => round((float) $advanceRows->sum('deducts'), 2),
+                    'statutory_deductions' => round(
+                        (float) $line->nssf + (float) $line->shif
+                            + (float) $line->housing_levy + (float) $line->paye,
+                        2,
+                    ),
+                    'nssf' => round((float) $line->nssf, 2),
+                    'shif' => round((float) $line->shif, 2),
+                    'housing_levy' => round((float) $line->housing_levy, 2),
+                    'paye' => round((float) $line->paye, 2),
+                    'net' => round((float) $line->net_pay, 2),
+                    'deduction_rows' => $deductionRows,
+                    'advance_rows' => $advanceRows,
+                ];
+            })->values();
+        } else {
+            $hr = HrPayrollSettingsResolver::forOrganizationId($orgId);
+            $includeOtherDeductions = (bool) ($hr['include_other_deductions_in_payroll'] ?? true);
+            $deductAdvances = (bool) ($hr['enable_cash_advance_deductions'] ?? false)
+                && (bool) ($hr['deduct_cash_advances_on_payroll'] ?? false);
+
+            $deductions = $staff->isEmpty() || ! $includeOtherDeductions
+                ? collect()
+                : EmployeeDeduction::query()
+                    ->whereIn('employee_id', $staff->pluck('id'))
+                    ->where('is_active', true)
+                    ->get()
+                    ->groupBy('employee_id');
+            $advances = $staff->isEmpty()
+                ? collect()
+                : EmployeeCashAdvance::query()
+                    ->whereIn('employee_id', $staff->pluck('id'))
+                    ->whereIn('status', ['pending', 'open'])
+                    ->whereDate('advance_date', '<=', $to)
+                    ->orderByDesc('advance_date')
+                    ->get()
+                    ->groupBy('employee_id');
+
+            $rows = $staff->map(function (Employee $employee) use ($earnings, $deductions, $advances, $from, $to, $deductAdvances) {
+                $monthly = round((float) $employee->base_salary, 2);
+                $salary = $earnings->openedRangeSalary($monthly, $from, $to);
+                $commission = $earnings->serviceCommissionForEmployee($employee, $from, $to);
+                $deductionRows = ($deductions->get($employee->id) ?? collect())
+                    ->map(function (EmployeeDeduction $row) use ($monthly, $commission) {
+                        $amount = $row->payrollDeductionAmount($monthly + $commission);
+
+                        return [
+                            'id' => (int) $row->id,
+                            'name' => (string) $row->name,
+                            'amount' => $amount,
+                        ];
+                    })
+                    ->filter(fn (array $row) => $row['amount'] > 0)
+                    ->values();
+                $advanceRows = ($advances->get($employee->id) ?? collect())
+                    ->map(fn (EmployeeCashAdvance $row) => [
+                        'id' => (int) $row->id,
+                        'amount' => round((float) $row->amount, 2),
+                        'balance' => round((float) $row->balance, 2),
+                        'status' => (string) $row->status,
+                        'date' => $row->advance_date?->toDateString(),
+                        'notes' => $row->notes,
+                        'deducts' => $deductAdvances && $row->status === 'open'
+                            ? $row->payrollDeductionAmount()
+                            : 0.0,
+                    ])
+                    ->values();
+                $deductionTotal = round((float) $deductionRows->sum('amount'), 2);
+                $advanceTotal = round((float) $advanceRows->sum('deducts'), 2);
+
+                return [
+                    'id' => (int) $employee->id,
+                    'name' => (string) $employee->full_name,
+                    'monthly_salary' => $monthly,
+                    'salary' => $salary,
+                    'commission' => $commission,
+                    'deductions' => $deductionTotal,
+                    'cash_advances' => $advanceTotal,
+                    'net' => round($salary + $commission - $deductionTotal - $advanceTotal, 2),
+                    'deduction_rows' => $deductionRows,
+                    'advance_rows' => $advanceRows,
+                ];
+            })->values();
+        }
 
         return response()->json(['data' => [
             'from' => $from,
@@ -305,6 +370,106 @@ class SpaPayrollController extends Controller
                 'cash_advances' => round((float) $rows->sum('cash_advances'), 2),
                 'net' => round((float) $rows->sum('net'), 2),
             ],
+        ]]);
+    }
+
+    public function history(Request $request)
+    {
+        $this->assertReady();
+        $orgId = (int) $this->access->organizationId($request->user(), $request);
+        $branchId = $this->branchId($request);
+        $lineScope = fn ($lines) => $branchId === null
+            ? null
+            : $lines->whereHas('employee', fn ($employee) => $employee
+                ->where('branch_id', $branchId)
+                ->orWhereNull('branch_id'));
+        $runs = PayrollRun::query()
+            ->with('payPeriod:id,period_code,period_start,period_end')
+            ->withCount(['lines as employee_count' => $lineScope])
+            ->withSum(['lines as scoped_gross_total' => $lineScope], 'gross_pay')
+            ->withSum(['lines as scoped_net_total' => $lineScope], 'net_pay')
+            ->where('organization_id', $orgId)
+            ->where('status', '!=', 'void')
+            ->whereHas('payPeriod', fn ($query) => $query->where('period_code', 'like', 'spa-%'))
+            ->when($branchId !== null, fn ($query) => $query->where(fn ($scope) => $scope
+                ->where('branch_id', $branchId)
+                ->orWhereNull('branch_id')))
+            ->orderByDesc('run_date')
+            ->orderByDesc('id')
+            ->paginate(min(max((int) $request->input('per_page', 25), 1), 100));
+
+        $runs->getCollection()->transform(fn (PayrollRun $run) => [
+            'id' => (int) $run->id,
+            'status' => (string) $run->status,
+            'run_date' => $run->run_date?->toDateString(),
+            'period_start' => $run->payPeriod?->period_start?->toDateString(),
+            'period_end' => $run->payPeriod?->period_end?->toDateString(),
+            'total_gross' => round((float) $run->scoped_gross_total, 2),
+            'total_net' => round((float) $run->scoped_net_total, 2),
+            'employee_count' => (int) $run->employee_count,
+            'paid_at' => $run->paid_at?->toIso8601String(),
+            'payment_reference' => $run->payment_reference,
+        ]);
+
+        return response()->json($runs);
+    }
+
+    public function historyDetail(Request $request, int $run)
+    {
+        $this->assertReady();
+        $orgId = (int) $this->access->organizationId($request->user(), $request);
+        $branchId = $this->branchId($request);
+        $payrollRun = PayrollRun::query()
+            ->with('payPeriod:id,period_code,period_start,period_end')
+            ->whereKey($run)
+            ->where('organization_id', $orgId)
+            ->whereHas('payPeriod', fn ($query) => $query->where('period_code', 'like', 'spa-%'))
+            ->when($branchId !== null, fn ($query) => $query->where(fn ($scope) => $scope
+                ->where('branch_id', $branchId)
+                ->orWhereNull('branch_id')))
+            ->firstOrFail();
+
+        $lines = PayrollLine::query()
+            ->with('employee:id,full_name')
+            ->where('payroll_run_id', $payrollRun->id)
+            ->when($branchId !== null, fn ($query) => $query->whereHas('employee', fn ($employee) => $employee
+                ->where('branch_id', $branchId)
+                ->orWhereNull('branch_id')))
+            ->get()
+            ->map(function (PayrollLine $line) {
+                $payroll = data_get($line->statutory_meta, 'payroll', []);
+
+                return [
+                    'employee_id' => (int) $line->employee_id,
+                    'employee_name' => (string) ($line->employee?->full_name ?? 'Staff'),
+                    'salary' => round((float) ($payroll['period_basic'] ?? $payroll['basic_salary'] ?? 0), 2),
+                    'commission' => round((float) ($payroll['service_commission'] ?? 0), 2),
+                    'gross_pay' => round((float) $line->gross_pay, 2),
+                    'nssf' => round((float) $line->nssf, 2),
+                    'shif' => round((float) $line->shif, 2),
+                    'housing_levy' => round((float) $line->housing_levy, 2),
+                    'paye' => round((float) $line->paye, 2),
+                    'other_deductions' => round((float) $line->other_deductions, 2),
+                    'deductions' => round((float) $line->deductions, 2),
+                    'net_pay' => round((float) $line->net_pay, 2),
+                    'deductions_detail' => $payroll['deductions_detail'] ?? [],
+                ];
+            })
+            ->values();
+
+        return response()->json(['data' => [
+            'run' => [
+                'id' => (int) $payrollRun->id,
+                'status' => (string) $payrollRun->status,
+                'run_date' => $payrollRun->run_date?->toDateString(),
+                'period_start' => $payrollRun->payPeriod?->period_start?->toDateString(),
+                'period_end' => $payrollRun->payPeriod?->period_end?->toDateString(),
+                'total_gross' => round((float) $lines->sum('gross_pay'), 2),
+                'total_net' => round((float) $lines->sum('net_pay'), 2),
+                'paid_at' => $payrollRun->paid_at?->toIso8601String(),
+                'payment_reference' => $payrollRun->payment_reference,
+            ],
+            'lines' => $lines,
         ]]);
     }
 

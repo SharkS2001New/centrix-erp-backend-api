@@ -5,6 +5,7 @@ use App\Http\Controllers\Concerns\ScopesViaParentOrganization;
 use App\Models\StockTakeLine;
 use App\Models\StockTakeSession;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -158,11 +159,49 @@ class StockTakeLineController extends BaseResourceController
             });
         }
 
-        $perPage = min((int) $request->input('per_page', 25), 200);
-        $this->applyListOrdering($request, $query, 'p.product_name', 'asc');
-        $query->orderBy('stock_take_lines.stock_location');
+        $perPage = min(max((int) $request->input('per_page', 25), 1), 200);
+        $page = max((int) $request->input('page', 1), 1);
+        $locationFilter = strtolower((string) data_get($request->input('filter', []), 'stock_location', ''));
 
-        $paginator = $query->paginate($perPage);
+        // Shop + store sessions are edited as one row per product. Paging the
+        // raw lines splits a product so the store column is blank and that
+        // count is never saved, then complete skips it.
+        if (! in_array($locationFilter, ['shop', 'store'], true)) {
+            $totalProducts = (int) (clone $query)
+                ->reorder()
+                ->distinct()
+                ->count('stock_take_lines.product_code');
+            $codes = (clone $query)
+                ->reorder()
+                ->select('stock_take_lines.product_code')
+                ->groupBy('stock_take_lines.product_code')
+                ->orderByRaw('MIN(COALESCE(p.product_name, stock_take_lines.product_code)) asc')
+                ->orderBy('stock_take_lines.product_code')
+                ->forPage($page, $perPage)
+                ->pluck('product_code');
+
+            $linesQuery = clone $query;
+            if ($codes->isEmpty()) {
+                $linesQuery->whereRaw('1 = 0');
+            } else {
+                $linesQuery->whereIn('stock_take_lines.product_code', $codes->all());
+            }
+            $this->applyListOrdering($request, $linesQuery, 'p.product_name', 'asc');
+            $linesQuery->orderBy('stock_take_lines.stock_location');
+
+            $paginator = new LengthAwarePaginator(
+                $linesQuery->get(),
+                $totalProducts,
+                $perPage,
+                $page,
+                ['path' => $request->url(), 'query' => $request->query()],
+            );
+        } else {
+            $this->applyListOrdering($request, $query, 'p.product_name', 'asc');
+            $query->orderBy('stock_take_lines.stock_location');
+            $paginator = $query->paginate($perPage, ['*'], 'page', $page);
+        }
+
         $lines = collect($paginator->items());
         $countedUnitIds = $lines
             ->flatMap(fn ($line) => (array) ($line->counted_serial_unit_ids ?? []))

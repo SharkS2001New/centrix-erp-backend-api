@@ -758,6 +758,11 @@ Route::prefix('v1')->group(function () {
                 ->middleware('erp.permission:spa.staff.view|spa.appointments.view|spa.queue.view');
             Route::get('payroll-sheet', [SpaPayrollController::class, 'sheet'])
                 ->middleware('erp.permission:spa.staff.view|hr.view');
+            Route::get('payroll/history', [SpaPayrollController::class, 'history'])
+                ->middleware('erp.permission:spa.staff.view|hr.view');
+            Route::get('payroll/history/{run}', [SpaPayrollController::class, 'historyDetail'])
+                ->whereNumber('run')
+                ->middleware('erp.permission:spa.staff.view|hr.view');
             Route::post('payroll/deductions', [SpaPayrollController::class, 'storeDeduction'])
                 ->middleware('erp.permission:spa.staff.edit|hr.manage');
             Route::post('payroll/cash-advances', [SpaPayrollController::class, 'storeAdvance'])

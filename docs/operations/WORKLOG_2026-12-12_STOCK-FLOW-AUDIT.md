@@ -195,3 +195,62 @@ focused stock-take regressions were rerun: 2 passed, 17 assertions.
 - Frontend ESLint and production build passed.
 - No production stock or database records were changed. No commit or push was
   made.
+
+## 2026-12-17 follow-up — stock-take balances missing from product catalogue
+
+- Traced the discrepancy to stock denormalization. In multi-branch
+  organizations, the previous sync updated only a product row assigned to the
+  active branch. Organization-wide products (`branch_id IS NULL`) were left
+  stale, even though `current_stock` and the stock-take ledger had been updated.
+- The current working-tree fix now syncs branch-scoped product rows from that
+  branch's balance and organization-wide product rows from the sum of the
+  organization's branch balances.
+- Extended the end-to-end regression to use an organization-wide product and a
+  second branch: receiving 12 units after a store reset updates the product's
+  organization total, and completing the take with 9 store / 4 shop units
+  preserves the other branch's 5 units in the product total. A further receipt
+  after completion is visible both in the closed session's live count and in
+  the product catalogue total.
+
+### Verification
+
+`DB_DATABASE=pos_erp_test php artisan test tests/Feature/StockTakeBalanceTest.php --filter=test_both_locations_reset_then_store_receipt_then_complete_sets_each_count`
+
+Result: 1 passed, 21 assertions. PHP lint and `git diff --check` passed. No
+production inventory or accounting records were touched; no commit or push was
+made.
+
+## 2026-12-17 correction — single-branch organization and locked users
+
+- The organization in question has one branch. The preceding test setup that
+  added a second branch was not representative, so the multi-branch explanation
+  is not established as the cause of this report. The stock-take/receipt
+  regression now uses only the user's assigned branch.
+- Traced defaults: `useBranchScope` resolves a branch-limited user's
+  `user.branch_id`; the receipt request fills a missing `branch_id` from that
+  user and rejects a different branch; stock-take session creation applies the
+  locked branch server-side. Added a feature regression for receipt and
+  stock-take creation without a supplied branch ID.
+- The one-branch stock-take/receipt regression passed (1 test, 21 assertions).
+  The locked-branch default regression also passed once (1 test, 4
+  assertions). A later attempt to verify the product detail response overlapped
+  another test process running `migrate:fresh` against the shared
+  `pos_erp_test`; subsequent migrations reported missing tables, so that
+  response check is inconclusive and must be rerun when the test database is
+  not concurrently in use.
+- No production database or inventory data was accessed or changed.
+
+### Verification follow-up — local test media
+
+- The locked-branch regression now runs with `PUBLIC_STORAGE_DRIVER=local`,
+  avoiding the test seeder's attempt to upload demo product images to the
+  configured R2 disk when no test bucket is available. This is a command-only
+  override; no persistent or production storage configuration was changed.
+- `StockReceiveBranchScopeTest` locked-branch case passed (1 test, 8
+  assertions), including Store receipt location, ledger/current-stock values,
+  the product detail `stock_in_store` value, and default stock-take branch.
+- `StockTakeBalanceTest.php` passed (14 tests, 109 assertions), including the
+  one-branch, both-location reset/receipt/count completion scenario.
+- PHP syntax checks and `git diff --check` passed for the inventory changes.
+- No production database or inventory data was accessed or changed; no commit
+  or push was made.

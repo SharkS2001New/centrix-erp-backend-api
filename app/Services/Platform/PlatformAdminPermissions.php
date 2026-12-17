@@ -26,6 +26,8 @@ class PlatformAdminPermissions
 
     public const BILLING = 'billing';
 
+    public const BLOGS = 'blogs';
+
     public const SETTINGS = 'settings';
 
     public const ADMINS = 'admins';
@@ -52,7 +54,12 @@ class PlatformAdminPermissions
             [
                 'code' => self::BILLING,
                 'label' => 'Billing & tools',
-                'description' => 'Plans, invoices, subscriptions, licence payments, contracts, and marketing.',
+                'description' => 'Plans, invoices, subscriptions, licence payments, contracts, and marketing portfolios.',
+            ],
+            [
+                'code' => self::BLOGS,
+                'label' => 'Platform blogs',
+                'description' => 'Create and manage posts for the CentrixERP Resources blog.',
             ],
             [
                 'code' => self::SETTINGS,
@@ -93,7 +100,13 @@ class PlatformAdminPermissions
             return self::hasFullAccess($permissions);
         }
 
-        return in_array($area, $permissions ?? [], true);
+        $permissions ??= [];
+        if (in_array($area, $permissions, true)) {
+            return true;
+        }
+
+        // Keep existing billing-only admins' access after blogs become separately grantable.
+        return $area === self::BLOGS && in_array(self::BILLING, $permissions, true);
     }
 
     public static function userAllows(User $user, string $area): bool
@@ -192,6 +205,10 @@ class PlatformAdminPermissions
                 '/admin/contracts',
                 '/admin/marketing',
                 '/admin/platform-marketing',
+            ],
+            self::BLOGS => [
+                '/admin/marketing-blog-categories',
+                '/admin/marketing-blogs',
             ],
             self::SETTINGS => [
                 '/admin/platform-settings',
