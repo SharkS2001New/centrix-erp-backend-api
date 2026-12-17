@@ -4286,16 +4286,22 @@ class ReportController extends Controller
             ->orderBy('invoice_date')
             ->get();
 
-        $payments = DB::table('customer_invoice_payments')
-            ->where('customer_num', $customerNum)
-            ->when($orgId && SchemaProbe::hasColumn('customer_invoice_payments', 'organization_id'), fn ($q) => $q->where('organization_id', $orgId))
+        $payments = DB::table('customer_invoice_payments as cip')
+            ->leftJoin('payment_methods as pm', 'pm.id', '=', 'cip.payment_method_id')
+            ->where('cip.customer_num', $customerNum)
+            ->when($orgId && SchemaProbe::hasColumn('customer_invoice_payments', 'organization_id'), fn ($q) => $q->where('cip.organization_id', $orgId))
             ->when(
                 SchemaProbe::hasColumn('customer_invoice_payments', 'is_account_credit_application'),
-                fn ($q) => $q->where('is_account_credit_application', false),
+                fn ($q) => $q->where('cip.is_account_credit_application', false),
             )
-            ->whereDate('date_paid', '>=', $fromDate)
-            ->whereDate('date_paid', '<=', $toDate)
-            ->orderBy('date_paid')
+            ->whereDate('cip.date_paid', '>=', $fromDate)
+            ->whereDate('cip.date_paid', '<=', $toDate)
+            ->orderBy('cip.date_paid')
+            ->select([
+                'cip.*',
+                'pm.method_name as payment_method_name',
+                'pm.method_code as payment_method_code',
+            ])
             ->get();
 
         $accountCreditTransactions = SchemaProbe::hasTable('customer_account_credit_transactions')

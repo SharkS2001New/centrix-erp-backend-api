@@ -119,13 +119,16 @@ class CustomerStatementReturnTest extends TestCase
         $this->assertSame(33600.0, (float) $sale->order_total);
         $this->assertSame(42000.0, (float) $invoice->invoice_total);
 
-        $paymentMethodId = (int) (\DB::table('payment_methods')->value('id') ?? 1);
+        $paymentMethod = DB::table('payment_methods')
+            ->orderBy('id')
+            ->first(['id', 'method_name']);
+        $this->assertNotNull($paymentMethod);
         CustomerInvoicePayment::create([
             'customer_invoice_id' => $invoice->id,
             'customer_num' => $customer->customer_num,
             'organization_id' => $this->user->organization_id,
             'branch_id' => $this->user->branch_id,
-            'payment_method_id' => $paymentMethodId,
+            'payment_method_id' => $paymentMethod->id,
             'amount_paid' => 33600,
             'date_paid' => '2026-07-15',
             'reference_number' => 'UGD5KBC6HP',
@@ -142,9 +145,13 @@ class CustomerStatementReturnTest extends TestCase
 
         $invoiceRow = collect($statement['invoices'] ?? [])->firstWhere('id', $invoice->id);
         $creditRow = collect($statement['credit_notes'] ?? [])->firstWhere('id', $creditNote->id);
+        $paymentRow = collect($statement['payments'] ?? [])
+            ->firstWhere('reference_number', 'UGD5KBC6HP');
 
         $this->assertNotNull($invoiceRow);
         $this->assertNotNull($creditRow);
+        $this->assertNotNull($paymentRow);
+        $this->assertSame($paymentMethod->method_name, $paymentRow['payment_method_name']);
         $this->assertSame(42000.0, (float) $invoiceRow['statement_debit']);
         $this->assertSame(8400.0, (float) $creditRow['total_amount']);
         $this->assertNotEmpty($creditRow['credit_note_no']);

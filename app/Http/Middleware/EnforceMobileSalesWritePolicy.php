@@ -206,6 +206,10 @@ class EnforceMobileSalesWritePolicy
 
     protected function cardForPath(string $path, Request $request, User $user): ?array
     {
+        if ($path === 'branches' && $this->isSafeMethod($request)) {
+            return ['administration', 'products'];
+        }
+
         if ($path === 'sales/import-batch') {
             return ['sales'];
         }

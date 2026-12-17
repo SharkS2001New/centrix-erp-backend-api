@@ -1571,7 +1571,7 @@ Route::prefix('v1')->group(function () {
             ->names('branches.picker')
             ->middleware([
                 'erp.module:admin,hr_payroll,sales,inventory,accounting,distribution,customers_suppliers,sales.pos',
-                'erp.permission:admin.view|hr.view|hr.manage|fulfillment.manage|fulfillment.view|customers.view|customers.manage|sales.view|inventory.view|accounting.view|reports.view|catalogue.view|catalogue.products.view|pos.checkout.create|pos.terminal.view|pos.till|spa.reports.view|spa.staff.view|centrix_as_mobile.reports_card.view|centrix_as_mobile.end_of_day_card.view',
+                'erp.permission:admin.view|hr.view|hr.manage|fulfillment.manage|fulfillment.view|customers.view|customers.manage|sales.view|inventory.view|accounting.view|reports.view|catalogue.view|catalogue.products.view|pos.checkout.create|pos.terminal.view|pos.till|spa.reports.view|spa.staff.view|centrix_as_mobile.reports_card.view|centrix_as_mobile.end_of_day_card.view|centrix_as_mobile.products_card.view',
             ]);
         // User pickers for HR employee linking — index/show also via hr_payroll.
         Route::apiResource('users', UserController::class)

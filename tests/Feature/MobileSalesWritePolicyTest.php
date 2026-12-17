@@ -108,6 +108,58 @@ class MobileSalesWritePolicyTest extends TestCase
             ->assertUnprocessable();
     }
 
+    public function test_products_card_can_load_the_shared_branch_picker_without_admin_access(): void
+    {
+        $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::findOrFail($admin->organization_id);
+        $organization->forceFill([
+            'enabled_modules' => ModuleRegistry::cascade([
+                'sales' => true,
+                'inventory' => true,
+            ]),
+        ])->save();
+        app(OrganizationLicenseService::class)
+            ->forgetResolvedLicense((int) $organization->id);
+
+        PermissionMatrixService::ensure();
+        $permission = Permission::query()
+            ->where('permission_code', 'centrix_as_mobile.products_card.view')
+            ->firstOrFail();
+        $role = Role::query()->create([
+            'role_name' => 'Products Branch Picker '.uniqid(),
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => $permission->id,
+        ]);
+
+        $user = User::query()->create([
+            'organization_id' => $organization->id,
+            'branch_id' => $admin->branch_id,
+            'role_id' => $role->id,
+            'username' => 'products_branch_picker_'.uniqid(),
+            'password' => $admin->password,
+            'full_name' => 'Products Branch Picker',
+            'is_admin' => false,
+            'is_active' => true,
+            'login_channels' => ['centrix_as_mobile'],
+        ]);
+        $issued = $user->createToken('PRODUCTS_BRANCH_PICKER', ['*']);
+        $issued->accessToken->forceFill([
+            'organization_id' => $user->organization_id,
+            'login_channel' => 'centrix_as_mobile',
+        ])->save();
+
+        $this->withToken($issued->plainTextToken)
+            ->getJson('/api/v1/branches?page=1&per_page=100')
+            ->assertOk()
+            ->assertJsonStructure(['data']);
+    }
+
     public function test_mobile_stock_create_permission_can_load_transfer_branches_and_products(): void
     {
         $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
