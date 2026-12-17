@@ -853,6 +853,9 @@ class CheckoutController extends Controller
                 $input['complete_existing_order'] ?? false,
                 FILTER_VALIDATE_BOOLEAN,
             );
+            $partialPendingCompletion = $allowPartialPayment
+                && $isCredit
+                && $canCompleteAsMobilePendingOrder;
             if (
                 $completeExistingOrder
                 && (
@@ -861,7 +864,7 @@ class CheckoutController extends Controller
                         (string) $cart->channel !== 'mobile'
                         && ! $canCompleteAsMobilePendingOrder
                     )
-                    || $isCredit
+                    || ($isCredit && ! $partialPendingCompletion)
                     || ! empty($input['save_only'])
                 )
             ) {
@@ -919,9 +922,14 @@ class CheckoutController extends Controller
             $tillTender = max($tillTender, $payNow, $amountTendered, round($payNow + $orderChange, 2));
             if ($isPreviousOrderEditSettlement) {
                 $priorForSettlement = Sale::query()->find((int) $cart->superseded_sale_id);
-                $priorPaid = $priorForSettlement
-                    ? round((float) ($priorForSettlement->amount_paid ?? 0), 2)
-                    : 0.0;
+                $priorPaid = 0.0;
+                if ($priorForSettlement) {
+                    // Pending mobile orders can carry a stale amount_paid equal to the
+                    // bill even though nothing was collected. Trust payment rows.
+                    $priorPaid = ($completeExistingOrder && $canCompleteAsMobilePendingOrder)
+                        ? round((float) $priorForSettlement->payments()->sum('amount'), 2)
+                        : round((float) ($priorForSettlement->amount_paid ?? 0), 2);
+                }
                 $priorTotal = $priorForSettlement
                     ? round((float) ($priorForSettlement->order_total ?? 0), 2)
                     : 0.0;
@@ -1187,7 +1195,7 @@ class CheckoutController extends Controller
             }
 
             if ($completeExistingOrder) {
-                if ($amountPaid + 0.01 < $total) {
+                if (! $allowPartialPayment && $amountPaid + 0.01 < $total) {
                     throw new InvalidArgumentException(
                         'Full payment is required to complete this order.',
                     );
@@ -1697,6 +1705,7 @@ class CheckoutController extends Controller
                         $input['payment_date'] ?? now(),
                         $forceFullyPaid,
                         $checkoutPaymentSplits,
+                        $completeExistingOrder && $canCompleteAsMobilePendingOrder,
                     );
                 }
             }
@@ -2816,8 +2825,9 @@ class CheckoutController extends Controller
         mixed $paidAt,
         bool $forceFullyPaid = false,
         array $checkoutPaymentSplits = [],
+        bool $paymentsOnlyPrior = false,
     ): void {
-        $map = $this->priorSaleTenderMap($prior);
+        $map = $this->priorSaleTenderMap($prior, $paymentsOnlyPrior);
 
         foreach ($adjustmentRows as $row) {
             $code = strtoupper((string) ($row['method_code'] ?? ''));
@@ -2926,7 +2936,7 @@ class CheckoutController extends Controller
     /**
      * @return array<string, float> method_code => amount
      */
-    protected function priorSaleTenderMap(Sale $prior): array
+    protected function priorSaleTenderMap(Sale $prior, bool $paymentsOnly = false): array
     {
         $prior->loadMissing('payments.paymentMethod');
         $map = [];
@@ -2947,7 +2957,7 @@ class CheckoutController extends Controller
             $map[$code] = round((float) ($map[$code] ?? 0) + (float) $payment->amount, 2);
         }
 
-        if ($map !== []) {
+        if ($map !== [] || $paymentsOnly) {
             return $map;
         }
 
