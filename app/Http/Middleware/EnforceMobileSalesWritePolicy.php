@@ -79,10 +79,7 @@ class EnforceMobileSalesWritePolicy
 
         $allowedCard = null;
         foreach ($cards as $card) {
-            $viewPermission = self::CARD_PERMISSION_CODES[$card]
-                ?? "centrix_as_mobile.{$card}_card.view";
-            $permission = str_replace('.view', ".{$permissionAction}", $viewPermission);
-            if ($this->permissions->hasPermission($user, $permission, $gate)) {
+            if ($this->cardAllows($user, $card, $permissionAction, $gate)) {
                 $allowedCard = $card;
                 break;
             }
@@ -116,6 +113,9 @@ class EnforceMobileSalesWritePolicy
         }
 
         $gate = $this->erpContext->gateForOrganization($user->organization);
+        if ($this->permissions->hasPermission($user, 'admin.manage', $gate)) {
+            return null;
+        }
         $path = $this->apiPath($request);
         $cards = $this->cardForPath($path, $request, $user);
         $hasCardPermission = false;
@@ -366,7 +366,13 @@ class EnforceMobileSalesWritePolicy
         ])) {
             return ['receive_stock'];
         }
-        if ($this->hasPrefix($path, ['stock-takes', 'stock-take', 'inventory/stock-take'])) {
+        if ($this->hasPrefix($path, [
+            'stock-takes',
+            'stock-take',
+            'stock-take-sessions',
+            'stock-take-lines',
+            'inventory/stock-take',
+        ])) {
             return ['stock_take'];
         }
         if ($this->hasPrefix($path, [
@@ -409,6 +415,37 @@ class EnforceMobileSalesWritePolicy
     {
         foreach ($prefixes as $prefix) {
             if ($path === $prefix || str_starts_with($path, $prefix.'/')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    protected function cardAllows(User $user, string $card, string $permissionAction, $gate): bool
+    {
+        $viewPermission = self::CARD_PERMISSION_CODES[$card]
+            ?? "centrix_as_mobile.{$card}_card.view";
+        $permission = str_replace('.view', ".{$permissionAction}", $viewPermission);
+        if ($this->permissions->hasPermission($user, $permission, $gate)) {
+            return true;
+        }
+
+        $operational = match ($card) {
+            'stock_take' => match ($permissionAction) {
+                'view' => ['inventory.stock_take.view', 'inventory.view', 'inventory.manage'],
+                'create', 'edit' => [
+                    'inventory.stock_take.create',
+                    'inventory.stock_take.approve',
+                    'inventory.manage',
+                ],
+                'delete' => ['inventory.manage'],
+                default => [],
+            },
+            default => [],
+        };
+        foreach ($operational as $code) {
+            if ($this->permissions->hasPermission($user, $code, $gate)) {
                 return true;
             }
         }
