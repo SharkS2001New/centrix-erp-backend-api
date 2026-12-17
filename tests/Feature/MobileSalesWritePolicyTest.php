@@ -24,7 +24,7 @@ class MobileSalesWritePolicyTest extends TestCase
 {
     use RefreshesErpDatabase;
 
-    public function test_receive_stock_actions_follow_mobile_card_permissions_not_erp_permissions(): void
+    public function test_receive_stock_accepts_the_website_inventory_permission(): void
     {
         $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
 
@@ -105,7 +105,7 @@ class MobileSalesWritePolicyTest extends TestCase
 
         $this->withToken($token)
             ->postJson('/api/v1/inventory/receive', [])
-            ->assertForbidden();
+            ->assertUnprocessable();
     }
 
     public function test_mobile_stock_create_permission_can_load_transfer_branches_and_products(): void
@@ -265,7 +265,7 @@ class MobileSalesWritePolicyTest extends TestCase
             ->assertJsonPath('action', 'update');
     }
 
-    public function test_mobile_sales_user_can_create_orders_and_customers_but_cannot_manage_products(): void
+    public function test_website_catalog_permission_allows_mobile_product_writes(): void
     {
         $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
 
@@ -331,8 +331,7 @@ class MobileSalesWritePolicyTest extends TestCase
         $product = Product::query()->firstOrFail();
         $this->withToken($token)
             ->postJson('/api/v1/products', [])
-            ->assertForbidden()
-            ->assertJsonPath('code', 'mobile_card_permission_required');
+            ->assertUnprocessable();
 
         $this->withToken($token)
             ->postJson('/api/v1/suppliers', [])
@@ -348,8 +347,7 @@ class MobileSalesWritePolicyTest extends TestCase
             ->putJson("/api/v1/products/{$product->product_code}", [
                 'product_name' => 'Not allowed',
             ])
-            ->assertForbidden()
-            ->assertJsonPath('code', 'mobile_card_permission_required');
+            ->assertJsonMissing(['code' => 'mobile_card_permission_required']);
 
         $this->withToken($token)
             ->postJson('/api/v1/inventory/adjust', [])

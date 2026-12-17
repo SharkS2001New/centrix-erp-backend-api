@@ -318,6 +318,7 @@ class MobileAppModuleAccessService
                 $cardPermissions[$action] = $user->is_admin
                     || $user->is_super_admin
                     || ($permissionMap[$code] ?? false)
+                    || MobileCardAccess::allows($this->permissions, $user, $key, $permissionAction, $gate)
                     || $legacyPermission;
             }
 

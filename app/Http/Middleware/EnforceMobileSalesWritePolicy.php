@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Services\Auth\UserLoginChannelService;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Erp\ErpContext;
+use App\Services\Mobile\MobileCardAccess;
 use App\Services\Erp\IndustryRegistry;
 use App\Support\SanctumTokenResolver;
 use Closure;
@@ -267,6 +268,10 @@ class EnforceMobileSalesWritePolicy
                 preg_match('#^spa/staff(?:/|$)#', $path) === 1 => ['staff'],
                 preg_match('#^spa/appointments(?:/|$)#', $path) === 1 => ['orders'],
                 preg_match('#^spa/queue(?:/|$)#', $path) === 1 => ['queue'],
+                preg_match('#^spa/checkout(?:/|$)#', $path) === 1 => ['sales'],
+                preg_match('#^spa/payroll(?:/|$)#', $path) === 1 => ['staff_pay'],
+                preg_match('#^spa/service-report(?:/|$)#', $path) === 1,
+                preg_match('#^spa/end-of-day(?:/|$)#', $path) === 1 => ['reports', 'end_of_day'],
                 default => null,
             };
 
@@ -331,7 +336,15 @@ class EnforceMobileSalesWritePolicy
             return null;
         }
 
-        if ($this->hasPrefix($path, ['products', 'categories', 'uoms', 'retail-package-settings', 'serialized-inventory'])) {
+        if ($this->hasPrefix($path, [
+            'products',
+            'categories',
+            'uoms',
+            'retail-package-settings',
+            'serialized-inventory',
+            'product-styles',
+            'product-sizes',
+        ])) {
             return ['products'];
         }
         if ($this->hasPrefix($path, ['suppliers', 'reference/suppliers'])) {
@@ -355,7 +368,14 @@ class EnforceMobileSalesWritePolicy
         if ($this->hasPrefix($path, ['expenses'])) {
             return ['expenses'];
         }
-        if ($this->hasPrefix($path, ['purchase-orders', 'purchases', 'purchase-invoices'])) {
+        if ($this->hasPrefix($path, [
+            'purchase-orders',
+            'purchases',
+            'purchase-invoices',
+            'supplier-payments',
+            'supplier-credit-notes',
+            'supplier-returns',
+        ])) {
             return ['purchases'];
         }
         if ($this->hasPrefix($path, [
@@ -404,6 +424,12 @@ class EnforceMobileSalesWritePolicy
         if ($this->hasPrefix($path, ['spa', 'appointments'])) {
             return ['orders'];
         }
+        if ($this->hasPrefix($path, ['payroll'])) {
+            return ['staff_pay'];
+        }
+        if ($this->hasPrefix($path, ['branches', 'users', 'roles'])) {
+            return ['administration'];
+        }
 
         return null;
     }
@@ -424,33 +450,7 @@ class EnforceMobileSalesWritePolicy
 
     protected function cardAllows(User $user, string $card, string $permissionAction, $gate): bool
     {
-        $viewPermission = self::CARD_PERMISSION_CODES[$card]
-            ?? "centrix_as_mobile.{$card}_card.view";
-        $permission = str_replace('.view', ".{$permissionAction}", $viewPermission);
-        if ($this->permissions->hasPermission($user, $permission, $gate)) {
-            return true;
-        }
-
-        $operational = match ($card) {
-            'stock_take' => match ($permissionAction) {
-                'view' => ['inventory.stock_take.view', 'inventory.view', 'inventory.manage'],
-                'create', 'edit' => [
-                    'inventory.stock_take.create',
-                    'inventory.stock_take.approve',
-                    'inventory.manage',
-                ],
-                'delete' => ['inventory.manage'],
-                default => [],
-            },
-            default => [],
-        };
-        foreach ($operational as $code) {
-            if ($this->permissions->hasPermission($user, $code, $gate)) {
-                return true;
-            }
-        }
-
-        return false;
+        return MobileCardAccess::allows($this->permissions, $user, $card, $permissionAction, $gate);
     }
 
     protected function deniedResponse(?string $card = null, ?string $action = null): Response
