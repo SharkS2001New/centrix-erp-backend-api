@@ -200,6 +200,26 @@ class AuthController extends Controller
         return $this->respondWithAuthSession($result, $request);
     }
 
+    public function pinStatus(Request $request)
+    {
+        $data = $request->validate([
+            'company_code' => 'required|string',
+            'username' => 'required|string',
+        ]);
+
+        $org = Organization::findByCompanyCodeIdentifier($data['company_code']);
+        $account = $org
+            ? $this->resolver->resolve($org, trim((string) $data['username']))
+            : null;
+        $user = $account?->authUser;
+        $hasPin = $user instanceof User && app(PinLoginService::class)->userHasPin($user);
+
+        return response()->json([
+            'has_login_pin' => $hasPin,
+            'login_pin_length' => $hasPin ? (int) $user->login_pin_length : null,
+        ]);
+    }
+
     public function verifyTwoFactor(Request $request)
     {
         $data = $request->validate([

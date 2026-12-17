@@ -3,6 +3,7 @@
 namespace App\Services\Inventory;
 
 use App\Http\Controllers\Api\V1\Operations\Concerns\HandlesInventory;
+use App\Models\Branch;
 use App\Models\Damage;
 use App\Models\LpoSupplierInvoice;
 use App\Models\Product;
@@ -26,6 +27,9 @@ use Illuminate\Validation\ValidationException;
 class ExpiringBatchService
 {
     use HandlesInventory;
+
+    /** @var array<int, string> */
+    protected array $branchNames = [];
 
     public function batchTrackingEnabled(?int $organizationId): bool
     {
@@ -140,6 +144,9 @@ class ExpiringBatchService
             ->keyBy(fn ($p) => strtolower((string) $p->product_code));
 
         $supplierByInvoice = $this->suppliersByInvoiceNumber($organizationId, $invoiceNos);
+        $this->rememberBranchNames(
+            $rows->pluck('branch_id')->map(fn ($id) => (int) $id)->all(),
+        );
 
         $paginator->setCollection(
             $rows->map(function (StockReceiptLotBalance $balance) use ($today, $products, $supplierByInvoice) {
@@ -390,6 +397,7 @@ class ExpiringBatchService
             'product_code' => (string) $balance->product_code,
             'product_name' => $product?->product_name,
             'branch_id' => (int) $balance->branch_id,
+            'branch_name' => $this->branchName((int) $balance->branch_id),
             'stock_location' => $location,
             'batch_no' => $receipt->batch_no,
             'expiry_date' => $expiry,
@@ -413,6 +421,28 @@ class ExpiringBatchService
                 : null,
             'pending_approval' => (bool) $balance->pending_action_request_id,
         ];
+    }
+
+    protected function rememberBranchNames(array $branchIds): void
+    {
+        $missing = array_values(array_filter(array_unique(array_map('intval', $branchIds)), function (int $id) {
+            return $id > 0 && ! array_key_exists($id, $this->branchNames);
+        }));
+        if ($missing === []) {
+            return;
+        }
+
+        $names = Branch::query()->whereIn('id', $missing)->pluck('branch_name', 'id');
+        foreach ($missing as $id) {
+            $this->branchNames[$id] = trim((string) ($names[$id] ?? ''));
+        }
+    }
+
+    protected function branchName(int $branchId): string
+    {
+        $this->rememberBranchNames([$branchId]);
+
+        return $this->branchNames[$branchId] ?? '';
     }
 
     /** @return array<string, mixed> */

@@ -212,6 +212,8 @@ Route::prefix('v1')->group(function () {
         ->middleware('throttle.database:auth-login');
     Route::post('auth/pin-login', [AuthController::class, 'loginWithPin'])
         ->middleware('throttle.database:auth-login');
+    Route::post('auth/pin-status', [AuthController::class, 'pinStatus'])
+        ->middleware('throttle.database:auth-login');
     Route::post('auth/passkeys/login/options', [AuthController::class, 'passkeyLoginOptions'])
         ->middleware('throttle.database:auth-login');
     Route::post('auth/passkeys/login/availability', [AuthController::class, 'passkeyLoginAvailability'])
