@@ -2038,7 +2038,7 @@ class CartOperationsController extends Controller
                     ? (float) $line['amount'] : null,
             );
 
-            [$unitPrice, $amount] = $this->applyMobilePriceAdjustment(
+            [$unitPrice, $amount, $priceAdjusted] = $this->applyMobilePriceAdjustment(
                 $line,
                 $product,
                 $user,
@@ -2060,14 +2060,15 @@ class CartOperationsController extends Controller
                 $isRetail,
                 $unitPrice,
                 $amount,
-                $priceBasis === null
+                ! $priceAdjusted
+                    && $priceBasis === null
                     && ! $this->isMobileChannelCart($cart)
                     && ! $this->isCentrixAsMobilePosCart($cart),
             );
             if ($priceBasis !== 'intermediary' || ! $product->sell_by_amount) {
                 $amount = $this->applyCashRoundingIfNeeded($cart, $gate, $salesSettings, $line, $amount);
             }
-            $this->assertCentrixMobileAmountMatches($line, $cart, $amount);
+            $this->assertPriceAdjustmentAmountMatches($line, $cart, $amount);
             $this->assertIntermediaryAmountMatches($line, $priceBasis, $amount);
             if (empty($line['mixture_group_id'])) {
                 $this->assertAmountSaleMinimum($product, $isRetail, $amount);
@@ -2430,7 +2431,7 @@ class CartOperationsController extends Controller
                 ? (float) $line['amount'] : null,
         );
 
-        [$unitPrice, $amount] = $this->applyMobilePriceAdjustment(
+        [$unitPrice, $amount, $priceAdjusted] = $this->applyMobilePriceAdjustment(
             $line,
             $product,
             $user,
@@ -2452,14 +2453,15 @@ class CartOperationsController extends Controller
             $isRetail,
             $unitPrice,
             $amount,
-            $priceBasis === null
+            ! $priceAdjusted
+                && $priceBasis === null
                 && ! $this->isMobileChannelCart($cart)
                 && ! $this->isCentrixAsMobilePosCart($cart),
         );
         if ($priceBasis !== 'intermediary' || ! $product->sell_by_amount) {
             $amount = $this->applyCashRoundingIfNeeded($cart, $gate, $salesSettings, $line, $amount);
         }
-        $this->assertCentrixMobileAmountMatches($line, $cart, $amount);
+        $this->assertPriceAdjustmentAmountMatches($line, $cart, $amount);
         $this->assertIntermediaryAmountMatches($line, $priceBasis, $amount);
         $this->assertAmountSaleMinimum($product, $isRetail, $amount);
 
@@ -2732,7 +2734,7 @@ class CartOperationsController extends Controller
                 ? (float) $input['amount'] : null,
         );
 
-        [$unitPrice, $amount] = $this->applyMobilePriceAdjustment(
+        [$unitPrice, $amount, $priceAdjusted] = $this->applyMobilePriceAdjustment(
             $input,
             $product,
             $user,
@@ -2754,14 +2756,15 @@ class CartOperationsController extends Controller
             $isRetail,
             $unitPrice,
             $amount,
-            $priceBasis === null
+            ! $priceAdjusted
+                && $priceBasis === null
                 && ! $this->isMobileChannelCart($cart)
                 && ! $this->isCentrixAsMobilePosCart($cart),
         );
         if ($priceBasis !== 'intermediary' || ! $product->sell_by_amount) {
             $amount = $this->applyCashRoundingIfNeeded($cart, $gate, $salesSettings, $input, $amount);
         }
-        $this->assertCentrixMobileAmountMatches($input, $cart, $amount);
+        $this->assertPriceAdjustmentAmountMatches($input, $cart, $amount);
         $this->assertIntermediaryAmountMatches($input, $priceBasis, $amount);
         $this->assertAmountSaleMinimum($product, $isRetail, $amount);
 
@@ -3330,19 +3333,28 @@ class CartOperationsController extends Controller
             && strtolower(trim((string) ($cart->order_source ?? ''))) === 'mobile';
     }
 
+    protected function isWebCreateOrderCart(TemporaryCart $cart): bool
+    {
+        return strtolower(trim((string) ($cart->channel ?? ''))) === 'pos'
+            && strtolower(trim((string) ($cart->order_source ?? ''))) === 'backoffice';
+    }
+
     /**
-     * Centrix AS Mobile uses the server-calculated total, plus an explicitly
-     * authorized price multiplier. Reject client totals that don't match it.
+     * Mobile and web Create Order use a server-calculated total with an
+     * authorized price multiplier. Reject mismatched client totals.
      *
      * @param  array<string, mixed>  $line
      */
-    protected function assertCentrixMobileAmountMatches(
+    protected function assertPriceAdjustmentAmountMatches(
         array $line,
         TemporaryCart $cart,
         float $amount,
     ): void {
+        $explicitAdjustment = array_key_exists('price_adjustment_multiplier', $line);
+        $adjustmentCart = $this->isCentrixAsMobilePosCart($cart)
+            || ($this->isWebCreateOrderCart($cart) && $explicitAdjustment);
         if (
-            ! $this->isCentrixAsMobilePosCart($cart)
+            ! $adjustmentCart
             || ! array_key_exists('amount', $line)
             || $line['amount'] === null
         ) {
@@ -3377,13 +3389,13 @@ class CartOperationsController extends Controller
     }
 
     /**
-     * Apply an explicitly requested AS Mobile price adjustment after calculating
-     * the authoritative catalog price. The client can choose a multiplier only;
-     * the server owns both the reference price and the organization limit.
+     * Apply an authorized price adjustment after calculating the catalog price.
+     * Web Create Order can submit a multiplier or a direct price override; the
+     * latter is checked against the same organization policy.
      *
      * @param  array<string, mixed>  $line
      * @param  array<string, mixed>  $salesSettings
-     * @return array{0: float, 1: float}
+     * @return array{0: float, 1: float, 2: bool}
      */
     protected function applyMobilePriceAdjustment(
         array $line,
@@ -3400,15 +3412,69 @@ class CartOperationsController extends Controller
         float $unitPrice,
         float $amount,
     ): array {
+        $isMobileCart = $this->isCentrixAsMobilePosCart($cart);
+        $isWebCreateOrder = $this->isWebCreateOrderCart($cart);
+        $hasExplicitMultiplier = array_key_exists('price_adjustment_multiplier', $line)
+            && $line['price_adjustment_multiplier'] !== null;
+        if (! $isMobileCart && ! $isWebCreateOrder) {
+            return [$unitPrice, $amount, false];
+        }
+        if ($isMobileCart && ! $hasExplicitMultiplier) {
+            return [$unitPrice, $amount, false];
+        }
         if (
-            ! array_key_exists('price_adjustment_multiplier', $line)
-            || $line['price_adjustment_multiplier'] === null
-            || ! $this->isCentrixAsMobilePosCart($cart)
+            $isWebCreateOrder
+            && ! $hasExplicitMultiplier
+            && empty($salesSettings['as_mobile_allow_price_update'])
         ) {
-            return [$unitPrice, $amount];
+            return [$unitPrice, $amount, false];
+        }
+        if ($isWebCreateOrder && $product->sell_by_amount && ! $hasExplicitMultiplier) {
+            return [$unitPrice, $amount, false];
         }
 
-        $multiplier = (float) $line['price_adjustment_multiplier'];
+        $webBase = null;
+        if ($isWebCreateOrder) {
+            $webBase = $this->resolveWebCreateOrderPriceAdjustmentBase(
+                $line,
+                $product,
+                $gate,
+                $salesSettings,
+                $cart,
+                $baseQuantity,
+                $isRetail,
+                $retailMeasureLevel,
+                $priceBasis,
+                $discountGiven,
+            );
+        }
+
+        if (
+            $hasExplicitMultiplier
+            && $isWebCreateOrder
+            && abs((float) $line['price_adjustment_multiplier'] - 1) < 0.000001
+        ) {
+            $hasExplicitMultiplier = false;
+        }
+
+        if ($hasExplicitMultiplier) {
+            $multiplier = (float) $line['price_adjustment_multiplier'];
+        } else {
+            [, $baseAmount] = $webBase;
+            $baseGross = max(0, $baseAmount) + max(0, $discountGiven);
+            $requestedAmount = array_key_exists('amount', $line) && $line['amount'] !== null
+                ? (float) $line['amount']
+                : $amount;
+            $requestedGross = max(0, $requestedAmount) + max(0, $discountGiven);
+            if ($baseGross <= 0) {
+                return [$unitPrice, $amount, false];
+            }
+            if (abs($requestedGross - $baseGross) <= 0.01) {
+                return [$unitPrice, $amount, false];
+            }
+            $multiplier = $requestedGross / $baseGross;
+        }
+
         $percent = \App\Services\OrganizationPlatformConfigService::mobilePriceAdjustmentPercent($salesSettings);
         $decreaseAllowed = \App\Services\OrganizationPlatformConfigService::mobilePriceDecreaseAllowed($salesSettings);
         $low = $decreaseAllowed ? ($percent === null ? null : 1 - ($percent / 100)) : 1.0;
@@ -3426,11 +3492,11 @@ class CartOperationsController extends Controller
                 default => 'Enter a selling price greater than zero.',
             };
             throw ValidationException::withMessages([
-                'price_adjustment_multiplier' => [$message],
+                ($hasExplicitMultiplier ? 'price_adjustment_multiplier' : 'unit_price') => [$message],
             ]);
         }
         if (abs($multiplier - 1) < 0.000001) {
-            return [$unitPrice, $amount];
+            return [$unitPrice, $amount, false];
         }
 
         $canUpdatePrice = ! empty($salesSettings['as_mobile_allow_price_update'])
@@ -3442,13 +3508,38 @@ class CartOperationsController extends Controller
             );
         if (! $canUpdatePrice) {
             throw ValidationException::withMessages([
-                'price_adjustment_multiplier' => ['You do not have permission to update selling prices in Centrix AS Mobile.'],
+                ($hasExplicitMultiplier ? 'price_adjustment_multiplier' : 'unit_price') => [
+                    $isMobileCart
+                        ? 'You do not have permission to update selling prices in Centrix AS Mobile.'
+                        : 'You do not have permission to update selling prices in web Create Order.',
+                ],
+            ]);
+        }
+        if (
+            $isWebCreateOrder
+            && ! SalesCheckoutSettings::allowsEditableUnitPrice($salesSettings, 'backoffice')
+        ) {
+            throw ValidationException::withMessages([
+                ($hasExplicitMultiplier ? 'price_adjustment_multiplier' : 'unit_price') => [
+                    'Selling price edits are disabled for web Create Order.',
+                ],
             ]);
         }
         if ($product->sell_by_amount || $unitPrice <= 0) {
             throw ValidationException::withMessages([
-                'price_adjustment_multiplier' => ['Price updates are unavailable for this product.'],
+                ($hasExplicitMultiplier ? 'price_adjustment_multiplier' : 'unit_price') => [
+                    'Price updates are unavailable for this product.',
+                ],
             ]);
+        }
+
+        if ($isWebCreateOrder) {
+            [$unitPrice, $amount] = $webBase;
+            $baseGross = round(max(0, $amount) + max(0, $discountGiven), 2);
+            $adjustedGross = round($baseGross * $multiplier, 2);
+            $adjustedAmount = round(max(0, $adjustedGross - max(0, $discountGiven)), 2);
+
+            return [round($unitPrice * $multiplier, 4), $adjustedAmount, true];
         }
 
         $entryQuantity = app(PosLinePricingService::class)->entryQuantityForLine(
@@ -3468,7 +3559,45 @@ class CartOperationsController extends Controller
         $adjustedGross = round($baseGross * $multiplier, 2);
         $adjustedAmount = round(max(0, $adjustedGross - max(0, $discountGiven)), 2);
 
-        return [round($unitPrice * $multiplier, 4), $adjustedAmount];
+        return [round($unitPrice * $multiplier, 4), $adjustedAmount, true];
+    }
+
+    /**
+     * Resolve the web Create Order reference price without trusting a client
+     * unit-price override.
+     *
+     * @param  array<string, mixed>  $line
+     * @param  array<string, mixed>  $salesSettings
+     * @return array{0: float, 1: float}
+     */
+    protected function resolveWebCreateOrderPriceAdjustmentBase(
+        array $line,
+        Product $product,
+        CapabilityGate $gate,
+        array $salesSettings,
+        TemporaryCart $cart,
+        float $baseQuantity,
+        bool $isRetail,
+        ?string $retailMeasureLevel,
+        ?string $priceBasis,
+        float $discountGiven,
+    ): array {
+        [$unitPrice, $amount] = app(PosLinePricingService::class)->resolveLineAmounts(
+            $product,
+            $baseQuantity,
+            $isRetail,
+            $discountGiven,
+            app(MobileRouteMarkupCheckoutService::class)->routeIdForCartPricing($cart, $salesSettings),
+            null,
+            false,
+            $priceBasis === null ? null : (int) $product->organization_id,
+            ! empty($line['mixture_group_id']),
+            $retailMeasureLevel,
+            $priceBasis,
+        );
+        $amount = $this->applyCashRoundingIfNeeded($cart, $gate, $salesSettings, $line, $amount);
+
+        return [$unitPrice, $amount];
     }
 
     protected function resolveIntermediaryPriceBasis(array $line, Product $product, array $salesSettings): ?string
