@@ -1069,6 +1069,9 @@ class CapabilityGate
             'as_mobile_price_adjustment_percent' => \App\Services\OrganizationPlatformConfigService::mobilePriceAdjustmentPercent(
                 $this->moduleSettings('sales'),
             ),
+            'as_mobile_allow_price_decrease' => \App\Services\OrganizationPlatformConfigService::mobilePriceDecreaseAllowed(
+                $this->moduleSettings('sales'),
+            ),
             'as_mobile_post_login_screen' => in_array(
                 (string) ($this->moduleSettings('sales')['as_mobile_post_login_screen'] ?? 'module_home'),
                 ['module_home', 'operations_dashboard'],

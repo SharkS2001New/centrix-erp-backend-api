@@ -65,6 +65,20 @@ class OrganizationPlatformConfigService
         return min(1000.0, $percent);
     }
 
+    /**
+     * True allows a price above or below the selling price.
+     * False allows only the selling price or a higher price.
+     * A missing value stays on.
+     */
+    public static function mobilePriceDecreaseAllowed(array $salesSettings): bool
+    {
+        if (! array_key_exists('as_mobile_allow_price_decrease', $salesSettings)) {
+            return true;
+        }
+
+        return filter_var($salesSettings['as_mobile_allow_price_decrease'], FILTER_VALIDATE_BOOLEAN);
+    }
+
     /** @return list<string> */
     public function platformControlledDistributionKeys(): array
     {
@@ -181,6 +195,13 @@ class OrganizationPlatformConfigService
         if (array_key_exists('as_mobile_price_adjustment_percent', $salesPlatform)) {
             $nextSales['as_mobile_price_adjustment_percent'] = self::normalizeMobilePriceAdjustmentPercent(
                 $salesPlatform['as_mobile_price_adjustment_percent'],
+            );
+        }
+
+        if (array_key_exists('as_mobile_allow_price_decrease', $salesPlatform)) {
+            $nextSales['as_mobile_allow_price_decrease'] = filter_var(
+                $salesPlatform['as_mobile_allow_price_decrease'],
+                FILTER_VALIDATE_BOOLEAN,
             );
         }
 
@@ -802,6 +823,7 @@ class OrganizationPlatformConfigService
             'as_mobile_ask_quantity_on_add' => false,
             'as_mobile_allow_price_update' => false,
             'as_mobile_price_adjustment_percent' => 20,
+            'as_mobile_allow_price_decrease' => true,
             'as_mobile_pos_mode' => 'modern',
             'as_mobile_legacy_pos_mode' => false,
             'as_mobile_show_order_items_by_line' => true,
@@ -968,6 +990,9 @@ class OrganizationPlatformConfigService
             'as_mobile_price_adjustment_percent' => array_key_exists('as_mobile_price_adjustment_percent', $customSales)
                 ? self::normalizeMobilePriceAdjustmentPercent($customSales['as_mobile_price_adjustment_percent'])
                 : 20,
+            'as_mobile_allow_price_decrease' => array_key_exists('as_mobile_allow_price_decrease', $customSales)
+                ? filter_var($customSales['as_mobile_allow_price_decrease'], FILTER_VALIDATE_BOOLEAN)
+                : true,
             'as_mobile_pos_mode' => self::resolveAsMobilePosMode($sales),
             'as_mobile_legacy_pos_mode' => (bool) ($sales['as_mobile_legacy_pos_mode'] ?? false),
             'as_mobile_show_order_items_by_line' => true,

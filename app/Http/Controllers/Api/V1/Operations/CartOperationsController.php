@@ -3410,18 +3410,23 @@ class CartOperationsController extends Controller
 
         $multiplier = (float) $line['price_adjustment_multiplier'];
         $percent = \App\Services\OrganizationPlatformConfigService::mobilePriceAdjustmentPercent($salesSettings);
-        if ($percent !== null) {
-            $low = 1 - ($percent / 100);
-            $high = 1 + ($percent / 100);
-            if (! is_finite($multiplier) || $multiplier < $low - 0.000001 || $multiplier > $high + 0.000001) {
-                $label = rtrim(rtrim(number_format($percent, 2, '.', ''), '0'), '.');
-                throw ValidationException::withMessages([
-                    'price_adjustment_multiplier' => ["Price must be within {$label}% of the current selling price."],
-                ]);
-            }
-        } elseif (! is_finite($multiplier) || $multiplier <= 0) {
+        $decreaseAllowed = \App\Services\OrganizationPlatformConfigService::mobilePriceDecreaseAllowed($salesSettings);
+        $low = $decreaseAllowed ? ($percent === null ? null : 1 - ($percent / 100)) : 1.0;
+        $high = $percent === null ? null : 1 + ($percent / 100);
+        $below = $low !== null && $multiplier < $low - 0.000001;
+        $above = $high !== null && $multiplier > $high + 0.000001;
+        if (! is_finite($multiplier) || $multiplier <= 0 || $below || $above) {
+            $label = $percent === null
+                ? null
+                : rtrim(rtrim(number_format($percent, 2, '.', ''), '0'), '.');
+            $message = match (true) {
+                ! $decreaseAllowed && $percent === null => 'Price must be at or above the current selling price.',
+                ! $decreaseAllowed => "Price must be at or above the selling price and within {$label}% above it.",
+                $percent !== null => "Price must be within {$label}% of the current selling price.",
+                default => 'Enter a selling price greater than zero.',
+            };
             throw ValidationException::withMessages([
-                'price_adjustment_multiplier' => ['Enter a selling price greater than zero.'],
+                'price_adjustment_multiplier' => [$message],
             ]);
         }
         if (abs($multiplier - 1) < 0.000001) {

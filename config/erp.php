@@ -316,6 +316,7 @@ return [
             'as_mobile_ask_quantity_on_add',
             'as_mobile_allow_price_update',
             'as_mobile_price_adjustment_percent',
+            'as_mobile_allow_price_decrease',
             'as_mobile_pos_mode',
             'as_mobile_legacy_pos_mode',
             'as_mobile_show_order_items_by_line',
@@ -681,6 +682,8 @@ return [
             'as_mobile_allow_price_update' => false,
             // 20 keeps today’s limit. Null, set by Platform Admin, means no limit.
             'as_mobile_price_adjustment_percent' => 20,
+            // On allows a price above or below the selling price. Off allows only the selling price or higher.
+            'as_mobile_allow_price_decrease' => true,
             'as_mobile_legacy_pos_mode' => false,
             'as_mobile_pos_mode' => null,
             'as_mobile_show_order_items_by_line' => true,
