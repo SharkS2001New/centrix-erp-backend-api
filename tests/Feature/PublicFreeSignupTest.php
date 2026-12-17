@@ -6,8 +6,11 @@ use App\Models\Organization;
 use App\Models\PlatformPlan;
 use App\Models\PlatformSetupProfile;
 use App\Models\PlatformSubscription;
+use App\Models\User;
 use App\Services\Erp\SetupProfileMenuService;
 use App\Services\Platform\OrganizationLicenseService;
+use App\Services\Platform\PublicFreeSignupService;
+use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
 
@@ -218,6 +221,26 @@ class PublicFreeSignupTest extends TestCase
         $this->getJson('/api/v1/public/self-serve-plans?industry=commerce')
             ->assertOk()
             ->assertJsonPath('data.0.setup_profile_keys', ['wholesale_retail']);
+    }
+
+    public function test_platform_plan_editor_receives_signup_eligible_setup_types(): void
+    {
+        Sanctum::actingAs(User::query()->where('username', 'superadmin')->firstOrFail());
+        $setupTypes = app(PublicFreeSignupService::class)->setupTypeOptions();
+
+        $this->getJson('/api/v1/admin/platform-plans')
+            ->assertOk()
+            ->assertJsonPath('setup_types', $setupTypes);
+
+        $setupType = collect($setupTypes)->firstWhere('industry', 'commerce');
+        $this->assertNotNull($setupType);
+
+        $this->postJson('/api/v1/admin/platform-plans', [
+            'name' => 'Eligible setup type plan',
+            'industry' => 'commerce',
+            'setup_profile_keys' => [$setupType['id']],
+        ])->assertCreated()
+            ->assertJsonPath('data.setup_profile_keys', [$setupType['id']]);
     }
 
     public function test_public_free_signup_rejects_setup_types_not_allowed_by_the_selected_package(): void

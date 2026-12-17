@@ -28,6 +28,7 @@ class PlatformPlanController extends Controller
         return response()->json([
             'data' => $query->get(),
             'catalog' => app(PackageFeatureCatalog::class)->all(),
+            'setup_types' => app(PublicFreeSignupService::class)->setupTypeOptions(),
         ]);
     }
 

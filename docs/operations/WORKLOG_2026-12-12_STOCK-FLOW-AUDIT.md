@@ -156,3 +156,17 @@ focused stock-take regressions were rerun: 2 passed, 17 assertions.
 - Historical ledger arithmetic/continuity anomalies and the nine Store
   balances without ledger history remain open from the initial audit.
 - No commit or push was made.
+
+## 2026-12-17 follow-up — queued stock-take completion alert
+
+- Traced `CompleteStockTakeSessionJob` through the stock-take completion
+  transaction. The supplied email identifies the job class but omits the
+  exception message and stack trace required to distinguish validation,
+  database, timeout, or inventory-ledger failures.
+- The configured local database has no matching row in `failed_jobs` or
+  `system_issue_reports`; no production database or host was queried.
+- No source change is justified by the alert alone. Obtain the matching
+  System errors & reports entry's `exception_class`, `exception_message`, and
+  `technical_detail` (stack trace) before changing completion behavior.
+- No code, stock, accounting records, or production infrastructure were
+  changed.
