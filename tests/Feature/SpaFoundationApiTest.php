@@ -125,6 +125,24 @@ class SpaFoundationApiTest extends TestCase
         ]);
     }
 
+    public function test_spa_profile_accepts_one_business_type_for_the_tenant(): void
+    {
+        $this->putJson('/api/v1/spa/profile', [
+            'business_types' => ['salon'],
+        ])->assertOk()
+            ->assertJsonPath('data.business_types', ['salon'])
+            ->assertJsonPath('data.primary_view', 'calendar');
+
+        $this->putJson('/api/v1/spa/profile', [
+            'business_types' => ['salon', 'kinyozi'],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('business_types');
+
+        $this->getJson('/api/v1/spa/profile')
+            ->assertOk()
+            ->assertJsonPath('data.business_types', ['salon']);
+    }
+
     public function test_service_resource_crud_and_queue_status_contract(): void
     {
         $service = $this->postJson('/api/v1/spa/services', [

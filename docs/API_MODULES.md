@@ -2,6 +2,13 @@
 
 Base URL: `/api/v1` — Bearer token (Sanctum) unless noted.
 
+## Beauty & Wellness configuration
+
+`GET /spa/profile` returns the tenant's configured beauty business type.
+`PUT /spa/profile` accepts exactly one `business_types` value (`kinyozi`,
+`salon`, `spa`, or `nails`); that selection applies to the whole tenant, not
+individual branches.
+
 ## Reports (`/reports/*`)
 
 **Catalog:** `GET /reports/` — lists all report keys grouped by category (sales, inventory, finance, operations).

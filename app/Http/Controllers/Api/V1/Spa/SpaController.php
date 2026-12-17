@@ -34,7 +34,7 @@ class SpaController extends Controller
     public function profileUpdate(Request $request)
     {
         $data = $request->validate([
-            'business_types' => ['required', 'array', 'min:1', 'max:4'],
+            'business_types' => ['required', 'array', 'size:1'],
             'business_types.*' => ['string', 'distinct', Rule::in(['kinyozi', 'salon', 'spa', 'nails'])],
         ]);
         $org = $this->spaOrganization($request);
