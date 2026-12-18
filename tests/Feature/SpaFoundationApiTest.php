@@ -541,6 +541,9 @@ class SpaFoundationApiTest extends TestCase
             'branch_id' => $this->branch->id,
             'employee_code' => 'SPA-STAFF-'.uniqid(),
             'full_name' => 'Amina Therapist',
+            'middle_name' => 'M',
+            'job_title' => 'Therapist',
+            'phone' => '0712345678',
             'employment_status' => 'active',
             'is_active' => true,
         ]);
@@ -557,7 +560,10 @@ class SpaFoundationApiTest extends TestCase
             ->assertOk()
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.id', $ownStaffId)
-            ->assertJsonPath('data.0.full_name', 'Amina Therapist');
+            ->assertJsonPath('data.0.full_name', 'Amina Therapist')
+            ->assertJsonPath('data.0.middle_name', 'M')
+            ->assertJsonPath('data.0.job_title', 'Therapist')
+            ->assertJsonPath('data.0.phone', '0712345678');
 
         $branchUser = $this->branchUser(
             $this->organization,

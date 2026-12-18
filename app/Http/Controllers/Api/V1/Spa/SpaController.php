@@ -269,12 +269,19 @@ class SpaController extends Controller
                 $query->where('branch_id', $branchId)->orWhereNull('branch_id');
             })
             ->orderBy('full_name')
-            ->get(['id', 'full_name']);
+            ->get(['id', 'full_name', 'first_name', 'middle_name', 'last_name', 'job_title', 'phone', 'is_active', 'work_weekdays']);
 
         return response()->json([
             'data' => $rows->map(fn (Employee $employee) => [
                 'id' => $employee->id,
                 'full_name' => $employee->full_name,
+                'first_name' => $employee->first_name,
+                'middle_name' => $employee->middle_name,
+                'last_name' => $employee->last_name,
+                'job_title' => $employee->job_title,
+                'phone' => $employee->phone,
+                'is_active' => (bool) $employee->is_active,
+                'work_weekdays' => $employee->work_weekdays,
             ])->values(),
         ]);
     }
