@@ -32,7 +32,7 @@ class SpaIndustryTest extends TestCase
         );
     }
 
-    public function test_spa_setup_does_not_turn_on_retail_or_hotel_tills(): void
+    public function test_spa_setup_enables_admin_and_payroll_without_retail_or_hotel_tills(): void
     {
         $profile = config('erp.profiles.spa_kinyozi');
         $this->assertSame(['spa'], $profile['application_ids']);
@@ -45,8 +45,8 @@ class SpaIndustryTest extends TestCase
         $this->assertFalse($apps['backoffice']);
         $this->assertFalse($apps['hotel_bar_pos']);
         $this->assertFalse($apps['hospitality_backoffice']);
-        $this->assertFalse($modules['admin']);
-        $this->assertFalse($modules['hr_payroll']);
+        $this->assertTrue($modules['admin']);
+        $this->assertTrue($modules['hr_payroll']);
 
         $fromApps = app(ApplicationProvisioner::class)->enabledModulesFromApplications(
             ['spa' => true, 'admin' => false],
