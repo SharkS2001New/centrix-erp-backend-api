@@ -9,16 +9,16 @@ use App\Models\PlatformSubscription;
 use App\Models\Role;
 use App\Models\User;
 use Carbon\Carbon;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Laravel\Sanctum\Sanctum;
+use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
 
 class SpaFoundationApiTest extends TestCase
 {
-    use RefreshDatabase;
+    use RefreshesErpDatabase;
 
     protected User $admin;
 
@@ -196,7 +196,7 @@ class SpaFoundationApiTest extends TestCase
 
         $this->assertSame('waiting', $queue['status']);
         $this->assertStringStartsWith('W', $queue['queue_number']);
-        $this->assertSame('Walk In', $queue['customer_name']);
+        $this->assertSame('Amina Client', $queue['customer_name']);
         $this->assertSame((int) $client['id'], $queue['customer_num']);
 
         $this->postJson('/api/v1/spa/queue', [
@@ -255,7 +255,7 @@ class SpaFoundationApiTest extends TestCase
             'starts_at' => '2026-12-01 10:00:00',
         ])->assertCreated()->json('data');
 
-        $this->assertSame('Amina', $first['customer_name']);
+        $this->assertSame('Amina Client', $first['customer_name']);
         $this->assertSame((int) $client['id'], $first['customer_num']);
         $this->assertSame('Haircut', $first['service_name']);
         $this->assertSame('Chair 1', $first['resource_name']);
@@ -283,6 +283,42 @@ class SpaFoundationApiTest extends TestCase
         $this->patchJson('/api/v1/spa/appointments/'.$first['id'].'/status', [
             'status' => 'scheduled',
         ])->assertUnprocessable()->assertJsonValidationErrors('starts_at');
+    }
+
+    public function test_appointment_check_in_creates_one_queue_entry_and_queue_status_updates_the_booking(): void
+    {
+        $service = $this->postJson('/api/v1/spa/services', [
+            'branch_id' => $this->branch->id,
+            'name' => 'Check-in service',
+            'duration_minutes' => 30,
+        ])->assertCreated()->json('data');
+        $appointment = $this->postJson('/api/v1/spa/appointments', [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'Amina',
+            'service_id' => $service['id'],
+            'starts_at' => now()->addHour()->toDateTimeString(),
+        ])->assertCreated()->json('data');
+
+        $checkedIn = $this->patchJson('/api/v1/spa/appointments/'.$appointment['id'].'/status', [
+            'status' => 'checked_in',
+        ])->assertOk()
+            ->assertJsonPath('data.status', 'checked_in')
+            ->assertJsonPath('data.queue_entry.appointment_id', $appointment['id'])
+            ->json('data');
+        $queueId = $checkedIn['queue_entry']['id'];
+
+        $this->patchJson('/api/v1/spa/appointments/'.$appointment['id'].'/status', [
+            'status' => 'checked_in',
+        ])->assertOk()->assertJsonPath('data.queue_entry.id', $queueId);
+
+        $this->patchJson('/api/v1/spa/queue/'.$queueId.'/status', ['status' => 'serving'])
+            ->assertOk()->assertJsonPath('data.appointment_status', 'in_progress');
+        $this->patchJson('/api/v1/spa/queue/'.$queueId.'/status', ['status' => 'completed'])
+            ->assertOk();
+
+        $this->getJson('/api/v1/spa/appointments?branch_id='.$this->branch->id)
+            ->assertOk()
+            ->assertJsonPath('data.0.status', 'completed');
     }
 
     public function test_appointment_can_be_rescheduled_with_its_existing_inactive_service(): void
@@ -564,6 +600,7 @@ class SpaFoundationApiTest extends TestCase
             'middle_name' => 'M',
             'job_title' => 'Therapist',
             'phone' => '0712345678',
+            'base_salary' => 38500,
             'employment_status' => 'active',
             'is_active' => true,
         ]);
@@ -583,7 +620,9 @@ class SpaFoundationApiTest extends TestCase
             ->assertJsonPath('data.0.full_name', 'Amina Therapist')
             ->assertJsonPath('data.0.middle_name', 'M')
             ->assertJsonPath('data.0.job_title', 'Therapist')
-            ->assertJsonPath('data.0.phone', '0712345678');
+            ->assertJsonPath('data.0.phone', '0712345678')
+            ->assertJsonPath('data.0.base_salary', 38500)
+            ->assertJsonPath('data.0.shift_id', null);
 
         $branchUser = $this->branchUser(
             $this->organization,

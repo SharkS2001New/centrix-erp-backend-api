@@ -621,6 +621,13 @@ class SpaCommerceController extends Controller
                 ->where('organization_id', $orgId)
                 ->whereKey((int) $data['appointment_id'])
                 ->update(['status' => 'completed']);
+            if (Schema::hasTable('spa_queue_entries')) {
+                SpaQueueEntry::query()
+                    ->where('organization_id', $orgId)
+                    ->where('appointment_id', (int) $data['appointment_id'])
+                    ->whereIn('status', ['waiting', 'serving'])
+                    ->update(['status' => 'completed']);
+            }
         }
         if (! empty($data['queue_id']) && Schema::hasTable('spa_queue_entries')) {
             SpaQueueEntry::query()

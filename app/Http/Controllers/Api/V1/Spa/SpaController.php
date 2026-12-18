@@ -561,7 +561,7 @@ class SpaController extends Controller
         $data = $request->validate([
             'status' => ['required', Rule::in(['scheduled', 'checked_in', 'in_progress', 'completed', 'cancelled', 'no_show'])],
         ]);
-        $updated = DB::transaction(function () use ($request, $appointment, $data) {
+        [$updated, $queueEntry, $queueCreated] = DB::transaction(function () use ($request, $appointment, $data) {
             $appointment = SpaAppointment::query()->whereKey($appointment->id)->lockForUpdate()->firstOrFail();
             $this->owns($request, $appointment->organization_id, $appointment->branch_id);
             $resourceId = $appointment->resource_id ? (int) $appointment->resource_id : null;
@@ -577,17 +577,77 @@ class SpaController extends Controller
                 (int) $appointment->id,
                 $data['status'],
             );
-            $updates = ['status' => $data['status']];
-            if (in_array($data['status'], ['scheduled', 'checked_in'], true)
+            $queueEntry = null;
+            $queueCreated = false;
+            $appointmentStatus = $data['status'];
+            if (in_array($data['status'], ['checked_in', 'in_progress'], true)) {
+                if (in_array($appointment->status, ['completed', 'cancelled', 'no_show'], true)) {
+                    throw ValidationException::withMessages([
+                        'status' => 'A closed appointment cannot be checked in or started.',
+                    ]);
+                }
+                if ($data['status'] === 'checked_in' && $appointment->status === 'in_progress') {
+                    throw ValidationException::withMessages([
+                        'status' => 'An appointment already in service cannot return to the queue.',
+                    ]);
+                }
+                [$queueEntry, $queueCreated] = $this->ensureAppointmentQueueEntry($appointment);
+                $queueStatus = $data['status'] === 'in_progress' || $queueEntry->status === 'serving'
+                    ? 'serving'
+                    : 'waiting';
+                if ($queueStatus === 'serving') {
+                    $appointmentStatus = 'in_progress';
+                }
+                $queueUpdates = ['status' => $queueStatus];
+                if (Schema::hasColumn('spa_queue_entries', 'started_at')) {
+                    $queueUpdates['started_at'] = $queueStatus === 'serving'
+                        ? ($queueEntry->started_at ?? now())
+                        : null;
+                }
+                $queueEntry->update($queueUpdates);
+            } elseif (in_array($data['status'], ['completed', 'cancelled', 'no_show'], true)) {
+                $queueEntry = SpaQueueEntry::query()
+                    ->where('organization_id', $appointment->organization_id)
+                    ->where('appointment_id', $appointment->id)
+                    ->lockForUpdate()
+                    ->first();
+                if ($queueEntry && in_array($queueEntry->status, ['waiting', 'serving'], true)) {
+                    $queueUpdates = ['status' => $data['status'] === 'completed' ? 'completed' : 'cancelled'];
+                    if (Schema::hasColumn('spa_queue_entries', 'started_at') && $data['status'] !== 'completed') {
+                        $queueUpdates['started_at'] = null;
+                    }
+                    $queueEntry->update($queueUpdates);
+                }
+            }
+            $updates = ['status' => $appointmentStatus];
+            if (in_array($appointmentStatus, ['scheduled', 'checked_in'], true)
                 && in_array($appointment->status, ['cancelled', 'no_show'], true)) {
                 $updates['reminder_sent_at'] = null;
             }
             $appointment->update($updates);
 
-            return $appointment->fresh(['service', 'resource', 'staff']);
+            return [
+                $appointment->fresh(['service', 'resource', 'staff']),
+                $queueEntry?->fresh(['service', 'resource', 'staff']),
+                $queueCreated,
+            ];
         });
 
-        return response()->json(['data' => $this->presentAppointment($updated)]);
+        if ($queueCreated && $queueEntry) {
+            $this->notifyAssignedStaff(
+                $queueEntry->staff_id ? (int) $queueEntry->staff_id : null,
+                'Appointment checked in',
+                $queueEntry->customer_name.' has joined the service queue.',
+                '/spa?tab=queue',
+            );
+        }
+
+        $payload = $this->presentAppointment($updated);
+        if ($queueEntry) {
+            $payload['queue_entry'] = $this->presentQueueEntry($queueEntry);
+        }
+
+        return response()->json(['data' => $payload]);
     }
 
     public function queueList(Request $request)
@@ -665,22 +725,7 @@ class SpaController extends Controller
                 ->whereKey($branchId)->lockForUpdate()->firstOrFail();
             [$service, $resource, $staff] = $this->queueAssignments($request, $orgId, $branchId, $data);
             $this->assertServiceStaffAssignment($service, $staff);
-            $count = SpaQueueEntry::query()->where('organization_id', $orgId)->where('branch_id', $branchId)->count();
-            $lastPosition = SpaQueueEntry::query()
-                ->where('organization_id', $orgId)
-                ->where('branch_id', $branchId)
-                ->where('status', 'waiting')
-                ->max('queue_position');
-            $position = max((int) $lastPosition, (int) SpaQueueEntry::query()
-                ->where('organization_id', $orgId)
-                ->where('branch_id', $branchId)
-                ->where('status', 'waiting')
-                ->count()) + 1;
-            $queueNumber = 'W'.str_pad((string) ($count + 1), 3, '0', STR_PAD_LEFT);
-            while (SpaQueueEntry::query()->where('organization_id', $orgId)->where('branch_id', $branchId)->where('queue_number', $queueNumber)->exists()) {
-                $count++;
-                $queueNumber = 'W'.str_pad((string) ($count + 1), 3, '0', STR_PAD_LEFT);
-            }
+            [$queueNumber, $position] = $this->nextQueueSlot($orgId, $branchId);
 
             return SpaQueueEntry::create([
                 'organization_id' => $orgId,
@@ -817,22 +862,52 @@ class SpaController extends Controller
 
     public function queueStatus(Request $request, SpaQueueEntry $entry)
     {
-        $this->owns($request, $entry->organization_id, $entry->branch_id);
         $data = $request->validate([
             'status' => ['required', Rule::in(['waiting', 'serving', 'completed', 'cancelled'])],
         ]);
-        $updates = ['status' => $data['status']];
-        if (Schema::hasColumn('spa_queue_entries', 'started_at')) {
-            if ($data['status'] === 'serving' && $entry->started_at === null) {
-                $updates['started_at'] = now();
-            }
-            if ($data['status'] === 'waiting') {
-                $updates['started_at'] = null;
-            }
-        }
-        $entry->update($updates);
+        [$entry, $appointment] = DB::transaction(function () use ($request, $entry, $data) {
+            $snapshot = SpaQueueEntry::query()->whereKey($entry->id)->firstOrFail();
+            $appointment = $snapshot->appointment_id
+                ? SpaAppointment::query()->whereKey($snapshot->appointment_id)->lockForUpdate()->first()
+                : null;
+            $entry = SpaQueueEntry::query()->whereKey($snapshot->id)->lockForUpdate()->firstOrFail();
+            $this->owns($request, $entry->organization_id, $entry->branch_id);
 
-        return response()->json(['data' => $this->presentQueueEntry($entry->fresh(['service', 'resource', 'staff']))]);
+            $updates = ['status' => $data['status']];
+            if (Schema::hasColumn('spa_queue_entries', 'started_at')) {
+                if ($data['status'] === 'serving' && $entry->started_at === null) {
+                    $updates['started_at'] = now();
+                }
+                if ($data['status'] === 'waiting') {
+                    $updates['started_at'] = null;
+                }
+            }
+            $entry->update($updates);
+
+            if ($appointment && (int) $appointment->organization_id === (int) $entry->organization_id) {
+                $appointmentStatus = match ($data['status']) {
+                    'waiting' => 'checked_in',
+                    'serving' => 'in_progress',
+                    'completed' => 'completed',
+                    'cancelled' => 'cancelled',
+                };
+                if (! in_array($appointment->status, ['completed', 'cancelled', 'no_show'], true)) {
+                    $appointment->update(['status' => $appointmentStatus]);
+                }
+            }
+
+            return [
+                $entry->fresh(['service', 'resource', 'staff']),
+                $appointment?->fresh(['service', 'resource', 'staff']),
+            ];
+        });
+
+        $payload = $this->presentQueueEntry($entry);
+        if ($appointment) {
+            $payload['appointment_status'] = $appointment->status;
+        }
+
+        return response()->json(['data' => $payload]);
     }
 
     protected function scoped(Builder $query, Request $request): Builder
@@ -868,6 +943,111 @@ class SpaController extends Controller
         }
 
         return $customer;
+    }
+
+    /**
+     * @return array{0: SpaQueueEntry, 1: bool}
+     */
+    protected function ensureAppointmentQueueEntry(SpaAppointment $appointment): array
+    {
+        Branch::query()
+            ->where('organization_id', $appointment->organization_id)
+            ->whereKey($appointment->branch_id)
+            ->lockForUpdate()
+            ->firstOrFail();
+        $existing = SpaQueueEntry::query()
+            ->where('organization_id', $appointment->organization_id)
+            ->where('appointment_id', $appointment->id)
+            ->lockForUpdate()
+            ->first();
+
+        if ($existing && $existing->status !== 'cancelled') {
+            if ($existing->status === 'completed') {
+                throw ValidationException::withMessages([
+                    'status' => 'This appointment already has a completed queue entry.',
+                ]);
+            }
+
+            return [$existing, false];
+        }
+
+        [$queueNumber, $position] = $this->nextQueueSlot(
+            (int) $appointment->organization_id,
+            (int) $appointment->branch_id,
+        );
+
+        if ($existing) {
+            $updates = [
+                'queue_number' => $queueNumber,
+                'queue_position' => $position,
+                'service_id' => $appointment->service_id,
+                'resource_id' => $appointment->resource_id,
+                'staff_id' => $appointment->staff_id,
+                'customer_num' => $appointment->customer_num,
+                'customer_name' => $appointment->customer_name,
+                'customer_phone' => $appointment->customer_phone,
+                'arrived_at' => now(),
+                'status' => 'waiting',
+            ];
+            if (Schema::hasColumn('spa_queue_entries', 'started_at')) {
+                $updates['started_at'] = null;
+            }
+            $existing->update($updates);
+
+            return [$existing, true];
+        }
+
+        return [
+            SpaQueueEntry::create([
+                'organization_id' => $appointment->organization_id,
+                'branch_id' => $appointment->branch_id,
+                'appointment_id' => $appointment->id,
+                'service_id' => $appointment->service_id,
+                'resource_id' => $appointment->resource_id,
+                'staff_id' => $appointment->staff_id,
+                'customer_num' => $appointment->customer_num,
+                'queue_number' => $queueNumber,
+                'queue_position' => $position,
+                'customer_name' => $appointment->customer_name,
+                'customer_phone' => $appointment->customer_phone,
+                'arrived_at' => now(),
+                'status' => 'waiting',
+                'notes' => $appointment->notes,
+            ]),
+            true,
+        ];
+    }
+
+    /**
+     * @return array{0: string, 1: int}
+     */
+    protected function nextQueueSlot(int $organizationId, int $branchId): array
+    {
+        $count = SpaQueueEntry::query()
+            ->where('organization_id', $organizationId)
+            ->where('branch_id', $branchId)
+            ->count();
+        $lastPosition = SpaQueueEntry::query()
+            ->where('organization_id', $organizationId)
+            ->where('branch_id', $branchId)
+            ->where('status', 'waiting')
+            ->max('queue_position');
+        $position = max((int) $lastPosition, (int) SpaQueueEntry::query()
+            ->where('organization_id', $organizationId)
+            ->where('branch_id', $branchId)
+            ->where('status', 'waiting')
+            ->count()) + 1;
+        $queueNumber = 'W'.str_pad((string) ($count + 1), 3, '0', STR_PAD_LEFT);
+        while (SpaQueueEntry::query()
+            ->where('organization_id', $organizationId)
+            ->where('branch_id', $branchId)
+            ->where('queue_number', $queueNumber)
+            ->exists()) {
+            $count++;
+            $queueNumber = 'W'.str_pad((string) ($count + 1), 3, '0', STR_PAD_LEFT);
+        }
+
+        return [$queueNumber, $position];
     }
 
     protected function requireBranchId(Request $request, ?int $requested): int
@@ -1270,6 +1450,7 @@ class SpaController extends Controller
         return [
             'id' => $row->id,
             'branch_id' => $row->branch_id,
+            'appointment_id' => $row->appointment_id,
             'customer_num' => $row->customer_num,
             'queue_number' => $row->queue_number,
             'customer_name' => $row->customer_name,
