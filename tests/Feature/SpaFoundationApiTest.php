@@ -145,6 +145,11 @@ class SpaFoundationApiTest extends TestCase
 
     public function test_service_resource_crud_and_queue_status_contract(): void
     {
+        $client = $this->postJson('/api/v1/spa/clients', [
+            'name' => 'Amina Client',
+            'phone' => '0700000002',
+        ])->assertCreated()->json('data');
+
         $service = $this->postJson('/api/v1/spa/services', [
             'branch_id' => $this->branch->id,
             'name' => 'Deep tissue',
@@ -184,6 +189,7 @@ class SpaFoundationApiTest extends TestCase
             'branch_id' => $this->branch->id,
             'customer_name' => 'Walk In',
             'customer_phone' => '0700000001',
+            'customer_num' => (int) $client['id'],
             'service_id' => $service['id'],
             'resource_id' => $resource['id'],
         ])->assertCreated()->json('data');
@@ -191,6 +197,13 @@ class SpaFoundationApiTest extends TestCase
         $this->assertSame('waiting', $queue['status']);
         $this->assertStringStartsWith('W', $queue['queue_number']);
         $this->assertSame('Walk In', $queue['customer_name']);
+        $this->assertSame((int) $client['id'], $queue['customer_num']);
+
+        $this->postJson('/api/v1/spa/queue', [
+            'branch_id' => $this->branch->id,
+            'customer_name' => 'Foreign client',
+            'customer_num' => 999999,
+        ])->assertUnprocessable()->assertJsonValidationErrors('customer_num');
 
         $this->patchJson('/api/v1/spa/queue/'.$queue['id'].'/status', ['status' => 'serving'])
             ->assertOk()->assertJsonPath('data.status', 'serving');
@@ -216,6 +229,11 @@ class SpaFoundationApiTest extends TestCase
 
     public function test_appointment_conflict_and_status_contract(): void
     {
+        $client = $this->postJson('/api/v1/spa/clients', [
+            'name' => 'Amina Client',
+            'phone' => '0700000003',
+        ])->assertCreated()->json('data');
+
         $service = $this->postJson('/api/v1/spa/services', [
             'branch_id' => $this->branch->id,
             'name' => 'Haircut',
@@ -231,12 +249,14 @@ class SpaFoundationApiTest extends TestCase
         $first = $this->postJson('/api/v1/spa/appointments', [
             'branch_id' => $this->branch->id,
             'customer_name' => 'Amina',
+            'customer_num' => (int) $client['id'],
             'service_id' => $service['id'],
             'resource_id' => $resource['id'],
             'starts_at' => '2026-12-01 10:00:00',
         ])->assertCreated()->json('data');
 
         $this->assertSame('Amina', $first['customer_name']);
+        $this->assertSame((int) $client['id'], $first['customer_num']);
         $this->assertSame('Haircut', $first['service_name']);
         $this->assertSame('Chair 1', $first['resource_name']);
         $this->assertSame(30, $first['duration_minutes']);

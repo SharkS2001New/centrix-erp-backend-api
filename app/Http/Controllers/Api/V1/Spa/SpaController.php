@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1\Spa;
 
 use App\Http\Controllers\Controller;
 use App\Models\Branch;
+use App\Models\Customer;
 use App\Models\Employee;
 use App\Models\Organization;
 use App\Models\Spa\SpaAppointment;
@@ -424,6 +425,7 @@ class SpaController extends Controller
     {
         $data = $request->validate([
             'branch_id' => ['nullable', 'integer'],
+            'customer_num' => ['nullable', 'integer'],
             'customer_name' => ['required', 'string', 'max:150'],
             'customer_phone' => ['nullable', 'string', 'max:40'],
             'service_id' => ['required', 'integer'],
@@ -436,6 +438,10 @@ class SpaController extends Controller
         $branchId = $this->requireBranchId($request, $data['branch_id'] ?? null);
         $orgId = $this->access->organizationId($request->user(), $request);
         $row = DB::transaction(function () use ($request, $orgId, $branchId, $data) {
+            $customer = $this->spaCustomer(
+                isset($data['customer_num']) ? (int) $data['customer_num'] : null,
+                (int) $orgId,
+            );
             $service = SpaService::query()->where('organization_id', $orgId)
                 ->where('branch_id', $branchId)->whereKey($data['service_id'])->where('active', true)->first();
             abort_unless($service, 422, 'The selected service is unavailable at this branch.');
@@ -451,11 +457,12 @@ class SpaController extends Controller
             return SpaAppointment::create([
                 'organization_id' => $orgId,
                 'branch_id' => $branchId,
+                'customer_num' => $customer?->customer_num,
                 'service_id' => $service->id,
                 'resource_id' => $resource?->id,
                 'staff_id' => $staff?->id,
-                'customer_name' => trim($data['customer_name']),
-                'customer_phone' => $data['customer_phone'] ?? null,
+                'customer_name' => $customer?->customer_name ?? trim($data['customer_name']),
+                'customer_phone' => $customer?->phone_number ?? ($data['customer_phone'] ?? null),
                 'starts_at' => $startsAt,
                 'ends_at' => $endsAt,
                 'status' => $status,
@@ -470,6 +477,7 @@ class SpaController extends Controller
     {
         $data = $request->validate([
             'branch_id' => ['sometimes', 'integer'],
+            'customer_num' => ['sometimes', 'nullable', 'integer'],
             'customer_name' => ['sometimes', 'string', 'max:150'],
             'customer_phone' => ['sometimes', 'nullable', 'string', 'max:40'],
             'service_id' => ['sometimes', 'integer'],
@@ -486,6 +494,10 @@ class SpaController extends Controller
                 ? $this->requireBranchId($request, (int) $data['branch_id'])
                 : (int) $appointment->branch_id;
             $orgId = (int) $appointment->organization_id;
+            $identityChanged = array_key_exists('customer_name', $data) || array_key_exists('customer_phone', $data);
+            $customer = array_key_exists('customer_num', $data)
+                ? $this->spaCustomer(isset($data['customer_num']) ? (int) $data['customer_num'] : null, $orgId)
+                : ($identityChanged ? null : $this->spaCustomer($appointment->customer_num, $orgId));
             $service = array_key_exists('service_id', $data)
                 ? SpaService::query()
                     ->where('organization_id', $orgId)
@@ -518,6 +530,7 @@ class SpaController extends Controller
             $updates = $data;
             unset($updates['branch_id']);
             $updates['branch_id'] = $branchId;
+            $updates['customer_num'] = $customer?->customer_num;
             $updates['service_id'] = $service->id;
             $updates['resource_id'] = $resource?->id;
             $updates['staff_id'] = $staff?->id;
@@ -530,6 +543,10 @@ class SpaController extends Controller
             }
             if (array_key_exists('customer_name', $updates)) {
                 $updates['customer_name'] = trim($updates['customer_name']);
+            }
+            if ($customer) {
+                $updates['customer_name'] = $customer->customer_name;
+                $updates['customer_phone'] = $customer->phone_number;
             }
             $appointment->update($updates);
 
@@ -627,6 +644,7 @@ class SpaController extends Controller
     {
         $data = $request->validate([
             'branch_id' => ['nullable', 'integer'],
+            'customer_num' => ['nullable', 'integer'],
             'customer_name' => ['required', 'string', 'max:150'],
             'customer_phone' => ['nullable', 'string', 'max:40'],
             'appointment_id' => ['nullable', 'integer'],
@@ -639,6 +657,10 @@ class SpaController extends Controller
         $branchId = $this->requireBranchId($request, $data['branch_id'] ?? null);
         $orgId = $this->access->organizationId($request->user(), $request);
         $row = DB::transaction(function () use ($request, $orgId, $branchId, $data) {
+            $customer = $this->spaCustomer(
+                isset($data['customer_num']) ? (int) $data['customer_num'] : null,
+                (int) $orgId,
+            );
             Branch::query()->where('organization_id', $orgId)
                 ->whereKey($branchId)->lockForUpdate()->firstOrFail();
             [$service, $resource, $staff] = $this->queueAssignments($request, $orgId, $branchId, $data);
@@ -663,14 +685,15 @@ class SpaController extends Controller
             return SpaQueueEntry::create([
                 'organization_id' => $orgId,
                 'branch_id' => $branchId,
+                'customer_num' => $customer?->customer_num,
                 'appointment_id' => $data['appointment_id'] ?? null,
                 'service_id' => $service?->id,
                 'resource_id' => $resource?->id,
                 'staff_id' => $staff?->id,
                 'queue_number' => $queueNumber,
                 'queue_position' => $position,
-                'customer_name' => trim($data['customer_name']),
-                'customer_phone' => $data['customer_phone'] ?? null,
+                'customer_name' => $customer?->customer_name ?? trim($data['customer_name']),
+                'customer_phone' => $customer?->phone_number ?? ($data['customer_phone'] ?? null),
                 'arrived_at' => isset($data['arrived_at']) ? Carbon::parse($data['arrived_at']) : now(),
                 'status' => 'waiting',
                 'notes' => $data['notes'] ?? null,
@@ -744,6 +767,7 @@ class SpaController extends Controller
         $this->owns($request, $entry->organization_id, $entry->branch_id);
         $data = $request->validate([
             'branch_id' => ['sometimes', 'integer'],
+            'customer_num' => ['sometimes', 'nullable', 'integer'],
             'customer_name' => ['sometimes', 'string', 'max:150'],
             'customer_phone' => ['sometimes', 'nullable', 'string', 'max:40'],
             'appointment_id' => ['sometimes', 'nullable', 'integer'],
@@ -756,6 +780,10 @@ class SpaController extends Controller
         $branchId = array_key_exists('branch_id', $data)
             ? $this->requireBranchId($request, (int) $data['branch_id'])
             : (int) $entry->branch_id;
+        $identityChanged = array_key_exists('customer_name', $data) || array_key_exists('customer_phone', $data);
+        $customer = array_key_exists('customer_num', $data)
+            ? $this->spaCustomer(isset($data['customer_num']) ? (int) $data['customer_num'] : null, (int) $entry->organization_id)
+            : ($identityChanged ? null : $this->spaCustomer($entry->customer_num, (int) $entry->organization_id));
         [$service, $resource, $staff] = $this->queueAssignments(
             $request,
             (int) $entry->organization_id,
@@ -771,11 +799,16 @@ class SpaController extends Controller
         $updates = $data;
         unset($updates['branch_id']);
         $updates['branch_id'] = $branchId;
+        $updates['customer_num'] = $customer?->customer_num;
         $updates['service_id'] = $service?->id;
         $updates['resource_id'] = $resource?->id;
         $updates['staff_id'] = $staff?->id;
         if (array_key_exists('customer_name', $updates)) {
             $updates['customer_name'] = trim($updates['customer_name']);
+        }
+        if ($customer) {
+            $updates['customer_name'] = $customer->customer_name;
+            $updates['customer_phone'] = $customer->phone_number;
         }
         $entry->update($updates);
 
@@ -810,10 +843,31 @@ class SpaController extends Controller
             $this->access->assertBranchInOrganization($request->user(), $branchId, $request);
             $this->access->assertBranchAccess($request->user(), $branchId);
         }
+
         $this->access->scopeOrganization($query, $request->user(), 'organization_id', $request);
         $this->access->applyBranchListFilter($query, $request->user(), $request);
 
         return $query;
+    }
+
+    protected function spaCustomer(?int $customerNum, int $organizationId): ?Customer
+    {
+        if ($customerNum === null) {
+            return null;
+        }
+
+        $customer = Customer::query()
+            ->where('organization_id', $organizationId)
+            ->where('customer_num', $customerNum)
+            ->first();
+
+        if (! $customer) {
+            throw ValidationException::withMessages([
+                'customer_num' => 'Select a client from this organization.',
+            ]);
+        }
+
+        return $customer;
     }
 
     protected function requireBranchId(Request $request, ?int $requested): int
@@ -1190,6 +1244,7 @@ class SpaController extends Controller
         return [
             'id' => $row->id,
             'branch_id' => $row->branch_id,
+            'customer_num' => $row->customer_num,
             'customer_name' => $row->customer_name,
             'customer_phone' => $row->customer_phone,
             'service_id' => $row->service_id,
@@ -1215,6 +1270,7 @@ class SpaController extends Controller
         return [
             'id' => $row->id,
             'branch_id' => $row->branch_id,
+            'customer_num' => $row->customer_num,
             'queue_number' => $row->queue_number,
             'customer_name' => $row->customer_name,
             'customer_phone' => $row->customer_phone,

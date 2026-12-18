@@ -12,7 +12,7 @@ class SpaAppointment extends Model
     protected $table = 'spa_appointments';
 
     protected $fillable = [
-        'organization_id', 'branch_id', 'service_id', 'resource_id', 'staff_id',
+        'organization_id', 'branch_id', 'customer_num', 'service_id', 'resource_id', 'staff_id',
         'customer_name', 'customer_phone', 'starts_at', 'ends_at', 'status', 'notes',
         'reminder_sent_at',
     ];

@@ -12,7 +12,7 @@ class SpaQueueEntry extends Model
     protected $table = 'spa_queue_entries';
 
     protected $fillable = [
-        'organization_id', 'branch_id', 'appointment_id', 'service_id', 'resource_id',
+        'organization_id', 'branch_id', 'appointment_id', 'customer_num', 'service_id', 'resource_id',
         'staff_id', 'queue_number', 'customer_name', 'customer_phone', 'arrived_at',
         'started_at', 'status', 'notes', 'queue_position',
     ];
