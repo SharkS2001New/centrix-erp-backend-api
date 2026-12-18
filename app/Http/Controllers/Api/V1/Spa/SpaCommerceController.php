@@ -14,6 +14,8 @@ use App\Models\Product;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\Spa\SpaAppointment;
+use App\Models\Spa\SpaClientCareHistory;
+use App\Models\Spa\SpaClientConsent;
 use App\Models\Spa\SpaClientProfile;
 use App\Models\Spa\SpaPackage;
 use App\Models\Spa\SpaQueueEntry;
@@ -25,6 +27,7 @@ use App\Services\Erp\ErpContext;
 use App\Services\Spa\SpaCatalogDefaults;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -36,10 +39,6 @@ class SpaCommerceController extends Controller
     public function clients(Request $request)
     {
         $orgId = (int) $this->access->organizationId($request->user(), $request);
-        $profiles = Schema::hasTable('spa_client_profiles')
-            ? SpaClientProfile::query()->where('organization_id', $orgId)->get()->keyBy('customer_num')
-            : collect();
-
         $clients = Customer::query()
             ->where('organization_id', $orgId)
             ->whereNull('deleted_at')
@@ -66,8 +65,7 @@ class SpaCommerceController extends Controller
                 ->keyBy('customer_num');
         }
 
-        return response()->json(['data' => $clients->map(function (Customer $customer) use ($profiles, $salesStats) {
-            $profile = $profiles->get($customer->customer_num);
+        return response()->json(['data' => $clients->map(function (Customer $customer) use ($salesStats) {
             $stats = $salesStats->get($customer->customer_num);
 
             return [
@@ -79,10 +77,6 @@ class SpaCommerceController extends Controller
                 'visits' => (int) ($stats?->visits ?? 0),
                 'spent' => round((float) ($stats?->spent ?? 0), 2),
                 'loyalty' => 0,
-                'formula' => (string) ($profile->formula ?? ''),
-                'allergies' => (string) ($profile->allergies ?? ''),
-                'notes' => (string) ($profile->notes ?? ''),
-                'patch_tested_at' => $profile?->patch_tested_at?->toDateString(),
             ];
         })->values()]);
     }
@@ -115,10 +109,69 @@ class SpaCommerceController extends Controller
             'visits' => 0,
             'spent' => 0,
             'loyalty' => 0,
-            'formula' => '',
-            'allergies' => '',
-            'notes' => '',
         ]], 201);
+    }
+
+    public function care(Request $request, int $customerNum)
+    {
+        if (! Schema::hasTable('spa_client_profiles')) {
+            throw ValidationException::withMessages([
+                'care' => 'Client care records are not ready yet. Run the latest database migration.',
+            ]);
+        }
+        $orgId = (int) $this->access->organizationId($request->user(), $request);
+        $this->assertSpaClientExists($orgId, $customerNum);
+        $profile = SpaClientProfile::query()
+            ->where('organization_id', $orgId)
+            ->where('customer_num', $customerNum)
+            ->first();
+
+        return response()->json(['data' => [
+            'formula' => (string) ($profile->formula ?? ''),
+            'allergies' => (string) ($profile->allergies ?? ''),
+            'notes' => (string) ($profile->notes ?? ''),
+            'patch_tested_at' => $profile?->patch_tested_at?->toDateString(),
+            'history' => SpaClientCareHistory::query()
+                ->where('organization_id', $orgId)
+                ->where('customer_num', $customerNum)
+                ->orderByDesc('recorded_at')
+                ->orderByDesc('id')
+                ->get(['formula', 'allergies', 'notes', 'patch_tested_at', 'recorded_at', 'recorded_by'])
+                ->map(fn (SpaClientCareHistory $row) => [
+                    'formula' => (string) ($row->formula ?? ''),
+                    'allergies' => (string) ($row->allergies ?? ''),
+                    'notes' => (string) ($row->notes ?? ''),
+                    'patch_tested_at' => $row->patch_tested_at?->toDateString(),
+                    'recorded_at' => $row->recorded_at?->toIso8601String(),
+                    'recorded_by' => $row->recorded_by,
+                ])->values(),
+        ]]);
+    }
+
+    public function consents(Request $request, int $customerNum)
+    {
+        if (! Schema::hasTable('spa_client_consents')) {
+            throw ValidationException::withMessages([
+                'consent' => 'Client consent records are not ready yet. Run the latest database migration.',
+            ]);
+        }
+        $orgId = (int) $this->access->organizationId($request->user(), $request);
+        $this->assertSpaClientExists($orgId, $customerNum);
+
+        return response()->json(['data' => SpaClientConsent::query()
+            ->where('organization_id', $orgId)
+            ->where('customer_num', $customerNum)
+            ->orderByDesc('recorded_at')
+            ->orderByDesc('id')
+            ->get(['consent_type', 'consented', 'disclosure', 'capture_method', 'recorded_at', 'recorded_by'])
+            ->map(fn (SpaClientConsent $row) => [
+                'type' => $row->consent_type,
+                'consented' => (bool) $row->consented,
+                'disclosure' => $row->disclosure,
+                'capture_method' => $row->capture_method,
+                'recorded_at' => $row->recorded_at?->toIso8601String(),
+                'recorded_by' => $row->recorded_by,
+            ])->values()]);
     }
 
     public function saveCare(Request $request, int $customerNum)
@@ -129,26 +182,46 @@ class SpaCommerceController extends Controller
             ]);
         }
         $orgId = (int) $this->access->organizationId($request->user(), $request);
-        $exists = Customer::query()
-            ->where('organization_id', $orgId)
-            ->where('customer_num', $customerNum)
-            ->exists();
-        abort_unless($exists, 404);
+        $this->assertSpaClientExists($orgId, $customerNum);
         $data = $request->validate([
             'formula' => ['nullable', 'string', 'max:4000'],
             'allergies' => ['nullable', 'string', 'max:2000'],
             'notes' => ['nullable', 'string', 'max:4000'],
             'patch_tested' => ['nullable', 'boolean'],
         ]);
-        $profile = SpaClientProfile::query()->updateOrCreate(
-            ['organization_id' => $orgId, 'customer_num' => $customerNum],
-            [
-                'formula' => $data['formula'] ?? null,
-                'allergies' => $data['allergies'] ?? null,
-                'notes' => $data['notes'] ?? null,
-                'patch_tested_at' => filter_var($data['patch_tested'] ?? false, FILTER_VALIDATE_BOOLEAN) ? now() : null,
-            ],
-        );
+        $profile = DB::transaction(function () use ($data, $orgId, $customerNum, $request) {
+            $profile = SpaClientProfile::query()->firstOrNew([
+                'organization_id' => $orgId,
+                'customer_num' => $customerNum,
+            ]);
+            $patchTested = filter_var($data['patch_tested'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            $snapshot = [
+                'formula' => filled($data['formula'] ?? null) ? trim($data['formula']) : null,
+                'allergies' => filled($data['allergies'] ?? null) ? trim($data['allergies']) : null,
+                'notes' => filled($data['notes'] ?? null) ? trim($data['notes']) : null,
+                'patch_tested_at' => $patchTested
+                    ? ($profile->patch_tested_at ?? now())
+                    : null,
+            ];
+            $changed = ! $profile->exists
+                || $profile->formula !== $snapshot['formula']
+                || $profile->allergies !== $snapshot['allergies']
+                || $profile->notes !== $snapshot['notes']
+                || ($profile->patch_tested_at?->toDateString()) !== ($snapshot['patch_tested_at']?->toDateString());
+            $profile->fill($snapshot);
+            $profile->save();
+            if ($changed) {
+                SpaClientCareHistory::query()->create([
+                    'organization_id' => $orgId,
+                    'customer_num' => $customerNum,
+                    ...$snapshot,
+                    'recorded_by' => $request->user()?->id,
+                    'recorded_at' => now(),
+                ]);
+            }
+
+            return $profile;
+        });
 
         return response()->json(['data' => [
             'formula' => (string) ($profile->formula ?? ''),
@@ -156,6 +229,51 @@ class SpaCommerceController extends Controller
             'notes' => (string) ($profile->notes ?? ''),
             'patch_tested_at' => $profile->patch_tested_at?->toDateString(),
         ]]);
+    }
+
+    public function storeConsent(Request $request, int $customerNum)
+    {
+        if (! Schema::hasTable('spa_client_consents')) {
+            throw ValidationException::withMessages([
+                'consent' => 'Client consent records are not ready yet. Run the latest database migration.',
+            ]);
+        }
+        $orgId = (int) $this->access->organizationId($request->user(), $request);
+        $this->assertSpaClientExists($orgId, $customerNum);
+        $data = $request->validate([
+            'type' => ['required', Rule::in(['marketing', 'treatment_record', 'photos'])],
+            'consented' => ['required', 'boolean'],
+            'disclosure' => ['required', 'string', 'max:2000'],
+            'capture_method' => ['required', Rule::in(['written', 'verbal', 'digital'])],
+        ]);
+        $consent = SpaClientConsent::query()->create([
+            'organization_id' => $orgId,
+            'customer_num' => $customerNum,
+            'consent_type' => $data['type'],
+            'consented' => filter_var($data['consented'], FILTER_VALIDATE_BOOLEAN),
+            'disclosure' => trim($data['disclosure']),
+            'capture_method' => $data['capture_method'],
+            'recorded_by' => $request->user()?->id,
+            'recorded_at' => now(),
+        ]);
+
+        return response()->json(['data' => [
+            'type' => $consent->consent_type,
+            'consented' => (bool) $consent->consented,
+            'disclosure' => $consent->disclosure,
+            'capture_method' => $consent->capture_method,
+            'recorded_at' => $consent->recorded_at?->toIso8601String(),
+            'recorded_by' => $consent->recorded_by,
+        ]], 201);
+    }
+
+    private function assertSpaClientExists(int $organizationId, int $customerNum): void
+    {
+        $exists = Customer::query()
+            ->where('organization_id', $organizationId)
+            ->where('customer_num', $customerNum)
+            ->exists();
+        abort_unless($exists, 404);
     }
 
     public function packages(Request $request)

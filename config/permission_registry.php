@@ -368,6 +368,8 @@ return [
                 'resources' => ['label' => 'Chairs, stations & rooms', 'actions' => ['view', 'create', 'edit']],
                 'appointments' => ['label' => 'Appointments', 'actions' => ['view', 'create', 'edit']],
                 'queue' => ['label' => 'Walk-in queue', 'actions' => ['view', 'create', 'edit']],
+                'client_care' => ['label' => 'Client care records', 'actions' => ['view', 'edit']],
+                'client_consents' => ['label' => 'Client consent records', 'actions' => ['view', 'create']],
                 'reports' => ['label' => 'Reports', 'actions' => ['view']],
             ],
         ],

@@ -104,6 +104,10 @@ class SpaFoundationApiTest extends TestCase
             'spa.queue.view',
             'spa.queue.create',
             'spa.queue.edit',
+            'spa.client_care.view',
+            'spa.client_care.edit',
+            'spa.client_consents.view',
+            'spa.client_consents.create',
         ] as $code) {
             $this->assertDatabaseHas('permissions', ['permission_code' => $code]);
         }
@@ -123,6 +127,101 @@ class SpaFoundationApiTest extends TestCase
             'role_id' => $role->id,
             'permission_id' => $permission->id,
         ]);
+    }
+
+    public function test_client_care_history_and_consent_withdrawals_are_recorded_separately(): void
+    {
+        $client = $this->postJson('/api/v1/spa/clients', [
+            'name' => 'Amina Client',
+            'phone' => '0700000024',
+        ])->assertCreated()->json('data');
+        $clientId = (int) $client['id'];
+
+        $this->putJson("/api/v1/spa/clients/{$clientId}/care", [
+            'formula' => '6/1 + 7/1',
+            'allergies' => 'Fragrance',
+            'notes' => 'Use a patch test before colouring.',
+            'patch_tested' => true,
+        ])->assertOk();
+        $this->putJson("/api/v1/spa/clients/{$clientId}/care", [
+            'formula' => '6/1 + 7/1',
+            'allergies' => 'Fragrance',
+            'notes' => 'Use a patch test before colouring.',
+            'patch_tested' => true,
+        ])->assertOk();
+        $this->putJson("/api/v1/spa/clients/{$clientId}/care", [
+            'formula' => '7/1',
+            'allergies' => 'Fragrance',
+            'notes' => 'Updated formula.',
+            'patch_tested' => true,
+        ])->assertOk();
+
+        $this->getJson('/api/v1/spa/clients')
+            ->assertOk()
+            ->assertJsonMissingPath('data.0.formula')
+            ->assertJsonMissingPath('data.0.allergies');
+        $this->getJson("/api/v1/spa/clients/{$clientId}/care")
+            ->assertOk()
+            ->assertJsonPath('data.formula', '7/1')
+            ->assertJsonCount(2, 'data.history');
+
+        $this->postJson("/api/v1/spa/clients/{$clientId}/consents", [
+            'type' => 'marketing',
+            'consented' => true,
+            'disclosure' => 'I agree to receive promotional marketing messages.',
+            'capture_method' => 'written',
+        ])->assertCreated()->assertJsonPath('data.consented', true);
+        $this->postJson("/api/v1/spa/clients/{$clientId}/consents", [
+            'type' => 'marketing',
+            'consented' => false,
+            'disclosure' => 'Client withdrew marketing consent.',
+            'capture_method' => 'verbal',
+        ])->assertCreated()->assertJsonPath('data.consented', false);
+
+        $this->getJson("/api/v1/spa/clients/{$clientId}/consents")
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.consented', false)
+            ->assertJsonPath('data.1.consented', true);
+    }
+
+    public function test_general_appointment_permission_does_not_expose_client_care_records(): void
+    {
+        $client = $this->postJson('/api/v1/spa/clients', [
+            'name' => 'Private Care Client',
+            'phone' => '0700000025',
+        ])->assertCreated()->json('data');
+        $role = Role::query()->create([
+            'role_name' => 'SPA Reception '.uniqid(),
+            'scope' => 'branch',
+            'organization_id' => $this->organization->id,
+            'is_active' => true,
+        ]);
+        $user = User::query()->create([
+            'organization_id' => $this->organization->id,
+            'branch_id' => $this->branch->id,
+            'role_id' => $role->id,
+            'username' => 'spa_reception_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'SPA Reception',
+            'is_admin' => false,
+            'is_super_admin' => false,
+            'access_scope' => 'branch',
+            'is_active' => true,
+        ]);
+        $permission = Permission::query()
+            ->where('permission_code', 'spa.appointments.view')
+            ->firstOrFail();
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => $permission->id,
+        ]);
+        Cache::forget('role_permission_ids:'.$role->id);
+        Sanctum::actingAs($user);
+
+        $this->getJson('/api/v1/spa/clients')->assertOk();
+        $this->getJson('/api/v1/spa/clients/'.$client['id'].'/care')->assertForbidden();
+        $this->getJson('/api/v1/spa/clients/'.$client['id'].'/consents')->assertForbidden();
     }
 
     public function test_spa_profile_accepts_one_business_type_for_the_tenant(): void

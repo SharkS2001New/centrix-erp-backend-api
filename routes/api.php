@@ -779,7 +779,16 @@ Route::prefix('v1')->group(function () {
                 ->middleware('erp.permission:spa.appointments.create|spa.queue.create|spa.services.edit');
             Route::put('clients/{customerNum}/care', [SpaCommerceController::class, 'saveCare'])
                 ->whereNumber('customerNum')
-                ->middleware('erp.permission:spa.appointments.edit|spa.queue.edit|spa.services.edit');
+                ->middleware('erp.permission:spa.client_care.edit');
+            Route::get('clients/{customerNum}/care', [SpaCommerceController::class, 'care'])
+                ->whereNumber('customerNum')
+                ->middleware('erp.permission:spa.client_care.view');
+            Route::get('clients/{customerNum}/consents', [SpaCommerceController::class, 'consents'])
+                ->whereNumber('customerNum')
+                ->middleware('erp.permission:spa.client_consents.view');
+            Route::post('clients/{customerNum}/consents', [SpaCommerceController::class, 'storeConsent'])
+                ->whereNumber('customerNum')
+                ->middleware('erp.permission:spa.client_consents.create');
             Route::get('packages', [SpaCommerceController::class, 'packages'])
                 ->middleware('erp.permission:spa.services.view|spa.appointments.view');
             Route::post('packages', [SpaCommerceController::class, 'storePackage'])
