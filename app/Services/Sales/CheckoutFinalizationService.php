@@ -343,30 +343,8 @@ class CheckoutFinalizationService
                     continue;
                 }
                 $componentRows = $componentsByService->get((string) $product->product_code, collect());
-                $usageByCode = [];
-                if (is_array($item->service_components_used)) {
-                    foreach ($item->service_components_used as $usage) {
-                        $code = strtolower(trim((string) ($usage['product_code'] ?? '')));
-                        $quantity = $usage['quantity'] ?? null;
-                        if (
-                            $code === ''
-                            || array_key_exists($code, $usageByCode)
-                            || ! is_numeric($quantity)
-                            || ! is_finite((float) $quantity)
-                            || (float) $quantity < 0
-                        ) {
-                            throw new \RuntimeException(
-                                'Recorded service material usage no longer matches the configured service materials.',
-                            );
-                        }
-                        $usageByCode[$code] = (float) $quantity;
-                    }
-                } else {
-                    foreach ($componentRows as $componentRow) {
-                        $componentCode = strtolower(trim((string) $componentRow->component_product_code));
-                        $usageByCode[$componentCode] = (float) $componentRow->quantity;
-                    }
-                }
+                $usageByCode = app(ServiceMaterialUsageResolver::class)
+                    ->forSaleItem($item, $componentRows);
 
                 foreach ($usageByCode as $componentCode => $quantityPerService) {
                     if ($quantityPerService <= 0) {

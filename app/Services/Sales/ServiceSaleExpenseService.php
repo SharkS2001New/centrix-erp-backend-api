@@ -5,6 +5,8 @@ namespace App\Services\Sales;
 use App\Models\Expense;
 use App\Models\AccountingExportQueue;
 use App\Models\JournalEntry;
+use App\Models\Product;
+use App\Models\ProductServiceComponent;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\User;
@@ -12,6 +14,7 @@ use App\Services\Accounting\AutoJournalHelper;
 use App\Services\Accounting\JournalPostingService;
 use App\Services\Accounting\ReferenceJournalReversalService;
 use App\Services\Erp\CapabilityGate;
+use App\Services\Inventory\StockCostCalculation;
 use Illuminate\Support\Facades\DB;
 
 class ServiceSaleExpenseService
@@ -65,10 +68,12 @@ class ServiceSaleExpenseService
             ->first();
 
         $entries = is_array($item->service_expenses) ? $item->service_expenses : [];
-        $amount = round(array_sum(array_map(
+        $otherExpenseAmount = round(array_sum(array_map(
             static fn (array $entry): float => (float) ($entry['amount'] ?? 0),
             $entries,
         )), 2);
+        [$inventoryCost, $materialDetails] = $this->stockMaterialCostsForLine($sale, $item);
+        $amount = round($otherExpenseAmount + $inventoryCost, 2);
 
         if ($amount <= 0) {
             if ($expense && ! $expense->trashed()) {
@@ -82,8 +87,13 @@ class ServiceSaleExpenseService
             static fn (array $entry): string => trim((string) ($entry['description'] ?? '')),
             $entries,
         ));
+        if ($materialDetails !== []) {
+            $details = trim($details.($details !== '' ? '; ' : '').'Materials: '.implode(', ', $materialDetails));
+        }
+        $orderNumber = trim((string) $sale->order_num);
+        $orderReference = $orderNumber === '' ? '' : ' (order #'.$orderNumber.')';
         $description = mb_substr(
-            'Service expense: '.trim((string) $item->product_name).' - '.$details,
+            'Service expense'.$orderReference.': '.trim((string) $item->product_name).' - '.$details,
             0,
             200,
         );
@@ -98,6 +108,7 @@ class ServiceSaleExpenseService
             'recorded_by' => (int) $user->id,
             'service_sale_id' => (int) $sale->id,
             'service_line_no' => (int) $item->line_no,
+            'service_inventory_cost' => $inventoryCost,
         ];
 
         $autoPostingEnabled = $gate->enabled('accounting')
@@ -105,6 +116,7 @@ class ServiceSaleExpenseService
         $changed = ! $expense
             || $expense->trashed()
             || round((float) $expense->expense_amount, 2) !== $amount
+            || round((float) $expense->service_inventory_cost, 2) !== $inventoryCost
             || (string) $expense->description !== $description
             || (int) $expense->branch_id !== (int) $sale->branch_id
             || (int) $expense->expense_group_id !== (int) $attributes['expense_group_id']
@@ -133,10 +145,81 @@ class ServiceSaleExpenseService
         }
 
         if ($changed) {
-            $version = $this->postJournal($expense, $user, $gate);
+            $version = $this->postJournal(
+                $expense,
+                $user,
+                $gate,
+                $otherExpenseAmount,
+                $inventoryCost,
+            );
             $expense->service_journal_version = $version;
             $expense->save();
         }
+    }
+
+    /**
+     * @return array{0: float, 1: list<string>}
+     */
+    private function stockMaterialCostsForLine(Sale $sale, SaleItem $item): array
+    {
+        $service = Product::query()
+            ->where('organization_id', (int) $sale->organization_id)
+            ->where('product_code', (string) $item->product_code)
+            ->first(['product_code', 'is_service']);
+        if (! $service?->is_service) {
+            return [0.0, []];
+        }
+
+        $componentRows = ProductServiceComponent::query()
+            ->where('organization_id', (int) $sale->organization_id)
+            ->where('service_product_code', (string) $service->product_code)
+            ->get();
+        $usageByCode = app(ServiceMaterialUsageResolver::class)
+            ->forSaleItem($item, $componentRows);
+
+        $totalCost = 0.0;
+        $details = [];
+        foreach ($usageByCode as $code => $quantityPerService) {
+            if ($quantityPerService <= 0) {
+                continue;
+            }
+
+            $component = Product::query()
+                ->with('unit')
+                ->where('organization_id', (int) $sale->organization_id)
+                ->whereRaw('LOWER(product_code) = ?', [$code])
+                ->first();
+            if (
+                ! $component
+                || ! $component->manage_stock
+                || $component->is_service
+            ) {
+                throw new \RuntimeException(
+                    "Service material {$code} is no longer an active stock-managed product.",
+                );
+            }
+            if ($component->branch_id !== null
+                && (int) $component->branch_id !== (int) $sale->branch_id) {
+                throw new \RuntimeException(
+                    "Service material {$component->product_code} is not available at the sale branch.",
+                );
+            }
+
+            $baseQuantity = abs($quantityPerService * (float) $item->quantity);
+            $unitCost = max(0, (float) ($component->last_cost_price ?? 0));
+            $lineCost = StockCostCalculation::lineCostFromBaseQuantity(
+                $baseQuantity,
+                $unitCost,
+                StockCostCalculation::conversionFactorForProduct($component),
+            );
+            $totalCost += $lineCost;
+            $details[] = $component->product_name.' x '.rtrim(rtrim(
+                number_format($baseQuantity, 4, '.', ''),
+                '0',
+            ), '.');
+        }
+
+        return [round($totalCost, 2), $details];
     }
 
     private function removeExpense(Expense $expense, User $user, CapabilityGate $gate): void
@@ -152,8 +235,13 @@ class ServiceSaleExpenseService
         $expense->delete();
     }
 
-    private function postJournal(Expense $expense, User $user, CapabilityGate $gate): ?int
-    {
+    private function postJournal(
+        Expense $expense,
+        User $user,
+        CapabilityGate $gate,
+        float $otherExpenseAmount,
+        float $inventoryCost,
+    ): ?int {
         if (! $gate->enabled('accounting')
             || ! $this->journals->settingEnabled($gate, 'auto_post_expenses', true)) {
             return null;
@@ -161,19 +249,59 @@ class ServiceSaleExpenseService
 
         $orgId = (int) $expense->organization_id;
         $codes = $this->posting->defaultAccountCodes($gate);
-        $expenseAccount = $this->posting->resolveAccount(
-            $orgId,
-            $codes['operating_expense'] ?? '5300',
-        );
-        $payableAccount = $this->posting->resolveAccount(
-            $orgId,
-            $codes['ap'] ?? '2000',
-        );
-        if (! $expenseAccount || ! $payableAccount) {
-            throw new \RuntimeException('Service expense accounting requires active expense and accounts payable accounts.');
+        $lines = [];
+        if ($otherExpenseAmount > 0) {
+            $expenseAccount = $this->posting->resolveAccount(
+                $orgId,
+                $codes['operating_expense'] ?? '5300',
+            );
+            $payableAccount = $this->posting->resolveAccount(
+                $orgId,
+                $codes['ap'] ?? '2000',
+            );
+            if (! $expenseAccount || ! $payableAccount) {
+                throw new \RuntimeException('Service expense accounting requires active expense and accounts payable accounts.');
+            }
+            $lines[] = [
+                'account_id' => $expenseAccount->id,
+                'debit' => $otherExpenseAmount,
+                'credit' => 0,
+                'line_notes' => $expense->description ?: 'Service expense',
+            ];
+            $lines[] = [
+                'account_id' => $payableAccount->id,
+                'debit' => 0,
+                'credit' => $otherExpenseAmount,
+                'line_notes' => 'Accrued service expense',
+            ];
         }
 
-        $amount = round((float) $expense->expense_amount, 2);
+        if ($inventoryCost > 0) {
+            $cogsAccount = $this->posting->resolveAccount(
+                $orgId,
+                $codes['cogs'] ?? '5000',
+            );
+            $inventoryAccount = $this->posting->resolveAccount(
+                $orgId,
+                $codes['inventory'] ?? '1300',
+            );
+            if (! $cogsAccount || ! $inventoryAccount) {
+                throw new \RuntimeException('Service material accounting requires active COGS and inventory accounts.');
+            }
+            $lines[] = [
+                'account_id' => $cogsAccount->id,
+                'debit' => $inventoryCost,
+                'credit' => 0,
+                'line_notes' => 'Cost of service materials',
+            ];
+            $lines[] = [
+                'account_id' => $inventoryAccount->id,
+                'debit' => 0,
+                'credit' => $inventoryCost,
+                'line_notes' => 'Service material inventory relief',
+            ];
+        }
+
         $version = $this->nextJournalVersion($orgId, (int) $expense->id);
 
         $posted = $this->journals->postOrQueue(
@@ -182,20 +310,7 @@ class ServiceSaleExpenseService
             orgId: $orgId,
             entryNumber: 'SVCEXP-'.$expense->id.'-'.$version,
             entryDate: $expense->expense_date?->toDateString() ?? now()->toDateString(),
-            lines: [
-                [
-                    'account_id' => $expenseAccount->id,
-                    'debit' => $amount,
-                    'credit' => 0,
-                    'line_notes' => $expense->description ?: 'Service expense',
-                ],
-                [
-                    'account_id' => $payableAccount->id,
-                    'debit' => 0,
-                    'credit' => $amount,
-                    'line_notes' => 'Accrued service expense',
-                ],
-            ],
+            lines: $lines,
             description: 'Auto journal for service expense #'.$expense->id,
             branchId: (int) $expense->branch_id,
             referenceType: $this->journalReferenceType($version),

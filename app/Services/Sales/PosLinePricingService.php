@@ -106,6 +106,7 @@ class PosLinePricingService
         ?float $enteredAmount = null,
     ): array {
         $product->loadMissing('unit');
+        $baseUnitPrice = max(0, (float) $product->unit_price);
         if ($product->sell_by_amount) {
             $this->assertSellByAmountMode($isRetailLine);
             if ($discountGiven > 0) {
@@ -125,9 +126,15 @@ class PosLinePricingService
         );
 
         if ($product->is_service) {
+            $minimumLineAmount = round($baseUnitPrice * $entryQty, 2);
             if ($clientUnitPricePerBase !== null && $clientUnitPricePerBase > 0) {
                 $gross = round($clientUnitPricePerBase * $baseQty, 2);
                 $amount = round(max(0, $gross - max(0, $discountGiven)), 2);
+                if ($amount + 0.0001 < $minimumLineAmount) {
+                    throw ValidationException::withMessages([
+                        'unit_price' => ['The service price cannot be below its configured minimum.'],
+                    ]);
+                }
 
                 return [
                     $entryQty > 0 ? round($gross / $entryQty, 4) : $clientUnitPricePerBase,

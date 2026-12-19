@@ -4,6 +4,7 @@ namespace App\Services\Sales;
 
 use App\Models\Customer;
 use App\Models\CustomerReturn;
+use App\Models\Expense;
 use App\Models\Product;
 use App\Models\Sale;
 use App\Models\SaleItem;
@@ -873,6 +874,10 @@ class MobileSalesService
 
         $sale->loadMissing('items.serialUnit.identifiers');
         $items = $sale->items;
+        $serviceExpensesByLine = Expense::query()
+            ->where('service_sale_id', (int) $sale->id)
+            ->get(['service_line_no', 'expense_amount', 'service_inventory_cost'])
+            ->keyBy('service_line_no');
         $productCodes = $items
             ->pluck('product_code')
             ->filter(fn ($code) => is_string($code) && $code !== '')
@@ -892,6 +897,7 @@ class MobileSalesService
                     'organization_id',
                     'sell_on_retail',
                     'sell_by_amount',
+                    'is_service',
                     'image_path',
                 ])
                 ->keyBy('product_code');
@@ -1010,8 +1016,23 @@ class MobileSalesService
                 'product_vat' => (float) $item->product_vat,
                 'amount' => $displayAmount,
                 'sell_by_amount' => (bool) ($product?->sell_by_amount ?? false),
+                'is_service' => (bool) ($product?->is_service ?? false),
                 'sell_on_retail' => (int) $item->on_wholesale_retail,
                 'product_sell_on_retail' => (int) ($product?->sell_on_retail ?? 0),
+                'service_components_used' => is_array($item->service_components_used)
+                    ? $item->service_components_used
+                    : [],
+                'service_expenses' => is_array($item->service_expenses)
+                    ? $item->service_expenses
+                    : [],
+                'service_inventory_cost' => round(
+                    (float) ($serviceExpensesByLine->get((int) $item->line_no)?->service_inventory_cost ?? 0),
+                    2,
+                ),
+                'service_expense_total' => round(
+                    (float) ($serviceExpensesByLine->get((int) $item->line_no)?->expense_amount ?? 0),
+                    2,
+                ),
                 // Public disk / R2 URL from Product::image_url (Platform media settings).
                 'image_url' => $product?->image_url,
                 'max_return_qty' => round($maxReturnQty, 4),

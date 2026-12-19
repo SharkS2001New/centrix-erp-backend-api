@@ -32,6 +32,7 @@ class Expense extends Model
         'deleted_at',
         'service_sale_id',
         'service_line_no',
+        'service_inventory_cost',
         'service_journal_version',
     ];
 
@@ -39,6 +40,7 @@ class Expense extends Model
         'expense_date' => 'date',
         'deleted_at' => 'datetime',
         'billable_status' => 'integer',
+        'service_inventory_cost' => 'decimal:2',
     ];
 
     public function paymentMethod()
