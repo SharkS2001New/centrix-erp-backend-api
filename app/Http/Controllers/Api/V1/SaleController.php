@@ -13,6 +13,7 @@ use App\Support\SalesOrderQueuePermissions;
 use App\Support\SalesReportUserScope;
 use App\Support\ShopDebtorsPermissions;
 use App\Support\SqlLikeSearch;
+use App\Support\ReferentialIntegrityMessage;
 use App\Services\Accounting\CustomerInvoiceService;
 use App\Services\Sales\BackofficeOrderLineEditService;
 use App\Services\Sales\CentrixSalesScope;
@@ -20,14 +21,17 @@ use App\Services\Sales\MobileRouteExpenseService;
 use App\Services\Sales\OrderNumberAllocator;
 use App\Services\Sales\PosOrderEditService;
 use App\Services\Sales\RouteOrderScope;
+use App\Services\Sales\SaleInventoryRestorer;
 use App\Services\Sales\SaleOrderPresentationService;
 use App\Services\Sales\SalesListDateScope;
 use App\Services\Cache\CompletedSalesCacheService;
 use App\Services\OrganizationPlatformConfigService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class SaleController extends BaseResourceController
 {
@@ -57,6 +61,43 @@ class SaleController extends BaseResourceController
     protected function modelClass(): string
     {
         return Sale::class;
+    }
+
+    public function destroy(Request $request, string $id)
+    {
+        $sale = $this->findScopedModel($request, $id);
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        try {
+            DB::transaction(function () use ($sale, $user, $request) {
+                app(SaleInventoryRestorer::class)->restore($sale, $user);
+
+                if ($this->auditable()) {
+                    $this->auditLogger()->logModel(
+                        $user,
+                        'delete',
+                        $sale,
+                        $sale->getAttributes(),
+                        null,
+                        $request,
+                    );
+                }
+
+                $sale->delete();
+            });
+        } catch (QueryException $e) {
+            $message = ReferentialIntegrityMessage::forDelete($e);
+            if ($message !== null) {
+                throw ValidationException::withMessages([
+                    'record' => [$message],
+                ]);
+            }
+
+            throw $e;
+        }
+
+        return response()->json(null, 204);
     }
 
     protected function baseQuery(Request $request)

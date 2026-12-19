@@ -447,10 +447,6 @@ trait HandlesInventory
 
     protected function reverseSaleStockDeductions(Sale $sale, User $user): void
     {
-        if (! $sale->stock_balanced) {
-            return;
-        }
-
         $allowBelowStock = $this->organizationAllowsBelowStock($user->organization_id);
         // Net every ledger movement for this sale (original deduct, dispatch, line edits,
         // and prior cancel returns) so cancel/restore posts the exact inverse once.

@@ -109,6 +109,7 @@ class ErpSettingsController extends Controller
             'allow_sell_from_store',
             'enable_retail_pricing',
             'enable_retail_package_selling',
+            'service_sales_enabled',
             'allow_discounts',
             'allow_edit_line_discount',
             'allow_pos_edit_line_discount',

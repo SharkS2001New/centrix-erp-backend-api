@@ -318,6 +318,18 @@ class OrganizationProvisionController extends Controller
             $seedStyleSizes = $org->product_catalogue_mode === \App\Services\Catalog\ProductStyleCatalogueService::MODE_STYLE_SIZE;
         }
         if (array_key_exists('enabled_modules', $data)) {
+            $moduleSettings = is_array($org->module_settings) ? $org->module_settings : [];
+            $salesSettings = is_array($moduleSettings['sales'] ?? null)
+                ? $moduleSettings['sales']
+                : [];
+            if (! array_key_exists('service_sales_enabled', $salesSettings)) {
+                $salesSettings['service_sales_enabled'] = $this->erp
+                    ->gateForOrganization($org)
+                    ->serviceSalesEnabled();
+                $moduleSettings['sales'] = $salesSettings;
+                $org->module_settings = $moduleSettings;
+            }
+
             $salesPlatform = is_array($data['sales_platform'] ?? null)
                 ? $data['sales_platform']
                 : $this->platformConfig->salesPlatformConfigForOrganization($org);

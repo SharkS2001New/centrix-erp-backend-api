@@ -120,7 +120,7 @@ class OrderCancellationTest extends TestCase
         $this->assertEquals(0.0, (float) $customer->current_balance);
     }
 
-    public function test_cancelling_stock_balanced_order_restores_stock_on_hand(): void
+    public function test_cancelling_order_restores_stock_from_ledger_when_balance_flag_is_stale(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
         Sanctum::actingAs($admin);
@@ -129,6 +129,63 @@ class OrderCancellationTest extends TestCase
         $branchId = (int) $admin->branch_id;
         $sale = Sale::query()->create([
             'order_num' => 994004,
+            'branch_id' => $branchId,
+            'organization_id' => $admin->organization_id,
+            'channel' => 'backend',
+            'cashier_id' => $admin->id,
+            'status' => 'unpaid',
+            'payment_status' => 'unpaid',
+            'order_total' => 300,
+            'amount_paid' => 0,
+            'stock_balanced' => 0,
+        ]);
+
+        \Illuminate\Support\Facades\DB::table('current_stock')->updateOrInsert(
+            ['product_code' => $product->product_code, 'branch_id' => $branchId],
+            ['shop_quantity' => 7, 'store_quantity' => 0],
+        );
+        \App\Models\InventoryTransaction::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $branchId,
+            'product_code' => $product->product_code,
+            'stock_location' => 'shop',
+            'transaction_type' => 'POS_SALE',
+            'reference_type' => 'sale',
+            'reference_id' => $sale->id,
+            'quantity_change' => -3,
+            'quantity_before' => 10,
+            'quantity_after' => 7,
+            'created_by' => $admin->id,
+        ]);
+
+        $this->postJson("/api/v1/sales/orders/{$sale->id}/transition", [
+            'status' => 'cancelled',
+        ])->assertOk()->assertJsonPath('status', 'cancelled');
+
+        $this->assertSame(
+            10.0,
+            (float) \Illuminate\Support\Facades\DB::table('current_stock')
+                ->where('product_code', $product->product_code)
+                ->where('branch_id', $branchId)
+                ->value('shop_quantity'),
+        );
+        $this->assertDatabaseHas('inventory_transactions', [
+            'product_code' => $product->product_code,
+            'reference_type' => 'sale_cancel',
+            'reference_id' => $sale->id,
+            'quantity_change' => 3,
+        ]);
+    }
+
+    public function test_deleting_order_restores_stock_before_removing_sale(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+
+        $product = Product::query()->whereNull('deleted_at')->firstOrFail();
+        $branchId = (int) $admin->branch_id;
+        $sale = Sale::query()->create([
+            'order_num' => 994005,
             'branch_id' => $branchId,
             'organization_id' => $admin->organization_id,
             'channel' => 'backend',
@@ -158,10 +215,9 @@ class OrderCancellationTest extends TestCase
             'created_by' => $admin->id,
         ]);
 
-        $this->postJson("/api/v1/sales/orders/{$sale->id}/transition", [
-            'status' => 'cancelled',
-        ])->assertOk()->assertJsonPath('status', 'cancelled');
+        $this->deleteJson("/api/v1/sales/{$sale->id}")->assertNoContent();
 
+        $this->assertDatabaseMissing('sales', ['id' => $sale->id]);
         $this->assertSame(
             10.0,
             (float) \Illuminate\Support\Facades\DB::table('current_stock')

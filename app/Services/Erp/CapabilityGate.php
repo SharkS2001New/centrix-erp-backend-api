@@ -257,6 +257,11 @@ class CapabilityGate
 
     public function serviceSalesEnabled(): bool
     {
+        $salesSettings = $this->organization?->module_settings['sales'] ?? [];
+        if (is_array($salesSettings) && array_key_exists('service_sales_enabled', $salesSettings)) {
+            return filter_var($salesSettings['service_sales_enabled'], FILTER_VALIDATE_BOOLEAN);
+        }
+
         return $this->enabled('service_sales');
     }
 
@@ -271,6 +276,7 @@ class CapabilityGate
         foreach (ModuleRegistry::keys() as $key) {
             $out[$key] = $this->enabled($key);
         }
+        $out['service_sales'] = $this->serviceSalesEnabled();
 
         return $this->allModulesCache = $out;
     }
@@ -656,6 +662,7 @@ class CapabilityGate
         }
 
         if ($section === 'sales') {
+            $merged['service_sales_enabled'] = $this->serviceSalesEnabled();
             $merged = \App\Services\Sales\DiscountApprovalService::normalizeDiscountApprovalSettings(
                 $merged,
                 $custom,

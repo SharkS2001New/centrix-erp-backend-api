@@ -256,3 +256,24 @@ counts alone.
   both before changing stock or reservations.
 - No production database, stock, or reservation records were changed. No
   source code change, commit, or push was made for this diagnosis.
+
+## Follow-up — order stock restoration
+
+- The generic `DELETE /api/v1/sales/{id}` inherited `BaseResourceController`
+  deletion and bypassed reservation release and inventory ledger reversal.
+  `SaleController::destroy()` now calls the shared inventory restorer inside
+  the same transaction before deleting the sale, preserving its 204 response
+  and existing tenant/branch-scoped lookup.
+- Stock reversal previously returned immediately when `sales.stock_balanced`
+  was false, even if the sale's ledger still had an unreversed deduction.
+  Reversal now nets the sale's inventory ledger movements, which also keeps
+  repeated restoration idempotent after the first inverse is recorded.
+- Regression coverage verifies direct sale deletion restores on-hand stock and
+  that cancellation restores a nonzero ledger balance when the flag is stale.
+  PHP lint and `git diff --check` passed. The cancellation suite ran 6 tests;
+  the new restoration cases passed, while the two previously observed failures
+  remain: the customer-balance assertion expects 0 but gets 1250, and a
+  completed-order cancellation assertion expects 422 but gets 200.
+- Expiry stock restoration passed (8 tests, 31 assertions). No production data
+  was changed. No commit or push was made; oracle validation remains
+  unavailable.

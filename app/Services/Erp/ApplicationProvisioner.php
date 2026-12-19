@@ -140,13 +140,6 @@ class ApplicationProvisioner
             $modules = $this->applyDomainDisableRules($modules, $this->disablePatch('spa'));
         }
 
-        if ($applications['services_labour']) {
-            $modules = $this->mergeModulePatch($modules, $this->enablePatch('services_labour'));
-        } else {
-            $modules = $this->mergeModulePatch($modules, $this->disablePatch('services_labour'));
-            $modules = $this->applyDomainDisableRules($modules, $this->disablePatch('services_labour'));
-        }
-
         if ($applications['driving']) {
             $modules = $this->mergeModulePatch($modules, $this->enablePatch('driving'));
         } else {
@@ -199,7 +192,7 @@ class ApplicationProvisioner
      */
     public function sanitizeApplications(array $applications): array
     {
-        $unknown = array_diff(array_keys($applications), self::ids());
+        $unknown = array_diff(array_keys($applications), [...self::ids(), 'services_labour']);
         if ($unknown !== []) {
             throw ValidationException::withMessages([
                 'applications' => ['Unknown application keys: '.implode(', ', $unknown)],
@@ -256,7 +249,6 @@ class ApplicationProvisioner
             'hr' => (bool) ($enabledModules['hr_payroll'] ?? false),
             'admin' => (bool) ($enabledModules['admin'] ?? false),
             'spa' => (bool) ($enabledModules['spa'] ?? false),
-            'services_labour' => (bool) ($enabledModules['service_sales'] ?? false),
             'driving' => (bool) ($enabledModules['driving'] ?? false),
             default => false,
         };
@@ -337,7 +329,6 @@ class ApplicationProvisioner
             ],
             'admin' => ['admin' => true],
             'spa' => ['spa' => true],
-            'services_labour' => ['service_sales' => true],
             'driving' => ['driving' => true],
             default => [],
         };
@@ -384,7 +375,6 @@ class ApplicationProvisioner
             ],
             'admin' => ['admin' => false],
             'spa' => ['spa' => false],
-            'services_labour' => ['service_sales' => false],
             'driving' => ['driving' => false],
             default => [],
         };

@@ -17,7 +17,6 @@ return [
         'hr',
         'admin',
         'spa',
-        'services_labour',
         'driving',
     ],
 
@@ -66,11 +65,6 @@ return [
             'label' => 'SPA, Salon & Kinyozi',
             'description' => 'One salon and barbershop workspace for appointments, clients, stock, administration, staff, and payroll. Does not use retail or hotel tills.',
             'icon' => 'spa',
-        ],
-        'services_labour' => [
-            'label' => 'Services & Labour',
-            'description' => 'Enable service products, internal service materials, and dedicated service labourer attribution on Web and Centrix AS Mobile.',
-            'icon' => 'service',
         ],
         'driving' => [
             'label' => 'Driving School',

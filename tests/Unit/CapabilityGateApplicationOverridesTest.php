@@ -59,6 +59,41 @@ class CapabilityGateApplicationOverridesTest extends TestCase
         $this->assertTrue($gate->enabled('inventory'));
     }
 
+    public function test_sales_behavior_setting_overrides_service_sales_application_module(): void
+    {
+        $enabled = $this->organization([
+            'deployment_profile' => 'distribution',
+            'enabled_modules' => ['sales' => true, 'sales.mobile' => true, 'distribution' => true],
+            'module_settings' => ['sales' => ['service_sales_enabled' => true]],
+        ]);
+        $enabledGate = app(CapabilityGate::class)->forOrganization($enabled);
+
+        $this->assertTrue($enabledGate->serviceSalesEnabled());
+        $this->assertTrue($enabledGate->allModules()['service_sales']);
+        $this->assertArrayNotHasKey(
+            'services_labour',
+            (new ApplicationProvisioner)->applicationsFromEnabledModules($enabledGate->allModules()),
+        );
+
+        $disabled = $this->organization([
+            'deployment_profile' => 'wholesale_retail',
+            'enabled_modules' => ['sales' => true, 'service_sales' => true],
+            'module_settings' => ['sales' => ['service_sales_enabled' => false]],
+        ]);
+        $disabledGate = app(CapabilityGate::class)->forOrganization($disabled);
+
+        $this->assertFalse($disabledGate->serviceSalesEnabled());
+        $this->assertFalse($disabledGate->allModules()['service_sales']);
+
+        $legacy = $this->organization([
+            'deployment_profile' => 'wholesale_retail',
+            'enabled_modules' => ['sales' => true, 'service_sales' => true],
+        ]);
+        $legacyGate = app(CapabilityGate::class)->forOrganization($legacy);
+
+        $this->assertTrue($legacyGate->serviceSalesEnabled());
+    }
+
     public function test_null_enabled_modules_falls_back_to_deployment_profile(): void
     {
         $org = $this->organization([
