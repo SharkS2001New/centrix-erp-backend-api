@@ -30,6 +30,6 @@ class BranchStockTransferAcceptanceActionRequestHandler implements ActionRequest
 
     public function reject(ActionRequest $request, User $user, ?string $reason, array $options = []): void
     {
-        $this->transfers->reject($request, $user);
+        $this->transfers->reject($request, $user, $reason);
     }
 }

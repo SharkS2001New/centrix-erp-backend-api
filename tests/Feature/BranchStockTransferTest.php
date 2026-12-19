@@ -336,6 +336,133 @@ class BranchStockTransferTest extends TestCase
             ->assertUnprocessable();
     }
 
+    public function test_destination_manager_can_reject_pending_branch_transfer_and_restore_source_stock(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $fromBranch = Branch::query()->findOrFail($admin->branch_id);
+        $toBranch = Branch::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_code' => 'REJECT'.substr(uniqid(), -6),
+            'branch_name' => 'Rejection destination',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+
+        $organization = Organization::query()->findOrFail($admin->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['inventory'] = array_merge($settings['inventory'] ?? [], [
+            'branch_transfer_acceptance_enabled' => true,
+        ]);
+        $settings['notifications'] = array_merge($settings['notifications'] ?? [], [
+            'in_app_notify_on_approval_request' => false,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+
+        $permission = Permission::query()
+            ->where('permission_code', 'inventory.manage')
+            ->firstOrFail();
+        $role = Role::query()->create([
+            'role_name' => 'Branch rejection manager '.uniqid(),
+            'scope' => 'branch',
+            'is_active' => true,
+        ]);
+        DB::table('role_permissions')->insert([
+            'role_id' => $role->id,
+            'permission_id' => $permission->id,
+        ]);
+        $receiver = User::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $toBranch->id,
+            'role_id' => $role->id,
+            'username' => 'transfer_rejector_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Transfer Rejector',
+            'access_scope' => 'branch',
+            'login_channels' => ['backoffice'],
+            'is_active' => true,
+        ]);
+
+        $productCode = 'REJECT-'.uniqid();
+        Product::query()->create([
+            'product_code' => $productCode,
+            'product_name' => 'Rejectable transfer item',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 10,
+            'discount_percentage' => 0,
+            'vat_id' => 1,
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $fromBranch->id,
+            'manage_stock' => true,
+        ]);
+        CurrentStock::updateOrCreate(
+            ['product_code' => $productCode, 'branch_id' => $fromBranch->id],
+            ['shop_quantity' => 0, 'store_quantity' => 10],
+        );
+        CurrentStock::updateOrCreate(
+            ['product_code' => $productCode, 'branch_id' => $toBranch->id],
+            ['shop_quantity' => 0, 'store_quantity' => 2],
+        );
+
+        Sanctum::actingAs($admin);
+        $this->postJson('/api/v1/inventory/branch-transfer/bulk', [
+            'from_branch_id' => $fromBranch->id,
+            'to_branch_id' => $toBranch->id,
+            'from_location' => 'store',
+            'to_location' => 'store',
+            'items' => [['product_code' => $productCode, 'quantity' => 3]],
+        ])->assertCreated();
+
+        $transfer = BranchStockTransfer::query()
+            ->where('product_code', $productCode)
+            ->firstOrFail();
+        $actionRequest = ActionRequest::query()
+            ->where('type', 'branch_stock_transfer_acceptance')
+            ->where('reference_id', $transfer->id)
+            ->where('status', 'pending')
+            ->firstOrFail();
+
+        Sanctum::actingAs($receiver);
+        $this->postJson("/api/v1/action-requests/{$actionRequest->id}/reject", [
+            'reason' => 'Incorrect destination',
+        ])->assertOk()
+            ->assertJsonPath('data.status', 'rejected');
+
+        $this->assertSame(
+            10.0,
+            (float) CurrentStock::query()
+                ->where('product_code', $productCode)
+                ->where('branch_id', $fromBranch->id)
+                ->value('store_quantity'),
+        );
+        $this->assertSame(
+            2.0,
+            (float) CurrentStock::query()
+                ->where('product_code', $productCode)
+                ->where('branch_id', $toBranch->id)
+                ->value('store_quantity'),
+        );
+        $this->assertSame('rejected', $transfer->fresh()->status);
+        $this->assertDatabaseHas('inventory_transactions', [
+            'branch_id' => $fromBranch->id,
+            'product_code' => $productCode,
+            'reference_type' => 'branch_transfer_reversal',
+            'reference_id' => $transfer->id,
+            'quantity_change' => 3,
+        ]);
+        $this->assertDatabaseHas('approval_actions', [
+            'action_request_id' => $actionRequest->id,
+            'action' => 'rejected',
+            'comment' => 'Incorrect destination',
+        ]);
+        $this->assertNotNull(
+            DB::table('in_app_notifications')
+                ->where('action_request_id', $actionRequest->id)
+                ->where('user_id', $receiver->id)
+                ->value('resolved_at'),
+        );
+    }
+
     public function test_multi_item_branch_transfer_rolls_back_when_any_item_lacks_stock(): void
     {
         $user = User::where('username', 'admin')->firstOrFail();

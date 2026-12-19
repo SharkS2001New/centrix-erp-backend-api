@@ -183,7 +183,7 @@ class BranchStockTransferAcceptanceService
         });
     }
 
-    public function reject(ActionRequest $request, User $approver): void
+    public function reject(ActionRequest $request, User $approver, ?string $reason = null): void
     {
         if (! $this->canApprove($approver, $request)) {
             throw ValidationException::withMessages([
@@ -191,8 +191,83 @@ class BranchStockTransferAcceptanceService
             ]);
         }
 
-        throw ValidationException::withMessages([
-            'action_request' => ['Branch stock transfers can only be completed by accepting them.'],
-        ]);
+        $payload = $request->payload ?? [];
+        $transferIds = array_values(array_unique(array_map('intval', $payload['transfer_ids'] ?? [])));
+        $fromBranchId = (int) ($payload['from_branch_id'] ?? 0);
+        $toBranchId = (int) ($payload['to_branch_id'] ?? 0);
+        if ($transferIds === [] || $fromBranchId <= 0 || $toBranchId <= 0) {
+            throw ValidationException::withMessages([
+                'action_request' => ['The transfer request is incomplete. Contact your administrator.'],
+            ]);
+        }
+
+        DB::transaction(function () use (
+            $request,
+            $approver,
+            $reason,
+            $transferIds,
+            $fromBranchId,
+            $toBranchId,
+        ): void {
+            $transfers = BranchStockTransfer::query()
+                ->where('organization_id', (int) $request->organization_id)
+                ->whereIn('id', $transferIds)
+                ->orderBy('product_code')
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            if (
+                $transfers->count() !== count($transferIds)
+                || $transfers->contains(fn (BranchStockTransfer $transfer) => $transfer->status !== 'pending'
+                    || (int) $transfer->from_branch_id !== $fromBranchId
+                    || (int) $transfer->to_branch_id !== $toBranchId)
+            ) {
+                throw ValidationException::withMessages([
+                    'status' => ['This transfer is no longer pending or its items do not match.'],
+                ]);
+            }
+
+            foreach ($transfers as $transfer) {
+                $sourceMovement = InventoryTransaction::query()
+                    ->where('reference_type', 'branch_transfer')
+                    ->where('reference_id', (int) $transfer->id)
+                    ->where('branch_id', $fromBranchId)
+                    ->where('quantity_change', '<', 0)
+                    ->firstOrFail();
+
+                $this->postStockLedger([
+                    'organization_id' => (int) $request->organization_id,
+                    'branch_id' => $fromBranchId,
+                    'product_code' => (string) $transfer->product_code,
+                    'stock_location' => (string) $transfer->from_location,
+                    'transaction_type' => 'TRANSFER',
+                    'reference_type' => 'branch_transfer_reversal',
+                    'reference_id' => (int) $transfer->id,
+                    'quantity_change' => abs((float) $transfer->quantity),
+                    'unit_cost' => $sourceMovement->unit_cost,
+                    'created_by' => (int) $approver->id,
+                    'notes' => 'Rejected branch transfer #'.(int) $transfer->id
+                        .(trim((string) $reason) !== '' ? ': '.trim((string) $reason) : ''),
+                    'lot_source_transaction_id' => (int) $sourceMovement->id,
+                ]);
+
+                $transfer->update(['status' => 'rejected']);
+
+                app(OperationalAuditService::class)->logStockMovement(
+                    $approver,
+                    'branch_transfer_rejected',
+                    [
+                        'transfer_id' => (int) $transfer->id,
+                        'product_code' => (string) $transfer->product_code,
+                        'from_branch_id' => $fromBranchId,
+                        'to_branch_id' => $toBranchId,
+                        'quantity' => (float) $transfer->quantity,
+                        'action_request_id' => (int) $request->id,
+                        'reason' => $reason,
+                    ],
+                );
+            }
+        });
     }
 }

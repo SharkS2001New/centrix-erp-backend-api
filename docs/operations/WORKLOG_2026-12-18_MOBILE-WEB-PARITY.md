@@ -349,3 +349,21 @@ counts alone.
   service labourer/order-detail tests (2 tests, 24 assertions); changed PHP
   files passed lint and `git diff --check`. No production database operation
   was run; no commit or push was made.
+
+## Validation follow-up — reported service checkout errors (2026-12-19)
+
+- Rechecked the current `master` checkout (`b1f8489`), which matches
+  `origin/master`. The journal version calculation handles an empty history;
+  mobile order-item mapping captures the service-expense lookup; organization
+  provisioning resolves the capability gate from the container; checkout
+  treats MySQL error 1412 as retryable and runs the transaction through
+  `DeadlockSafe`.
+- Focused verification passed: the journal-version and service-order detail
+  feature tests (2 tests, 10 assertions), the organization update test covering
+  `enabled_modules` (1 test, 10 assertions), and the MySQL 1412 retry test
+  (1 test, 2 assertions). All five affected PHP files passed `php -l`.
+- The source fixes are present on `origin/master`; this does not establish
+  which revision is running in production. Some supplied alerts postdate their
+  corresponding source commits (organization provisioning and mobile
+  order-item mapping), so verify the production release and reload PHP workers
+  if these errors continue. No production host or database was accessed.
