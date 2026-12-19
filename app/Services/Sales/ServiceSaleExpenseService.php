@@ -349,7 +349,7 @@ class ServiceSaleExpenseService
             $references,
         );
 
-        return max($versions, 0) + 1;
+        return ($versions === [] ? 0 : max($versions)) + 1;
     }
 
     private function journalReferenceType(int $version): string

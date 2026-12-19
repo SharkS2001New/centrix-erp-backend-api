@@ -9,6 +9,7 @@ use App\Models\Sale;
 use App\Models\User;
 use App\Models\Uom;
 use App\Services\Sales\MobileSalesService;
+use App\Services\Sales\ServiceSaleExpenseService;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -275,6 +276,14 @@ class ProductSellByAmountTest extends TestCase
             'product_code' => $enabledCode,
             'uses_expenses' => false,
         ]);
+    }
+
+    public function test_service_expense_journal_version_starts_at_one_without_existing_journals(): void
+    {
+        $service = app(ServiceSaleExpenseService::class);
+        $method = new \ReflectionMethod($service, 'nextJournalVersion');
+
+        $this->assertSame(1, $method->invoke($service, 1, 999999));
     }
 
     public function test_services_require_a_positive_minimum_price_and_cannot_have_opening_stock(): void
