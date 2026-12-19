@@ -21,6 +21,7 @@ use App\Services\Erp\ModuleRegistry;
 use App\Services\Erp\ApplicationProvisioner;
 use App\Services\Erp\IndustryRegistry;
 use App\Services\Erp\SetupProfileMenuService;
+use App\Services\Erp\CapabilityGate;
 use App\Services\Ai\AiSettingsResolver;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -323,8 +324,8 @@ class OrganizationProvisionController extends Controller
                 ? $moduleSettings['sales']
                 : [];
             if (! array_key_exists('service_sales_enabled', $salesSettings)) {
-                $salesSettings['service_sales_enabled'] = $this->erp
-                    ->gateForOrganization($org)
+                $salesSettings['service_sales_enabled'] = app(CapabilityGate::class)
+                    ->forOrganization($org)
                     ->serviceSalesEnabled();
                 $moduleSettings['sales'] = $salesSettings;
                 $org->module_settings = $moduleSettings;

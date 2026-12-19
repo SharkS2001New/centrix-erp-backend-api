@@ -37,7 +37,26 @@ class PlatformOrganizationSettingsTest extends TestCase
             ->assertJsonPath('organization.business_category', 'other');
 
         $orgId = $create->json('organization.id');
-        $this->assertSame('other', Organization::query()->findOrFail($orgId)->business_category);
+        $org = Organization::query()->findOrFail($orgId);
+        $settings = is_array($org->module_settings) ? $org->module_settings : [];
+        $salesSettings = is_array($settings['sales'] ?? null) ? $settings['sales'] : [];
+        unset($salesSettings['service_sales_enabled']);
+        if ($salesSettings === []) {
+            unset($settings['sales']);
+        } else {
+            $settings['sales'] = $salesSettings;
+        }
+        $org->module_settings = $settings;
+        $org->save();
+
+        $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
+            'enabled_modules' => ['sales' => true],
+        ])->assertOk();
+
+        $this->assertSame(
+            'other',
+            Organization::query()->findOrFail($orgId)->business_category,
+        );
 
         $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
             'business_category' => 'shop',
