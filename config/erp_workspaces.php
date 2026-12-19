@@ -117,6 +117,15 @@ return [
         'domain_modules' => ['spa', 'admin', 'hr_payroll'],
         'permission_prefixes' => ['spa.', 'admin.', 'hr.'],
     ],
+    'services_labour' => [
+        'label' => 'Services & Labour',
+        'description' => 'Manage service products, materials, and dedicated service labourers.',
+        'icon' => 'spa',
+        'home_path' => '/spa/labourers',
+        'module_keys' => ['service_sales'],
+        'permission_prefixes' => ['sales.'],
+        'entry_permission' => 'sales.create',
+    ],
     'driving' => [
         'label' => 'Driving School',
         'description' => 'Students, lessons, instructors, vehicles, and school fees.',

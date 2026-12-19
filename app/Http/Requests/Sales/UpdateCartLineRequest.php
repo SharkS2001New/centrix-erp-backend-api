@@ -29,6 +29,7 @@ class UpdateCartLineRequest extends FormRequest
             'product_vat' => 'sometimes|nullable|numeric|min:0',
             'discount_given' => 'sometimes|numeric|min:0',
             'service_laborer_employee_id' => 'sometimes|nullable|integer|min:1',
+            'service_laborer_id' => 'sometimes|nullable|integer|min:1',
             'service_components_used' => 'sometimes|array',
             'service_components_used.*.product_code' => 'required|string|max:200|distinct',
             'service_components_used.*.quantity' => 'required|numeric|min:0',

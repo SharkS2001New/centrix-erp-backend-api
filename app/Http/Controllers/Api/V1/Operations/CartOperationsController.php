@@ -13,7 +13,6 @@ use App\Http\Requests\Sales\StoreCartRequest;
 use App\Http\Requests\Sales\UpdateCartLineRequest;
 use App\Models\CartLine;
 use App\Models\Customer;
-use App\Models\Employee;
 use App\Models\Product;
 use App\Models\ProductServiceComponent;
 use App\Models\Sale;
@@ -637,6 +636,7 @@ class CartOperationsController extends Controller
             'lines.*.mixture_group_id' => 'nullable|string|max:36',
             'lines.*.mixture_group_label' => 'nullable|string|max:500',
             'lines.*.service_laborer_employee_id' => 'nullable|integer|min:1',
+            'lines.*.service_laborer_id' => 'nullable|integer|min:1',
             'lines.*.service_components_used' => 'sometimes|array',
             'lines.*.service_components_used.*.product_code' => 'required|string|max:200|distinct',
             'lines.*.service_components_used.*.quantity' => 'required|numeric|min:0',
@@ -694,9 +694,15 @@ class CartOperationsController extends Controller
             $cart = $locked;
             $existingLaborersByProduct = [];
             foreach (CartLine::query()->where('cart_id', $cart->id)->get() as $existingLine) {
-                if ($existingLine->service_laborer_employee_id !== null) {
-                    $existingLaborersByProduct[(string) $existingLine->product_code][] =
-                        (int) $existingLine->service_laborer_employee_id;
+                if ($existingLine->service_laborer_id !== null || $existingLine->service_laborer_employee_id !== null) {
+                    $existingLaborersByProduct[(string) $existingLine->product_code][] = [
+                        'service_laborer_id' => $existingLine->service_laborer_id !== null
+                            ? (int) $existingLine->service_laborer_id
+                            : null,
+                        'service_laborer_employee_id' => $existingLine->service_laborer_employee_id !== null
+                            ? (int) $existingLine->service_laborer_employee_id
+                            : null,
+                    ];
                 }
             }
 
@@ -714,7 +720,13 @@ class CartOperationsController extends Controller
             $cart->refresh();
 
             if ($lines !== []) {
-                $this->addDraftLinesToCart($cart, $lines, $user, $gate);
+                $this->addDraftLinesToCart(
+                    $cart,
+                    $lines,
+                    $user,
+                    $gate,
+                    existingLaborersByProduct: $existingLaborersByProduct,
+                );
             }
 
             return $this->freshOwnedCart($cart);
@@ -1147,57 +1159,6 @@ class CartOperationsController extends Controller
             ]);
 
         return response()->json(['data' => $rows]);
-    }
-
-    /** GET /sales/service-laborers — minimal active employee list for service POS attribution. */
-    public function serviceLaborers(Request $request)
-    {
-        $gate = $this->erp->gateForUser($request->user());
-        if (! $gate->serviceSalesEnabled()) {
-            abort(403, 'Services and labourer sales are not enabled for this organization.');
-        }
-        $data = $request->validate([
-            'q' => 'nullable|string|max:100',
-            'branch_id' => 'nullable|integer|min:1',
-        ]);
-        $user = $request->user();
-        $orgId = (int) $this->userAccess()->organizationId($user, $request);
-        $branchId = isset($data['branch_id'])
-            ? (int) $data['branch_id']
-            : ($this->userAccess()->branchId($user) ?: null);
-        if ($branchId !== null) {
-            $this->userAccess()->assertBranchAccess(
-                $user,
-                $branchId,
-                'You do not have access to this branch.',
-            );
-        }
-
-        $query = Employee::query()
-            ->where('organization_id', $orgId)
-            ->where('is_active', true)
-            ->where('employment_status', 'active')
-            ->where('is_driving_school_staff', false);
-        if ($branchId !== null) {
-            $query->where(function ($scope) use ($branchId): void {
-                $scope->whereNull('branch_id')->orWhere('branch_id', $branchId);
-            });
-        } else {
-            $query->whereNull('branch_id');
-        }
-        $term = trim((string) ($data['q'] ?? ''));
-        if ($term !== '') {
-            $query->where(function ($search) use ($term): void {
-                $search->where('full_name', 'like', '%'.$term.'%')
-                    ->orWhere('employee_code', 'like', '%'.$term.'%');
-            });
-        }
-
-        return response()->json([
-            'data' => $query->orderBy('full_name')
-                ->limit(200)
-                ->get(['id', 'full_name', 'employee_code', 'branch_id']),
-        ]);
     }
 
     /**
@@ -1856,6 +1817,7 @@ class CartOperationsController extends Controller
                 'mixture_group_id' => $item->mixture_group_id,
                 'mixture_group_label' => $item->mixture_group_label,
                 'service_laborer_employee_id' => $item->service_laborer_employee_id,
+                'service_laborer_id' => $item->service_laborer_id,
                 'service_components_used' => $item->service_components_used,
                 'service_expenses' => $item->service_expenses,
             ];
@@ -1964,6 +1926,7 @@ class CartOperationsController extends Controller
         User $user,
         CapabilityGate $gate,
         bool $skipStockReserve = false,
+        array $existingLaborersByProduct = [],
     ): void {
         if ($lines === []) {
             return;
@@ -2166,17 +2129,25 @@ class CartOperationsController extends Controller
 
             $lineNo++;
             $updateCode = 'CLU-'.Str::upper(Str::random(12));
-            $laborerId = array_key_exists('service_laborer_employee_id', $line)
+            $laborerId = array_key_exists('service_laborer_id', $line)
+                ? $line['service_laborer_id']
+                : null;
+            $legacyLaborerId = array_key_exists('service_laborer_employee_id', $line)
                 ? $line['service_laborer_employee_id']
                 : null;
-            if ($laborerId === null) {
+            if ($laborerId !== null) {
+                $legacyLaborerId = null;
+            }
+            if (! array_key_exists('service_laborer_id', $line) && ! array_key_exists('service_laborer_employee_id', $line)) {
                 $existingLaborers = $existingLaborersByProduct[(string) $product->product_code] ?? [];
-                $laborerId = array_shift($existingLaborers);
+                $assignment = array_shift($existingLaborers);
                 if ($existingLaborers === []) {
                     unset($existingLaborersByProduct[(string) $product->product_code]);
                 } else {
                     $existingLaborersByProduct[(string) $product->product_code] = $existingLaborers;
                 }
+                $laborerId = $assignment['service_laborer_id'] ?? null;
+                $legacyLaborerId = $assignment['service_laborer_employee_id'] ?? null;
             }
             $rows[] = [
                 'cart_id' => $cart->id,
@@ -2197,7 +2168,8 @@ class CartOperationsController extends Controller
                 'mixture_group_id' => $line['mixture_group_id'] ?? null,
                 'mixture_group_label' => $line['mixture_group_label'] ?? null,
                 'serial_unit_id' => $serialUnitId,
-                'service_laborer_employee_id' => $laborerId !== null ? (int) $laborerId : null,
+                'service_laborer_employee_id' => $legacyLaborerId !== null ? (int) $legacyLaborerId : null,
+                'service_laborer_id' => $laborerId !== null ? (int) $laborerId : null,
                 'service_components_used' => array_key_exists('service_components_used', $line)
                     ? json_encode($serviceComponentsUsed, JSON_THROW_ON_ERROR)
                     : null,
@@ -2705,6 +2677,7 @@ class CartOperationsController extends Controller
                 ->where('retail_measure_level', $retailMeasureLevel)
                 ->where('price_basis', $priceBasis)
                 ->where('service_laborer_employee_id', $line['service_laborer_employee_id'] ?? null)
+                ->where('service_laborer_id', $line['service_laborer_id'] ?? null)
                 ->where(
                     'service_components_used',
                     array_key_exists('service_components_used', $line)
@@ -2802,6 +2775,7 @@ class CartOperationsController extends Controller
             'mixture_group_label' => $line['mixture_group_label'] ?? null,
             'serial_unit_id' => $serialUnitId,
             'service_laborer_employee_id' => $line['service_laborer_employee_id'] ?? null,
+            'service_laborer_id' => $line['service_laborer_id'] ?? null,
             'service_components_used' => array_key_exists('service_components_used', $line)
                 ? $serviceComponentsUsed
                 : null,
@@ -2957,6 +2931,12 @@ class CartOperationsController extends Controller
                     array_key_exists('service_laborer_employee_id', $input)
                         ? $input['service_laborer_employee_id']
                         : $row->service_laborer_employee_id,
+                )
+                ->where(
+                    'service_laborer_id',
+                    array_key_exists('service_laborer_id', $input)
+                        ? $input['service_laborer_id']
+                        : $row->service_laborer_id,
                 )
                 ->whereNull('mixture_group_id')
                 ->whereNull('serial_unit_id')
@@ -3139,9 +3119,16 @@ class CartOperationsController extends Controller
             'amount' => $amount,
             'discount_given' => $discountGiven,
             'on_wholesale_retail' => $onWholesaleRetailFlag ? 1 : 0,
-            'service_laborer_employee_id' => array_key_exists('service_laborer_employee_id', $input)
-                ? $input['service_laborer_employee_id']
-                : $row->service_laborer_employee_id,
+            'service_laborer_employee_id' => array_key_exists('service_laborer_id', $input)
+                ? null
+                : (array_key_exists('service_laborer_employee_id', $input)
+                    ? $input['service_laborer_employee_id']
+                    : $row->service_laborer_employee_id),
+            'service_laborer_id' => array_key_exists('service_laborer_employee_id', $input)
+                ? null
+                : (array_key_exists('service_laborer_id', $input)
+                    ? $input['service_laborer_id']
+                    : $row->service_laborer_id),
             'service_components_used' => $serviceComponentsUsed,
             'service_expenses' => $serviceExpenses,
         ]);

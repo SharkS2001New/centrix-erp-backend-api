@@ -199,3 +199,40 @@ counts alone.
   errors and 32 existing React hook warnings; Dart format check made no changes.
 - No commit or push was made. Oracle validation remains unavailable as noted in
   the preceding session; no commit is attempted.
+
+## Follow-up — required custom product fields
+
+- Added an optional-by-default required setting to each branch-specific custom
+  product field. Platform/product-field settings expose this property without
+  resetting it for older clients that omit it.
+- Web and Mobile mark required values in their product forms; Mobile also
+  validates before save. The backend enforces required values on product
+  creation and when custom attributes are included in an update, while partial
+  unrelated API updates remain compatible.
+- Added an additive `is_required` column migration and schema reference update.
+- Validation: Web product-form tests passed (19 tests), targeted ESLint passed;
+  Mobile product-form tests passed (16 tests), and targeted Flutter analysis
+  reported no issues. PHP syntax checks and `git diff --check` passed.
+- Backend feature tests could not reach assertions: the existing `pos_erp_test`
+  database has no `migrations` table while `jobs` and
+  `product_attribute_definitions` already exist, causing the test database
+  refresh to error. No destructive database reset was attempted.
+- No commit or push was made.
+
+## Follow-up — custom fields in product imports
+
+- Web product import now loads enabled custom fields for the selected branch,
+  includes them in CSV/Excel templates, maps their values into
+  `extra_attributes`, and prechecks required values before submitting rows.
+- Mobile advanced product import templates include the selected branch's
+  custom-field columns and submit into that branch. The backend batch importer
+  persists custom values and reports missing required values per row; field
+  definitions are cached once per branch during an import task.
+- Validation: Web import mapping tests passed (5 tests), targeted ESLint passed,
+  Mobile Flutter analysis reported no issues, PHP syntax checks and
+  `git diff --check` passed.
+- Backend `ImportProductsTest` could not complete its test database refresh:
+  three tests errored on pre-existing `pos_erp_test` migration conflicts
+  (including missing `personal_access_tokens` and an already-existing
+  `failed_jobs` table). Six tests completed. No destructive reset was attempted.
+- No commit or push was made.

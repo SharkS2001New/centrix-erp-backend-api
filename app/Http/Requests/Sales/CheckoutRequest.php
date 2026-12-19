@@ -69,6 +69,7 @@ class CheckoutRequest extends FormRequest
             'lines.*.price_basis' => 'nullable|in:intermediary',
             'lines.*.amount' => 'nullable|numeric|min:0',
             'lines.*.service_laborer_employee_id' => 'nullable|integer|min:1',
+            'lines.*.service_laborer_id' => 'nullable|integer|min:1',
             'lines.*.service_components_used' => 'sometimes|array',
             'lines.*.service_components_used.*.product_code' => 'required|string|max:200|distinct',
             'lines.*.service_components_used.*.quantity' => 'required|numeric|min:0',

@@ -33,6 +33,7 @@ use App\Http\Controllers\Api\V1\Operations\BankReconciliationController;
 use App\Http\Controllers\Api\V1\Operations\BranchStockTransferController;
 use App\Http\Controllers\Api\V1\Operations\CartOperationsController;
 use App\Http\Controllers\Api\V1\Operations\CheckoutController;
+use App\Http\Controllers\Api\V1\Operations\ServiceLaborerController;
 use App\Http\Controllers\Api\V1\Operations\CompanyPremisesController;
 use App\Http\Controllers\Api\V1\Operations\EquityReconciliationController;
 use App\Http\Controllers\Api\V1\Operations\ExternalAccountingController;
@@ -206,7 +207,13 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::delete('carts/{cartId}/lines/{lineRef}', [CartOperationsController::class, 'deleteLine']);
         Route::delete('carts/{cartId}/lines', [CartOperationsController::class, 'clear']);
         Route::get('customers/lookup', [CartOperationsController::class, 'lookupCustomers']);
-        Route::get('service-laborers', [CartOperationsController::class, 'serviceLaborers']);
+        Route::get('service-laborers', [ServiceLaborerController::class, 'index']);
+        Route::post('service-laborers', [ServiceLaborerController::class, 'store'])
+            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create');
+        Route::patch('service-laborers/{laborerId}', [ServiceLaborerController::class, 'update'])
+            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create');
+        Route::delete('service-laborers/{laborerId}', [ServiceLaborerController::class, 'destroy'])
+            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create');
         Route::get('orders/same-day-for-customer', [CartOperationsController::class, 'sameDayForCustomer']);
         Route::get('loyalty-cards/lookup', [CartOperationsController::class, 'lookupLoyaltyCard']);
         Route::post('carts/{cartId}/loyalty', [CartOperationsController::class, 'attachLoyaltyCard']);

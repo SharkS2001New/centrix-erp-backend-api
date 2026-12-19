@@ -35,7 +35,34 @@ class ProductAttributesTest extends TestCase
                 'sort_order' => 0,
             ]],
         ])->assertOk()
-            ->assertJsonPath('data.0.branch_id', $otherBranch->id);
+            ->assertJsonPath('data.0.branch_id', $otherBranch->id)
+            ->assertJsonPath('data.0.required', false);
+
+        $this->putJson('/api/v1/product-attributes/settings', [
+            'branch_id' => $otherBranch->id,
+            'attributes' => [[
+                'attribute_key' => 'pv',
+                'label' => 'PV',
+                'value_type' => 'number',
+                'enabled' => true,
+                'required' => true,
+                'sort_order' => 0,
+            ]],
+        ])->assertOk()
+            ->assertJsonPath('data.0.required', true);
+
+        // Older settings clients omit `required`; an existing setting is preserved.
+        $this->putJson('/api/v1/product-attributes/settings', [
+            'branch_id' => $otherBranch->id,
+            'attributes' => [[
+                'attribute_key' => 'pv',
+                'label' => 'PV',
+                'value_type' => 'number',
+                'enabled' => true,
+                'sort_order' => 0,
+            ]],
+        ])->assertOk()
+            ->assertJsonPath('data.0.required', true);
 
         $this->getJson('/api/v1/product-attributes?branch_id='.$otherBranch->id)
             ->assertOk()
@@ -57,6 +84,7 @@ class ProductAttributesTest extends TestCase
             'label' => 'PV',
             'value_type' => 'number',
             'enabled' => true,
+            'is_required' => true,
             'sort_order' => 0,
         ]);
 
@@ -84,6 +112,59 @@ class ProductAttributesTest extends TestCase
             ->assertJsonPath('extra_attributes.pv', '120.5');
 
         $this->assertSame(['pv' => '120.5'], $product->fresh()->extra_attributes);
+    }
+
+    public function test_required_product_attribute_cannot_be_empty_or_omitted_on_create(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+
+        ProductAttributeDefinition::query()->create([
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $admin->branch_id,
+            'attribute_key' => 'pv',
+            'label' => 'PV',
+            'value_type' => 'number',
+            'enabled' => true,
+            'is_required' => true,
+            'sort_order' => 0,
+        ]);
+
+        $base = [
+            'product_code' => 'ATTRIBUTE-PRODUCT-REQUIRED',
+            'product_name' => 'Required Attribute Product',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 120,
+            'vat_id' => 1,
+            'branch_id' => $admin->branch_id,
+            'catalog_scope' => 'branch',
+        ];
+
+        $this->postJson('/api/v1/products', $base)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['extra_attributes.pv']);
+
+        $this->postJson('/api/v1/products', [
+            ...$base,
+            'product_code' => 'ATTRIBUTE-PRODUCT-REQUIRED-EMPTY',
+            'extra_attributes' => ['pv' => '  '],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['extra_attributes.pv']);
+
+        $this->postJson('/api/v1/products', [
+            ...$base,
+            'extra_attributes' => ['pv' => '120.5'],
+        ])->assertCreated()
+            ->assertJsonPath('extra_attributes.pv', '120.5');
+
+        $product = Product::query()
+            ->where('product_code', 'ATTRIBUTE-PRODUCT-REQUIRED')
+            ->firstOrFail();
+        $this->putJson('/api/v1/products/'.$product->product_code, [
+            'extra_attributes' => ['pv' => ''],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['extra_attributes.pv']);
     }
 
     public function test_product_attribute_writes_reject_disabled_keys_and_invalid_numbers(): void

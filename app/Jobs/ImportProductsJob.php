@@ -16,6 +16,7 @@ use App\Models\User;
 use App\Models\Vat;
 use App\Services\Auth\UserAccessService;
 use App\Services\Background\BackgroundTaskService;
+use App\Services\Catalog\ProductAttributeService;
 use App\Services\Catalog\ProductCatalogScopeService;
 use App\Services\Catalog\ProductStyleCatalogueService;
 use App\Services\Erp\IndustryRegistry;
@@ -40,6 +41,7 @@ class ImportProductsJob implements ShouldQueue
         BackgroundTaskService $tasks,
         ProductCatalogScopeService $catalogScope,
         UserAccessService $access,
+        ProductAttributeService $productAttributes,
     ): void {
         $task = BackgroundTask::query()->find($this->taskId);
         if ($this->shouldSkipBackgroundTask($task) || ! $tasks->markRunning($task)) {
@@ -98,6 +100,7 @@ class ImportProductsJob implements ShouldQueue
             $seenNames = [];
             $seenStyleSizes = [];
             $styleCodeByName = [];
+            $attributeDefinitionsByBranch = [];
 
             foreach ($rows as $index => $row) {
                 if (($index + 1) % 5 === 0) {
@@ -130,6 +133,19 @@ class ImportProductsJob implements ShouldQueue
                     if ($catalogBranchId !== null && $catalogBranchId <= 0) {
                         $catalogBranchId = null;
                         $body['branch_id'] = null;
+                    }
+                    if ($catalogBranchId !== null) {
+                        $branchDefinitions = $attributeDefinitionsByBranch[$catalogBranchId]
+                            ??= $productAttributes->definitions($organizationId, $catalogBranchId);
+                        $extraAttributes = $productAttributes->mergeProductValues(
+                            $organizationId,
+                            $catalogBranchId,
+                            is_array($body['extra_attributes'] ?? null) ? $body['extra_attributes'] : [],
+                            allDefinitions: $branchDefinitions,
+                        );
+                        if ($extraAttributes !== [] || array_key_exists('extra_attributes', $body)) {
+                            $body['extra_attributes'] = $extraAttributes;
+                        }
                     }
 
                     if ($styleSizeCatalogue) {
@@ -497,6 +513,21 @@ class ImportProductsJob implements ShouldQueue
             'unit_id' => (int) ($row['unit_id'] ?? 0),
             'unit_price' => (float) ($row['unit_price'] ?? 0),
         ];
+        $extraAttributes = is_array($row['extra_attributes'] ?? null)
+            ? $row['extra_attributes']
+            : [];
+        foreach ($row as $key => $value) {
+            if (! is_string($key) || ! str_starts_with($key, 'extra_attribute__')) {
+                continue;
+            }
+            $attributeKey = substr($key, strlen('extra_attribute__'));
+            if ($attributeKey !== '' && $value !== null && $value !== '') {
+                $extraAttributes[$attributeKey] = $value;
+            }
+        }
+        if ($extraAttributes !== []) {
+            $body['extra_attributes'] = $extraAttributes;
+        }
 
         if ($styleSizeCatalogue) {
             $size = trim((string) (

@@ -1076,11 +1076,11 @@ class ProductController extends BaseResourceController
             $data['created_by'] = $request->user()->id;
             $data = $this->catalogScope->normalizeWriteData($request->user(), $data, request: $request);
         }
-        if (array_key_exists('extra_attributes', $data)) {
+        if (array_key_exists('extra_attributes', $data) || ! empty($data['branch_id'])) {
             $data['extra_attributes'] = $this->productAttributes->mergeProductValues(
                 (int) $data['organization_id'],
                 (int) $data['branch_id'],
-                $data['extra_attributes'],
+                $data['extra_attributes'] ?? [],
                 null,
                 $request,
             );

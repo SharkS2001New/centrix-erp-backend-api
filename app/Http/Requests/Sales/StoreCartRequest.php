@@ -42,6 +42,7 @@ class StoreCartRequest extends FormRequest
             'lines.*.mixture_group_id' => 'nullable|string|max:36',
             'lines.*.mixture_group_label' => 'nullable|string|max:500',
             'lines.*.service_laborer_employee_id' => 'nullable|integer|min:1',
+            'lines.*.service_laborer_id' => 'nullable|integer|min:1',
             'lines.*.service_components_used' => 'sometimes|array',
             'lines.*.service_components_used.*.product_code' => 'required|string|max:200|distinct',
             'lines.*.service_components_used.*.quantity' => 'required|numeric|min:0',

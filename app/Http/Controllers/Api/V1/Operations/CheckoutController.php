@@ -18,6 +18,7 @@ use App\Models\KraResponse;
 use App\Models\PaymentMethod;
 use App\Models\Sale;
 use App\Models\SaleItem;
+use App\Models\ServiceLaborer;
 use App\Models\StockReservation;
 use App\Models\SalePayment;
 use App\Models\TemporaryCart;
@@ -1431,41 +1432,63 @@ class CheckoutController extends Controller
                 if ($snapshottedName === '') {
                     $snapshottedName = $code;
                 }
-                $serviceLaborerId = $line->service_laborer_employee_id !== null
+                $serviceLaborerId = $line->service_laborer_id !== null
+                    ? (int) $line->service_laborer_id
+                    : null;
+                $legacyServiceLaborerId = $line->service_laborer_employee_id !== null
                     ? (int) $line->service_laborer_employee_id
                     : null;
+                $serviceLaborerName = null;
                 if ($product?->is_service) {
                     if (! $gate->serviceSalesEnabled()) {
                         throw ValidationException::withMessages([
-                            'service_laborer_employee_id' => ['Services and labourer sales are not enabled for this organization.'],
+                            'service_laborer_id' => ['Services and labourer sales are not enabled for this organization.'],
                         ]);
                     }
-                    if ($serviceLaborerId === null) {
+                    if ($serviceLaborerId === null && $legacyServiceLaborerId === null) {
                         throw ValidationException::withMessages([
-                            'service_laborer_employee_id' => ['Select a registered labourer for each service.'],
+                            'service_laborer_id' => ['Select a registered labourer for each service.'],
                         ]);
                     }
-                    $laborerQuery = Employee::query()
-                        ->whereKey($serviceLaborerId)
-                        ->where('organization_id', $sale->organization_id)
-                        ->where('is_active', true)
-                        ->where('employment_status', 'active')
-                        ->where('is_driving_school_staff', false);
-                    if ($sale->branch_id !== null) {
-                        $laborerQuery->where(function ($scope) use ($sale): void {
-                            $scope->whereNull('branch_id')
-                                ->orWhere('branch_id', $sale->branch_id);
-                        });
+                    if ($serviceLaborerId !== null) {
+                        $legacyServiceLaborerId = null;
+                        $laborer = ServiceLaborer::query()
+                            ->whereKey($serviceLaborerId)
+                            ->where('organization_id', $sale->organization_id)
+                            ->where('is_active', true)
+                            ->first();
+                        if (! $laborer) {
+                            throw ValidationException::withMessages([
+                                'service_laborer_id' => ['Choose an active labourer registered for this organization.'],
+                            ]);
+                        }
+                        $serviceLaborerName = $laborer->full_name;
                     } else {
-                        $laborerQuery->whereNull('branch_id');
-                    }
-                    if (! $laborerQuery->exists()) {
-                        throw ValidationException::withMessages([
-                            'service_laborer_employee_id' => ['Choose an active labourer assigned to this organization and branch.'],
-                        ]);
+                        $laborerQuery = Employee::query()
+                            ->whereKey($legacyServiceLaborerId)
+                            ->where('organization_id', $sale->organization_id)
+                            ->where('is_active', true)
+                            ->where('employment_status', 'active')
+                            ->where('is_driving_school_staff', false);
+                        if ($sale->branch_id !== null) {
+                            $laborerQuery->where(function ($scope) use ($sale): void {
+                                $scope->whereNull('branch_id')
+                                    ->orWhere('branch_id', $sale->branch_id);
+                            });
+                        } else {
+                            $laborerQuery->whereNull('branch_id');
+                        }
+                        $legacyLaborer = $laborerQuery->first();
+                        if (! $legacyLaborer) {
+                            throw ValidationException::withMessages([
+                                'service_laborer_employee_id' => ['Choose an active labourer assigned to this organization and branch.'],
+                            ]);
+                        }
+                        $serviceLaborerName = $legacyLaborer->full_name;
                     }
                 } else {
                     $serviceLaborerId = null;
+                    $legacyServiceLaborerId = null;
                 }
 
                 $saleItemRows[] = [
@@ -1492,7 +1515,9 @@ class CheckoutController extends Controller
                     'serial_unit_id' => ($line->serial_unit_id ?? null) !== null
                         ? (int) $line->serial_unit_id
                         : null,
-                    'service_laborer_employee_id' => $serviceLaborerId,
+                    'service_laborer_employee_id' => $legacyServiceLaborerId,
+                    'service_laborer_id' => $serviceLaborerId,
+                    'service_laborer_name' => $serviceLaborerName,
                     'service_components_used' => $line->service_components_used !== null
                         ? json_encode($line->service_components_used, JSON_THROW_ON_ERROR)
                         : null,

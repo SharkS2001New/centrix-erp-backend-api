@@ -4,6 +4,7 @@ namespace App\Services\Catalog;
 
 use App\Models\Product;
 use App\Models\ProductAttributeDefinition;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 
@@ -60,8 +61,10 @@ class ProductAttributeService
         ?array $submitted,
         ?array $existing = null,
         ?Request $request = null,
+        ?Collection $allDefinitions = null,
     ): array {
-        $definitions = $this->enabledDefinitions($organizationId, $branchId, $request)->keyBy('attribute_key');
+        $allDefinitions ??= $this->definitions($organizationId, $branchId, false, $request);
+        $definitions = $allDefinitions->where('enabled', true)->keyBy('attribute_key');
         $merged = is_array($existing) ? $existing : [];
 
         foreach ($submitted ?? [] as $key => $value) {
@@ -100,7 +103,20 @@ class ProductAttributeService
             $merged[$key] = $normalized;
         }
 
-        $knownDefinitions = $this->definitions($organizationId, $branchId, false, $request)->keyBy('attribute_key');
+        foreach ($definitions as $key => $definition) {
+            if (! $definition->is_required) {
+                continue;
+            }
+
+            $value = $merged[$key] ?? null;
+            if (! is_scalar($value) || trim((string) $value) === '') {
+                throw ValidationException::withMessages([
+                    'extra_attributes.'.$key => ['This product field is required.'],
+                ]);
+            }
+        }
+
+        $knownDefinitions = $allDefinitions->keyBy('attribute_key');
 
         return array_intersect_key($merged, $knownDefinitions->all());
     }

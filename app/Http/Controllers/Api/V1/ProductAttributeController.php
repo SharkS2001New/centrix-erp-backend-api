@@ -65,6 +65,7 @@ class ProductAttributeController extends Controller
             'attributes.*.label' => 'required|string|max:64',
             'attributes.*.value_type' => 'required|in:text,number',
             'attributes.*.enabled' => 'required|boolean',
+            'attributes.*.required' => 'sometimes|boolean',
             'attributes.*.sort_order' => 'nullable|integer|min:0|max:10000',
         ]);
 
@@ -75,19 +76,22 @@ class ProductAttributeController extends Controller
                 ->update(['enabled' => false, 'updated_at' => now()]);
 
             foreach ($data['attributes'] as $index => $attribute) {
-                ProductAttributeDefinition::query()->updateOrCreate(
-                    [
-                        'organization_id' => $organization->id,
-                        'branch_id' => $branchId,
-                        'attribute_key' => $attribute['attribute_key'],
-                    ],
-                    [
-                        'label' => trim($attribute['label']),
-                        'value_type' => $attribute['value_type'],
-                        'enabled' => (bool) $attribute['enabled'],
-                        'sort_order' => $attribute['sort_order'] ?? $index,
-                    ],
-                );
+                $definition = ProductAttributeDefinition::query()->firstOrNew([
+                    'organization_id' => $organization->id,
+                    'branch_id' => $branchId,
+                    'attribute_key' => $attribute['attribute_key'],
+                ]);
+                $isNew = ! $definition->exists;
+                $definition->label = trim($attribute['label']);
+                $definition->value_type = $attribute['value_type'];
+                $definition->enabled = (bool) $attribute['enabled'];
+                $definition->sort_order = $attribute['sort_order'] ?? $index;
+                if (array_key_exists('required', $attribute)) {
+                    $definition->is_required = (bool) $attribute['required'];
+                } elseif ($isNew) {
+                    $definition->is_required = false;
+                }
+                $definition->save();
             }
 
             return ProductAttributeDefinition::query()
@@ -163,6 +167,7 @@ class ProductAttributeController extends Controller
             'label' => $definition->label,
             'value_type' => $definition->value_type,
             'enabled' => (bool) $definition->enabled,
+            'required' => (bool) $definition->is_required,
             'sort_order' => (int) $definition->sort_order,
             'branch_id' => (int) $definition->branch_id,
         ];

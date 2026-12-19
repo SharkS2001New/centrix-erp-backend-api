@@ -373,6 +373,7 @@ CREATE TABLE product_attribute_definitions (
     label           VARCHAR(64)   NOT NULL,
     value_type      VARCHAR(16)   NOT NULL DEFAULT 'text',
     enabled         BOOLEAN       NOT NULL DEFAULT TRUE,
+    is_required     BOOLEAN       NOT NULL DEFAULT FALSE,
     sort_order      SMALLINT UNSIGNED NOT NULL DEFAULT 0,
     created_at      TIMESTAMP     NULL,
     updated_at      TIMESTAMP     NULL,

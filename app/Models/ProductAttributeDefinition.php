@@ -13,11 +13,13 @@ class ProductAttributeDefinition extends Model
         'label',
         'value_type',
         'enabled',
+        'is_required',
         'sort_order',
     ];
 
     protected $casts = [
         'enabled' => 'boolean',
+        'is_required' => 'boolean',
         'sort_order' => 'integer',
     ];
 }

@@ -16,6 +16,7 @@ class SaleItem extends Model
         'selling_price', 'display_unit_price', 'discount_given', 'product_vat', 'amount', 'on_wholesale_retail',
         'mixture_group_id', 'mixture_group_label', 'serial_unit_id',
         'retail_measure_level', 'price_basis', 'service_laborer_employee_id',
+        'service_laborer_id', 'service_laborer_name',
         'service_components_used', 'service_expenses',
     ];
 

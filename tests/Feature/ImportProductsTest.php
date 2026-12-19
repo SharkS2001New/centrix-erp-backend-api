@@ -9,6 +9,7 @@ use App\Models\Category;
 use App\Models\CurrentStock;
 use App\Models\Organization;
 use App\Models\Product;
+use App\Models\ProductAttributeDefinition;
 use App\Models\ProductSize;
 use App\Models\SubCategory;
 use App\Models\Uom;
@@ -20,6 +21,61 @@ use Tests\TestCase;
 class ImportProductsTest extends TestCase
 {
     use RefreshesErpDatabase;
+
+    public function test_product_import_persists_branch_custom_fields_and_rejects_missing_required_values(): void
+    {
+        $admin = User::query()->where('username', 'admin')->firstOrFail();
+        $organizationId = (int) $admin->organization_id;
+        [, $subcategory, $uom] = $this->catalogFixtures($organizationId);
+        ProductAttributeDefinition::query()->create([
+            'organization_id' => $organizationId,
+            'branch_id' => $admin->branch_id,
+            'attribute_key' => 'pv',
+            'label' => 'PV',
+            'value_type' => 'number',
+            'enabled' => true,
+            'is_required' => true,
+            'sort_order' => 0,
+        ]);
+
+        $task = BackgroundTask::createPending('product_import', $organizationId, (int) $admin->id, [
+            'rows' => [
+                [
+                    'product_code' => 'CUSTOM-ATTRIBUTE-IMPORT-001',
+                    'product_name' => 'Imported custom field product',
+                    'subcategory_id' => $subcategory->id,
+                    'unit_id' => $uom->id,
+                    'unit_price' => 100,
+                    'branch_id' => $admin->branch_id,
+                    'extra_attribute__pv' => '120.5',
+                ],
+                [
+                    'product_code' => 'CUSTOM-ATTRIBUTE-IMPORT-002',
+                    'product_name' => 'Missing required custom field',
+                    'subcategory_id' => $subcategory->id,
+                    'unit_id' => $uom->id,
+                    'unit_price' => 100,
+                    'branch_id' => $admin->branch_id,
+                ],
+            ],
+        ]);
+
+        $this->app->call([new ImportProductsJob($task->id), 'handle']);
+
+        $task->refresh();
+        $this->assertSame('completed', $task->status);
+        $this->assertSame(1, $task->result['created'] ?? null);
+        $this->assertSame(1, $task->result['failed'] ?? null);
+        $product = Product::query()
+            ->where('organization_id', $organizationId)
+            ->where('product_code', 'CUSTOM-ATTRIBUTE-IMPORT-001')
+            ->firstOrFail();
+        $this->assertSame(['pv' => '120.5'], $product->extra_attributes);
+        $this->assertStringContainsString(
+            'This product field is required.',
+            $task->result['failures'][0]['message'] ?? '',
+        );
+    }
 
     public function test_product_import_persists_intermediary_price_for_mobile_catalog(): void
     {

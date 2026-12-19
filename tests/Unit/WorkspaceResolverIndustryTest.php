@@ -148,6 +148,27 @@ class WorkspaceResolverIndustryTest extends TestCase
         $this->assertSame('Hotel Backoffice', config('erp_workspaces.hospitality_backoffice.label'));
     }
 
+    public function test_service_labor_workspace_uses_the_service_sales_module(): void
+    {
+        $this->mockPermissionMap(['sales.create' => true]);
+        $organization = $this->organization([
+            'deployment_profile' => 'wholesale_retail',
+            'enabled_modules' => [
+                'sales' => true,
+                'sales.backend' => true,
+                'service_sales' => true,
+            ],
+        ]);
+        $user = new User(['is_admin' => true, 'is_super_admin' => false]);
+
+        $servicesWorkspace = collect(
+            app(WorkspaceResolver::class)->availableForUser($user, new CapabilityGate($organization)),
+        )->firstWhere('id', 'services_labour');
+
+        $this->assertNotNull($servicesWorkspace);
+        $this->assertSame('/spa/labourers', $servicesWorkspace['home_path']);
+    }
+
     public function test_hospitality_admin_sees_hotel_pos_on_backoffice_login_channel(): void
     {
         $this->mockPermissionMap([

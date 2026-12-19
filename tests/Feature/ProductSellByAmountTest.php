@@ -5,8 +5,10 @@ namespace Tests\Feature;
 use App\Models\CurrentStock;
 use App\Models\Organization;
 use App\Models\Product;
+use App\Models\Sale;
 use App\Models\User;
 use App\Models\Uom;
+use App\Services\Sales\MobileSalesService;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
 use Tests\TestCase;
@@ -404,6 +406,108 @@ class ProductSellByAmountTest extends TestCase
             ],
         ])->assertUnprocessable()
             ->assertJsonValidationErrors('service_components_used');
+    }
+
+    public function test_service_laborers_are_managed_as_non_hr_records(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $enabledModules = is_array($organization->enabled_modules)
+            ? $organization->enabled_modules
+            : [];
+        $enabledModules['service_sales'] = true;
+        $organization->update(['enabled_modules' => $enabledModules]);
+
+        $laborer = $this->postJson('/api/v1/sales/service-laborers', [
+            'full_name' => 'Sam Service',
+            'phone' => '0712345678',
+        ])->assertCreated()
+            ->assertJsonPath('data.full_name', 'Sam Service')
+            ->assertJsonPath('data.phone', '0712345678')
+            ->json('data');
+
+        $this->assertDatabaseHas('service_laborers', [
+            'id' => $laborer['id'],
+            'organization_id' => $user->organization_id,
+            'full_name' => 'Sam Service',
+        ]);
+        $this->getJson('/api/v1/sales/service-laborers')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $laborer['id']);
+        $this->patchJson("/api/v1/sales/service-laborers/{$laborer['id']}", [
+            'full_name' => 'Sam Service Updated',
+        ])->assertOk()
+            ->assertJsonPath('data.full_name', 'Sam Service Updated');
+        $this->deleteJson("/api/v1/sales/service-laborers/{$laborer['id']}")
+            ->assertOk()
+            ->assertJsonPath('data.is_active', false);
+        $this->getJson('/api/v1/sales/service-laborers')
+            ->assertOk()
+            ->assertJsonMissing(['id' => $laborer['id']]);
+        $this->getJson('/api/v1/sales/service-laborers?include_inactive=1')
+            ->assertOk()
+            ->assertJsonPath('data.0.is_active', false);
+        $this->assertDatabaseHas('service_laborers', [
+            'id' => $laborer['id'],
+            'is_active' => false,
+        ]);
+    }
+
+    public function test_service_checkout_saves_dedicated_laborer_and_order_details_show_name(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $enabledModules = is_array($organization->enabled_modules)
+            ? $organization->enabled_modules
+            : [];
+        $enabledModules['service_sales'] = true;
+        $organization->update(['enabled_modules' => $enabledModules]);
+
+        $laborer = $this->postJson('/api/v1/sales/service-laborers', [
+            'full_name' => 'Taylor Service',
+        ])->assertCreated()->json('data');
+        $uom = $this->createLiquidUom($user);
+        $serviceCode = 'SERVICE-LABORER-'.uniqid();
+        $this->postJson('/api/v1/products', [
+            'product_code' => $serviceCode,
+            'product_name' => 'Service appointment',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 1200,
+            'vat_id' => 1,
+            'is_service' => true,
+            'branch_id' => $user->branch_id,
+        ])->assertCreated();
+
+        $cart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $user->branch_id,
+        ])->assertCreated()->json();
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            'product_code' => $serviceCode,
+            'quantity' => 1,
+            'service_laborer_id' => $laborer['id'],
+        ])->assertCreated()
+            ->assertJsonPath('lines.0.service_laborer_id', $laborer['id']);
+
+        $saleResponse = $this->postJson("/api/v1/sales/carts/{$cart['id']}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()->json();
+
+        $this->assertDatabaseHas('sale_items', [
+            'sale_id' => $saleResponse['id'],
+            'product_code' => $serviceCode,
+            'service_laborer_id' => $laborer['id'],
+            'service_laborer_employee_id' => null,
+            'service_laborer_name' => 'Taylor Service',
+        ]);
+        $mappedItems = app(MobileSalesService::class)
+            ->mapOrderItems(Sale::query()->findOrFail($saleResponse['id']));
+        $this->assertSame($laborer['id'], $mappedItems[0]['service_laborer_id']);
+        $this->assertSame('Taylor Service', $mappedItems[0]['service_laborer_name']);
     }
 
     public function test_amount_sales_require_a_reference_quantity_and_price(): void

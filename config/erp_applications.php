@@ -69,7 +69,7 @@ return [
         ],
         'services_labour' => [
             'label' => 'Services & Labour',
-            'description' => 'Enable service products, internal service materials, labourer attribution, and per-labour payroll attribution on Web and Centrix AS Mobile.',
+            'description' => 'Enable service products, internal service materials, and dedicated service labourer attribution on Web and Centrix AS Mobile.',
             'icon' => 'service',
         ],
         'driving' => [

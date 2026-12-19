@@ -1017,6 +1017,13 @@ class MobileSalesService
                 'amount' => $displayAmount,
                 'sell_by_amount' => (bool) ($product?->sell_by_amount ?? false),
                 'is_service' => (bool) ($product?->is_service ?? false),
+                'service_laborer_id' => $item->service_laborer_id !== null
+                    ? (int) $item->service_laborer_id
+                    : null,
+                'service_laborer_employee_id' => $item->service_laborer_employee_id !== null
+                    ? (int) $item->service_laborer_employee_id
+                    : null,
+                'service_laborer_name' => $item->service_laborer_name,
                 'sell_on_retail' => (int) $item->on_wholesale_retail,
                 'product_sell_on_retail' => (int) ($product?->sell_on_retail ?? 0),
                 'service_components_used' => is_array($item->service_components_used)
