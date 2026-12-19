@@ -20,7 +20,7 @@ return new class extends Migration
         if (Schema::hasTable('expenses')) {
             Schema::table('expenses', function (Blueprint $table): void {
                 if (! Schema::hasColumn('expenses', 'service_sale_id')) {
-                    $table->unsignedBigInteger('service_sale_id')->nullable()->index();
+                    $table->bigInteger('service_sale_id')->nullable()->index();
                 }
                 if (! Schema::hasColumn('expenses', 'service_line_no')) {
                     $table->unsignedInteger('service_line_no')->nullable();
@@ -39,6 +39,7 @@ return new class extends Migration
                 });
             }
             if (! $this->foreignKeyExists('expenses', 'expenses_service_sale_id_foreign')) {
+                DB::statement('ALTER TABLE expenses MODIFY service_sale_id BIGINT NULL');
                 Schema::table('expenses', function (Blueprint $table): void {
                     $table->foreign('service_sale_id')
                         ->references('id')

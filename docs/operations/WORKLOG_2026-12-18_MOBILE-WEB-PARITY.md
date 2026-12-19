@@ -315,3 +315,21 @@ counts alone.
     failures: a `discount_value` representation assertion and missing
     `payment_methods.branch_id` in checkout-related test setup.
 - The oracle validation tool was not available. No commit or push was made.
+
+## Follow-up — service-expense foreign-key migration retry (2026-12-19)
+
+- Diagnosed MySQL error 3780: the schema snapshot defines `sales.id` as signed
+  `BIGINT`, but the service-expense migration added `expenses.service_sale_id`
+  as unsigned `BIGINT`.
+- New installs now create the signed column. If a failed run already added it,
+  the migration normalizes it to signed `BIGINT` before creating the foreign
+  key, making the retry safe after MySQL's non-transactional DDL.
+- The SQL schema snapshot already has matching signed `BIGINT` definitions, so
+  it required no change. No production database command was run.
+- PHP lint and `git diff --check` passed. The filtered feature run reported
+  15 passed and 4 failures; the service-expense setting round-trip passed.
+  Failures were in service-product serialization, labourer lookup, service
+  checkout details, and tenant AI settings, not the migration.
+- A focused rerun of the service-expense setting test passed (1 test, 12
+  assertions).
+- No commit or push was made.
