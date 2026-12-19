@@ -102,6 +102,71 @@ class SalesCartCheckoutStockTest extends TestCase
         $this->assertFalse((bool) $product->track_batch_expiry);
     }
 
+    public function test_spa_checkout_records_custom_payment_method_and_marks_fully_paid_sale_paid(): void
+    {
+        $organization = $this->user->organization;
+        $settings = is_array($organization->module_settings) ? $organization->module_settings : [];
+        $sales = is_array($settings['sales'] ?? null) ? $settings['sales'] : [];
+        $sales['service_sales_enabled'] = true;
+        $settings['sales'] = $sales;
+        $modules = is_array($organization->enabled_modules) ? $organization->enabled_modules : [];
+        $modules['spa'] = true;
+        $organization->update([
+            'deployment_profile' => 'spa_kinyozi',
+            'module_settings' => $settings,
+            'enabled_modules' => $modules,
+        ]);
+        $permissionId = \App\Models\Permission::query()
+            ->where('permission_code', 'spa.queue.edit')
+            ->firstOrFail()
+            ->id;
+        DB::table('role_permissions')->insertOrIgnore([
+            'role_id' => $this->user->role_id,
+            'permission_id' => $permissionId,
+        ]);
+        app(\App\Services\Auth\UserPermissionService::class)
+            ->forgetRolePermissionCache((int) $this->user->role_id);
+
+        $service = SpaService::query()->create([
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'name' => 'Custom payment checkout '.uniqid(),
+            'price' => 500,
+            'active' => true,
+        ]);
+        $method = PaymentMethod::query()->create([
+            'method_name' => 'NCBA',
+            'method_code' => 'NCBA',
+            'requires_reference' => false,
+            'is_active' => true,
+            'organization_id' => $this->user->organization_id,
+        ]);
+
+        $response = $this->postJson('/api/v1/spa/checkout', [
+            'branch_id' => $this->user->branch_id,
+            'lines' => [[
+                'product_code' => 'svc-'.$service->id,
+                'quantity' => 1,
+                'unit_price' => 500,
+            ]],
+            'payments' => [[
+                'method' => 'NCBA',
+                'amount' => 500,
+            ]],
+        ])->assertCreated();
+
+        $saleId = (int) $response->json('data.id');
+        $sale = Sale::query()->findOrFail($saleId);
+        $this->assertSame('paid', $sale->payment_status);
+        $this->assertEqualsWithDelta(500, (float) $sale->amount_paid, 0.01);
+        $this->assertSame('NCBA', $sale->payment_method_code);
+        $this->assertDatabaseHas('sale_payments', [
+            'sale_id' => $saleId,
+            'payment_method_id' => $method->id,
+            'amount' => 500,
+        ]);
+    }
+
     public function test_selected_retail_package_quantity_is_converted_for_stock_and_preserved_on_sale(): void
     {
         $template = Product::query()->where('product_code', $this->productCode)->firstOrFail();

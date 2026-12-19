@@ -28,6 +28,7 @@ use App\Services\Auth\UserPermissionService;
 use App\Services\Customers\CustomerNumberAllocator;
 use App\Services\Erp\ErpContext;
 use App\Services\Erp\SalePaymentColumnMapper;
+use App\Services\Organization\OrganizationReferenceDataService;
 use App\Services\Spa\SpaCatalogDefaults;
 use App\Services\Spa\SpaDepositService;
 use Illuminate\Http\Request;
@@ -1008,11 +1009,7 @@ class SpaCommerceController extends Controller
 
     protected function methodCode(string $method): string
     {
-        return match (strtolower($method)) {
-            'mpesa', 'm-pesa' => 'MPESA',
-            'card' => 'CARD',
-            default => 'CASH',
-        };
+        return app(OrganizationReferenceDataService::class)->normalizeMethodCode($method);
     }
 
     protected function ensureTipProduct(int $orgId, int $branchId, int $userId): void

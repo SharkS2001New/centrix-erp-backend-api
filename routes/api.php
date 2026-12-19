@@ -1584,7 +1584,7 @@ Route::prefix('v1')->group(function () {
             ->names('payment-methods.picker')
             ->middleware([
                 'erp.module:admin,sales,sales.pos,payments,customers_suppliers,distribution',
-                'erp.permission:admin.view|admin.payment_methods.view|purchasing.view|payments.view|payments.manage|payments.sale_payments.view|payments.sale_payments.create|sales.orders.view|sales.orders.edit|pos.checkout.create|pos.till|driver.mobile|reports.view',
+                'erp.permission:admin.view|admin.settings.view|admin.payment_methods.view|purchasing.view|payments.view|payments.manage|payments.sale_payments.view|payments.sale_payments.create|sales.orders.view|sales.orders.edit|pos.checkout.create|pos.till|driver.mobile|reports.view',
             ]);
         // Branch pickers (HR employee form, sales, etc.) — not admin-module-only.
         Route::apiResource('branches', BranchController::class)

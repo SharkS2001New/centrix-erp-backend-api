@@ -108,6 +108,45 @@ class PaymentMethodAccessTest extends TestCase
             ->assertJsonStructure(['data']);
     }
 
+    public function test_sales_settings_viewer_can_list_custom_payment_methods(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureOrgSubscription($admin);
+
+        $role = Role::query()->create([
+            'role_name' => 'Sales Settings Viewer '.uniqid(),
+            'scope' => 'org',
+            'is_active' => true,
+        ]);
+        $viewer = User::create([
+            'organization_id' => $admin->organization_id,
+            'role_id' => $role->id,
+            'username' => 'sales_settings_viewer_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Sales Settings Viewer',
+            'access_scope' => 'org',
+            'login_channels' => ['backoffice'],
+            'is_active' => true,
+        ]);
+        $this->grantRolePermissions($role->id, ['admin.settings.view']);
+        PaymentMethod::create([
+            'organization_id' => $admin->organization_id,
+            'method_name' => 'Mobile custom tender',
+            'method_code' => 'MOBILE_CUSTOM',
+            'requires_reference' => false,
+            'is_active' => true,
+        ]);
+
+        Sanctum::actingAs($viewer);
+
+        $this->getJson('/api/v1/payment-methods?per_page=100')
+            ->assertOk()
+            ->assertJsonFragment([
+                'method_name' => 'Mobile custom tender',
+                'method_code' => 'MOBILE_CUSTOM',
+            ]);
+    }
+
     public function test_collect_payment_lists_methods_when_admin_module_disabled(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
