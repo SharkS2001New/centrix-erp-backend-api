@@ -919,7 +919,7 @@ class MobileSalesService
             $returnMetaByItemId = [];
         }
 
-        return $sale->items->map(function ($item) use ($returnMetaByItemId) {
+        return $sale->items->map(function ($item) use ($returnMetaByItemId, $serviceExpensesByLine) {
             $product = $item->product;
             $isRetail = (bool) $item->on_wholesale_retail;
             $display = app(SaleLineQuantityDisplayService::class);

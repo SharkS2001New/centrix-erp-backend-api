@@ -7,7 +7,8 @@ use PDO;
 use Throwable;
 
 /**
- * Retry MySQL 1213 / 1205 lock failures the same way inventory already does.
+ * Retry MySQL transaction conflicts (deadlocks, lock timeouts, and stale table
+ * definitions) the same way inventory already does.
  *
  * Concurrent POS / mobile / backoffice checkouts can deadlock on sales + stock
  * even with consistent lock order — the durable fix is automatic restart.
@@ -164,6 +165,7 @@ final class DeadlockSafe
             || str_contains($message, '1205')
             || str_contains($message, 'Deadlock found')
             || str_contains($message, 'Lock wait timeout')
+            || str_contains($message, 'Table definition has changed')
             || str_contains($message, 'Serialization failure');
     }
 }

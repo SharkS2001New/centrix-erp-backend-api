@@ -333,3 +333,19 @@ counts alone.
 - A focused rerun of the service-expense setting test passed (1 test, 12
   assertions).
 - No commit or push was made.
+
+## Follow-up — mobile service-order and checkout errors (2026-12-19)
+
+- Fixed service order-detail mapping by capturing the per-sale expense lookup
+  in the item-mapping closure.
+- Constrained the sales resource ID to numeric values so
+  `GET /api/v1/sales/service-laborers` reaches its static route instead of the
+  generic `sales/{sale}` route.
+- MySQL error 1412 occurred while checkout read `payment_methods` inside its
+  transaction. The existing bounded transaction retry now treats MySQL's
+  “Table definition has changed” response as retryable and restarts the
+  rolled-back transaction.
+- Validation passed: `DeadlockSafeTest` (5 tests, 13 assertions) and focused
+  service labourer/order-detail tests (2 tests, 24 assertions); changed PHP
+  files passed lint and `git diff --check`. No production database operation
+  was run; no commit or push was made.

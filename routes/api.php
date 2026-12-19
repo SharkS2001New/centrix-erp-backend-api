@@ -1985,7 +1985,8 @@ Route::prefix('v1')->group(function () {
                     ['index', 'show'],
                     ['erp.permission:sales.view|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.app.access|hotel_bar_pos.terminal.view|hotel_bar_pos.checks.view'],
                 )
-                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:sales.view|sales.manage']);
+                ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:sales.view|sales.manage'])
+                ->whereNumber('sale');
         });
 
         Route::middleware(['erp.module:payments,accounting'])->group(function () {

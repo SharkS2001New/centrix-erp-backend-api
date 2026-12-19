@@ -24,9 +24,16 @@ class DeadlockSafeTest extends TestCase
             [],
             new \PDOException('SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction'),
         );
+        $tableDefinitionChanged = new QueryException(
+            'mysql',
+            'select `method_code` from `payment_methods` where `organization_id` = ?',
+            [],
+            new \PDOException('SQLSTATE[HY000]: General error: 1412 Table definition has changed, please retry transaction'),
+        );
 
         $this->assertTrue(DeadlockSafe::isRetryableLockFailure($deadlock));
         $this->assertTrue(DeadlockSafe::isRetryableLockFailure($lockWait));
+        $this->assertTrue(DeadlockSafe::isRetryableLockFailure($tableDefinitionChanged));
         $this->assertFalse(DeadlockSafe::isRetryableLockFailure(new \RuntimeException('unrelated')));
     }
 
@@ -50,6 +57,28 @@ class DeadlockSafeTest extends TestCase
 
         $this->assertSame('ok', $result);
         $this->assertSame(3, $attempts);
+    }
+
+    public function test_transaction_retries_mysql_table_definition_changes(): void
+    {
+        $attempts = 0;
+
+        $result = DeadlockSafe::transaction(function () use (&$attempts) {
+            $attempts++;
+            if ($attempts === 1) {
+                throw new QueryException(
+                    'mysql',
+                    'select `method_code` from `payment_methods` where `organization_id` = ?',
+                    [],
+                    new \PDOException('SQLSTATE[HY000]: General error: 1412 Table definition has changed, please retry transaction'),
+                );
+            }
+
+            return 'ok';
+        }, 2);
+
+        $this->assertSame('ok', $result);
+        $this->assertSame(2, $attempts);
     }
 
     public function test_transaction_survives_pdo_laravel_desync_on_commit(): void
