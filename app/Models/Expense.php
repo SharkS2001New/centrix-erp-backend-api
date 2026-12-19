@@ -30,6 +30,9 @@ class Expense extends Model
         'recorded_by',
         'deleted_by',
         'deleted_at',
+        'service_sale_id',
+        'service_line_no',
+        'service_journal_version',
     ];
 
     protected $casts = [

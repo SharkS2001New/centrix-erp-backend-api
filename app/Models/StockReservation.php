@@ -31,6 +31,7 @@ class StockReservation extends Model
         'organization_id',
         'branch_id', 'product_code', 'stock_location', 'quantity',
         'cart_id', 'cart_line_id', 'sale_id', 'reserved_by', 'expires_at', 'released_at',
+        'reservation_purpose',
     ];
     protected $casts = [
         'expires_at' => 'datetime',

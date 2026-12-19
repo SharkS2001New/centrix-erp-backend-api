@@ -13,7 +13,9 @@ use App\Http\Requests\Sales\StoreCartRequest;
 use App\Http\Requests\Sales\UpdateCartLineRequest;
 use App\Models\CartLine;
 use App\Models\Customer;
+use App\Models\Employee;
 use App\Models\Product;
+use App\Models\ProductServiceComponent;
 use App\Models\Sale;
 use App\Models\Spa\SpaService;
 use App\Services\Spa\SpaCatalogDefaults;
@@ -96,11 +98,16 @@ class CartOperationsController extends Controller
         $cart->loadMissing('lines');
         $groups = [];
         foreach ($cart->lines as $line) {
+            if (! empty($line->service_expenses)) {
+                continue;
+            }
             if ($line->mixture_group_id !== null || $line->serial_unit_id !== null) {
                 continue;
             }
             $key = (string) $line->product_code.'|'.((int) ($line->on_wholesale_retail ?? 0))
                 .'|'.($line->price_basis ?? '')
+                .'|'.json_encode($line->service_components_used)
+                .'|'.json_encode($line->service_expenses)
                 .($line->price_basis === 'intermediary' ? '|'.($line->retail_measure_level ?? '') : '')
                 .($this->isCentrixAsMobilePosCart($cart)
                     ? '|'.number_format((float) $line->unit_price, 4, '.', '')
@@ -629,6 +636,13 @@ class CartOperationsController extends Controller
             'lines.*.amount' => 'nullable|numeric|min:0',
             'lines.*.mixture_group_id' => 'nullable|string|max:36',
             'lines.*.mixture_group_label' => 'nullable|string|max:500',
+            'lines.*.service_laborer_employee_id' => 'nullable|integer|min:1',
+            'lines.*.service_components_used' => 'sometimes|array',
+            'lines.*.service_components_used.*.product_code' => 'required|string|max:200|distinct',
+            'lines.*.service_components_used.*.quantity' => 'required|numeric|min:0',
+            'lines.*.service_expenses' => 'sometimes|array|max:50',
+            'lines.*.service_expenses.*.description' => 'required|string|max:200',
+            'lines.*.service_expenses.*.amount' => 'required|numeric|gt:0|max:1000000000',
             'order_discount' => 'nullable|numeric|min:0',
             'update_no' => 'nullable|integer|min:0',
         ]);
@@ -678,6 +692,13 @@ class CartOperationsController extends Controller
                 );
             }
             $cart = $locked;
+            $existingLaborersByProduct = [];
+            foreach (CartLine::query()->where('cart_id', $cart->id)->get() as $existingLine) {
+                if ($existingLine->service_laborer_employee_id !== null) {
+                    $existingLaborersByProduct[(string) $existingLine->product_code][] =
+                        (int) $existingLine->service_laborer_employee_id;
+                }
+            }
 
             $this->releaseCartReservations((int) $cart->id);
             $this->deleteCartLinesByPrimaryKey((int) $cart->id);
@@ -1126,6 +1147,57 @@ class CartOperationsController extends Controller
             ]);
 
         return response()->json(['data' => $rows]);
+    }
+
+    /** GET /sales/service-laborers — minimal active employee list for service POS attribution. */
+    public function serviceLaborers(Request $request)
+    {
+        $gate = $this->erp->gateForUser($request->user());
+        if (! $gate->serviceSalesEnabled()) {
+            abort(403, 'Services and labourer sales are not enabled for this organization.');
+        }
+        $data = $request->validate([
+            'q' => 'nullable|string|max:100',
+            'branch_id' => 'nullable|integer|min:1',
+        ]);
+        $user = $request->user();
+        $orgId = (int) $this->userAccess()->organizationId($user, $request);
+        $branchId = isset($data['branch_id'])
+            ? (int) $data['branch_id']
+            : ($this->userAccess()->branchId($user) ?: null);
+        if ($branchId !== null) {
+            $this->userAccess()->assertBranchAccess(
+                $user,
+                $branchId,
+                'You do not have access to this branch.',
+            );
+        }
+
+        $query = Employee::query()
+            ->where('organization_id', $orgId)
+            ->where('is_active', true)
+            ->where('employment_status', 'active')
+            ->where('is_driving_school_staff', false);
+        if ($branchId !== null) {
+            $query->where(function ($scope) use ($branchId): void {
+                $scope->whereNull('branch_id')->orWhere('branch_id', $branchId);
+            });
+        } else {
+            $query->whereNull('branch_id');
+        }
+        $term = trim((string) ($data['q'] ?? ''));
+        if ($term !== '') {
+            $query->where(function ($search) use ($term): void {
+                $search->where('full_name', 'like', '%'.$term.'%')
+                    ->orWhere('employee_code', 'like', '%'.$term.'%');
+            });
+        }
+
+        return response()->json([
+            'data' => $query->orderBy('full_name')
+                ->limit(200)
+                ->get(['id', 'full_name', 'employee_code', 'branch_id']),
+        ]);
     }
 
     /**
@@ -1783,9 +1855,12 @@ class CartOperationsController extends Controller
                 'update_code' => $updateCode,
                 'mixture_group_id' => $item->mixture_group_id,
                 'mixture_group_label' => $item->mixture_group_label,
+                'service_laborer_employee_id' => $item->service_laborer_employee_id,
+                'service_components_used' => $item->service_components_used,
+                'service_expenses' => $item->service_expenses,
             ];
 
-            if ($reserveOnCart) {
+            if ($reserveOnCart && $product->manage_stock) {
                 $location = $this->resolveSaleLineStockLocation(
                     $cart->channel,
                     $inventorySettings,
@@ -1940,6 +2015,12 @@ class CartOperationsController extends Controller
             if (! $product) {
                 throw new InvalidArgumentException("Product {$line['product_code']} is not available for this cart.");
             }
+            $serviceComponentsUsed = $this->normalizeServiceComponentUsage(
+                $product,
+                $line,
+                $cart->branch_id !== null ? (int) $cart->branch_id : null,
+            );
+            $serviceExpenses = $this->normalizeServiceExpenses($product, $line);
 
             $quantityInputValue = (float) ($line['quantity'] ?? 0);
             if ($quantityInputValue <= 0) {
@@ -2085,6 +2166,18 @@ class CartOperationsController extends Controller
 
             $lineNo++;
             $updateCode = 'CLU-'.Str::upper(Str::random(12));
+            $laborerId = array_key_exists('service_laborer_employee_id', $line)
+                ? $line['service_laborer_employee_id']
+                : null;
+            if ($laborerId === null) {
+                $existingLaborers = $existingLaborersByProduct[(string) $product->product_code] ?? [];
+                $laborerId = array_shift($existingLaborers);
+                if ($existingLaborers === []) {
+                    unset($existingLaborersByProduct[(string) $product->product_code]);
+                } else {
+                    $existingLaborersByProduct[(string) $product->product_code] = $existingLaborers;
+                }
+            }
             $rows[] = [
                 'cart_id' => $cart->id,
                 'product_code' => $product->product_code,
@@ -2104,9 +2197,16 @@ class CartOperationsController extends Controller
                 'mixture_group_id' => $line['mixture_group_id'] ?? null,
                 'mixture_group_label' => $line['mixture_group_label'] ?? null,
                 'serial_unit_id' => $serialUnitId,
+                'service_laborer_employee_id' => $laborerId !== null ? (int) $laborerId : null,
+                'service_components_used' => array_key_exists('service_components_used', $line)
+                    ? json_encode($serviceComponentsUsed, JSON_THROW_ON_ERROR)
+                    : null,
+                'service_expenses' => array_key_exists('service_expenses', $line)
+                    ? json_encode($serviceExpenses, JSON_THROW_ON_ERROR)
+                    : null,
             ];
 
-            if ($reserveOnCart && (empty($line['mixture_group_id']) || $product->manage_stock)) {
+            if ($reserveOnCart && $product->manage_stock) {
                 $location = $this->resolveSaleLineStockLocation(
                     $cart->channel,
                     $inventorySettings,
@@ -2335,6 +2435,122 @@ class CartOperationsController extends Controller
         ];
     }
 
+    /**
+     * @param  array<string, mixed>  $line
+     * @return list<array{product_code: string, quantity: float}>|null
+     */
+    protected function normalizeServiceComponentUsage(
+        Product $service,
+        array $line,
+        ?int $branchId,
+    ): ?array {
+        if (
+            ! array_key_exists('service_components_used', $line)
+            || $line['service_components_used'] === null
+        ) {
+            return null;
+        }
+        if (! $service->is_service) {
+            throw ValidationException::withMessages([
+                'service_components_used' => ['Only service products can record materials used.'],
+            ]);
+        }
+
+        $normalized = [];
+        $seenCodes = [];
+        foreach ($line['service_components_used'] as $usage) {
+            $code = trim((string) ($usage['product_code'] ?? ''));
+            $normalizedCode = strtolower($code);
+            if (isset($seenCodes[$normalizedCode])) {
+                throw ValidationException::withMessages([
+                    'service_components_used' => ['A material can only be listed once per service line.'],
+                ]);
+            }
+            $seenCodes[$normalizedCode] = true;
+            $component = Product::query()
+                ->where('organization_id', $service->organization_id)
+                ->whereRaw('LOWER(product_code) = ?', [$normalizedCode])
+                ->first();
+            if (
+                ! $component
+                || ! $component->manage_stock
+                || $component->is_service
+                || $component->deleted_at !== null
+                || ($component->branch_id !== null
+                    && (int) $component->branch_id !== (int) $branchId)
+            ) {
+                throw ValidationException::withMessages([
+                    'service_components_used' => [
+                        'Each material used must be a stock-managed product available at this branch.',
+                    ],
+                ]);
+            }
+
+            $quantity = (float) $usage['quantity'];
+            if (! is_finite($quantity) || $quantity < 0 || $quantity > 1000000000) {
+                throw ValidationException::withMessages([
+                    'service_components_used' => ['Enter a valid non-negative quantity for each material.'],
+                ]);
+            }
+            $quantity = round($quantity, 4);
+            if ($quantity > 0) {
+                $normalized[] = [
+                    'product_code' => (string) $component->product_code,
+                    'quantity' => $quantity,
+                ];
+            }
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * @param  array<string, mixed>  $line
+     * @return list<array{description: string, amount: float}>|null
+     */
+    protected function normalizeServiceExpenses(Product $service, array $line): ?array
+    {
+        if (! array_key_exists('service_expenses', $line) || $line['service_expenses'] === null) {
+            return null;
+        }
+        if (! $service->is_service) {
+            throw ValidationException::withMessages([
+                'service_expenses' => ['Only service products can record service expenses.'],
+            ]);
+        }
+
+        $normalized = [];
+        $total = 0.0;
+        foreach ($line['service_expenses'] as $expense) {
+            $description = trim((string) ($expense['description'] ?? ''));
+            $amount = (float) ($expense['amount'] ?? 0);
+            if ($description === '' || strlen($description) > 200
+                || ! is_finite($amount) || $amount <= 0 || $amount > 1000000000) {
+                throw ValidationException::withMessages([
+                    'service_expenses' => ['Each service expense needs a description and a valid positive amount.'],
+                ]);
+            }
+            $amount = round($amount, 2);
+            if ($amount <= 0) {
+                throw ValidationException::withMessages([
+                    'service_expenses' => ['Enter an amount of at least 0.01 for each service expense.'],
+                ]);
+            }
+            $total += $amount;
+            if ($total > 1000000000) {
+                throw ValidationException::withMessages([
+                    'service_expenses' => ['The total service expense cannot exceed 1,000,000,000.'],
+                ]);
+            }
+            $normalized[] = [
+                'description' => $description,
+                'amount' => $amount,
+            ];
+        }
+
+        return $normalized;
+    }
+
     protected function addCartLine(
         TemporaryCart $cart,
         array $line,
@@ -2348,6 +2564,12 @@ class CartOperationsController extends Controller
         }
 
         $product = $this->findProductForCart($cart, (string) $line['product_code'], $user);
+        $serviceComponentsUsed = $this->normalizeServiceComponentUsage(
+            $product,
+            $line,
+            $cart->branch_id !== null ? (int) $cart->branch_id : null,
+        );
+        $serviceExpenses = $this->normalizeServiceExpenses($product, $line);
         $quantityInputValue = (float) ($line['quantity'] ?? 1);
         $serialUnitId = isset($line['serial_unit_id']) ? (int) $line['serial_unit_id'] : null;
         $onWholesaleRetailFlag = (bool) ($line['on_wholesale_retail'] ?? 0);
@@ -2472,6 +2694,7 @@ class CartOperationsController extends Controller
         if (
             empty($line['mixture_group_id'])
             && $serialUnitId === null
+            && empty($serviceExpenses)
             && $combineIdentical
             && in_array($channel, ['mobile', 'pos', 'backend', 'backoffice'], true)
         ) {
@@ -2481,6 +2704,19 @@ class CartOperationsController extends Controller
                 ->where('on_wholesale_retail', $onWholesaleRetailFlag ? 1 : 0)
                 ->where('retail_measure_level', $retailMeasureLevel)
                 ->where('price_basis', $priceBasis)
+                ->where('service_laborer_employee_id', $line['service_laborer_employee_id'] ?? null)
+                ->where(
+                    'service_components_used',
+                    array_key_exists('service_components_used', $line)
+                        ? json_encode($serviceComponentsUsed, JSON_THROW_ON_ERROR)
+                        : null,
+                )
+                ->where(
+                    'service_expenses',
+                    array_key_exists('service_expenses', $line)
+                        ? json_encode($serviceExpenses, JSON_THROW_ON_ERROR)
+                        : null,
+                )
                 ->whereNull('mixture_group_id')
                 ->orderBy('line_no');
             if ($this->isCentrixAsMobilePosCart($cart)) {
@@ -2516,6 +2752,12 @@ class CartOperationsController extends Controller
                 if (array_key_exists('amount', $line) && $line['amount'] !== null) {
                     // Client sent an authoritative amount for the *added* qty — sum with existing.
                     $mergedInput['amount'] = round((float) $existing->amount + (float) $line['amount'], 2);
+                }
+                if (array_key_exists('service_components_used', $line)) {
+                    $mergedInput['service_components_used'] = $serviceComponentsUsed;
+                }
+                if (array_key_exists('service_expenses', $line)) {
+                    $mergedInput['service_expenses'] = $serviceExpenses;
                 }
 
                 return $this->updateCartLine(
@@ -2559,9 +2801,16 @@ class CartOperationsController extends Controller
             'mixture_group_id' => $line['mixture_group_id'] ?? null,
             'mixture_group_label' => $line['mixture_group_label'] ?? null,
             'serial_unit_id' => $serialUnitId,
+            'service_laborer_employee_id' => $line['service_laborer_employee_id'] ?? null,
+            'service_components_used' => array_key_exists('service_components_used', $line)
+                ? $serviceComponentsUsed
+                : null,
+            'service_expenses' => array_key_exists('service_expenses', $line)
+                ? $serviceExpenses
+                : null,
         ]);
 
-        if (($settings['reserve_stock_on_cart'] ?? true) && ! $skipStockReserve) {
+        if (($settings['reserve_stock_on_cart'] ?? true) && ! $skipStockReserve && $product->manage_stock) {
             $allowBelowStock = $this->organizationAllowsBelowStock($user->organization_id);
             $expiresAt = $this->reservationExpiresAtForUser($user, $settings, (string) $cart->channel);
             $this->reserveStock(
@@ -2613,6 +2862,27 @@ class CartOperationsController extends Controller
             ? (string) $input['product_code']
             : (string) $row->product_code;
         $product = $this->findProductForCart($cart, $productCode, $user);
+        $serviceComponentsUsed = array_key_exists('service_components_used', $input)
+            ? $this->normalizeServiceComponentUsage(
+                $product,
+                $input,
+                $cart->branch_id !== null ? (int) $cart->branch_id : null,
+            )
+            : ($product->is_service && $productCode === (string) $row->product_code
+                ? $this->normalizeServiceComponentUsage(
+                    $product,
+                    ['service_components_used' => $row->service_components_used],
+                    $cart->branch_id !== null ? (int) $cart->branch_id : null,
+                )
+                : null);
+        $serviceExpenses = array_key_exists('service_expenses', $input)
+            ? $this->normalizeServiceExpenses($product, $input)
+            : ($product->is_service && $productCode === (string) $row->product_code
+                ? $this->normalizeServiceExpenses(
+                    $product,
+                    ['service_expenses' => $row->service_expenses],
+                )
+                : null);
 
         $quantityInputValue = array_key_exists('quantity', $input)
             ? (float) $input['quantity']
@@ -2663,13 +2933,31 @@ class CartOperationsController extends Controller
         $discountGivenSeed = array_key_exists('discount_given', $input)
             ? (float) $input['discount_given']
             : (float) $row->discount_given;
-        if ($combineIdentical && $row->serial_unit_id === null) {
+        if ($combineIdentical && empty($serviceExpenses) && $row->serial_unit_id === null) {
             $duplicates = CartLine::query()
                 ->where('cart_id', $cart->id)
                 ->where('product_code', $product->product_code)
                 ->where('on_wholesale_retail', $onWholesaleRetailFlag ? 1 : 0)
                 ->where('retail_measure_level', $retailMeasureLevel)
                 ->where('price_basis', $priceBasis)
+                ->where(
+                    'service_components_used',
+                    $serviceComponentsUsed === null
+                        ? null
+                        : json_encode($serviceComponentsUsed, JSON_THROW_ON_ERROR),
+                )
+                ->where(
+                    'service_expenses',
+                    $serviceExpenses === null
+                        ? null
+                        : json_encode($serviceExpenses, JSON_THROW_ON_ERROR),
+                )
+                ->where(
+                    'service_laborer_employee_id',
+                    array_key_exists('service_laborer_employee_id', $input)
+                        ? $input['service_laborer_employee_id']
+                        : $row->service_laborer_employee_id,
+                )
                 ->whereNull('mixture_group_id')
                 ->whereNull('serial_unit_id')
                 ->where('id', '!=', $row->id)
@@ -2798,8 +3086,12 @@ class CartOperationsController extends Controller
                 $cartId,
                 $allowBelowStock,
                 $expiresAt,
+                $product,
             ): void {
                 $this->releaseLineReservation($lineId);
+                if (! $product->manage_stock) {
+                    return;
+                }
                 $this->reserveStock(
                     $branchId,
                     $reserveProductCode,
@@ -2847,6 +3139,11 @@ class CartOperationsController extends Controller
             'amount' => $amount,
             'discount_given' => $discountGiven,
             'on_wholesale_retail' => $onWholesaleRetailFlag ? 1 : 0,
+            'service_laborer_employee_id' => array_key_exists('service_laborer_employee_id', $input)
+                ? $input['service_laborer_employee_id']
+                : $row->service_laborer_employee_id,
+            'service_components_used' => $serviceComponentsUsed,
+            'service_expenses' => $serviceExpenses,
         ]);
 
         $cart->increment('update_no');

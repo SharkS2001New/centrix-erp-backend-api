@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Operations\Concerns;
 use App\Models\CurrentStock;
 use App\Models\InventoryTransaction;
 use App\Models\Product;
+use App\Models\ProductServiceComponent;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\StockReservation;
@@ -16,6 +17,7 @@ use App\Services\Inventory\StockValuationService;
 use App\Support\OrganizationIdResolver;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 
 /**
@@ -599,6 +601,7 @@ trait HandlesInventory
         ?\Illuminate\Support\Carbon $expiresAt = null,
         ?int $saleId = null,
         ?int $allocatedUserId = null,
+        ?string $reservationPurpose = null,
     ): ?StockReservation {
         $run = function () use (
             $branchId,
@@ -612,6 +615,7 @@ trait HandlesInventory
             $expiresAt,
             $saleId,
             $allocatedUserId,
+            $reservationPurpose,
         ): ?StockReservation {
             $cartLineId = $this->resolveExistingCartLineId($cartLineId);
             // Delivery orders are saved without holding anyone's stock. The
@@ -667,6 +671,7 @@ trait HandlesInventory
                 'sale_id' => $saleId,
                 'reserved_by' => $userId,
                 'expires_at' => $saleId ? null : ($expiresAt ?? $this->reservationExpiresAt($userId)),
+                'reservation_purpose' => $reservationPurpose,
             ]);
         };
 
@@ -1262,11 +1267,14 @@ trait HandlesInventory
 
     protected function reserveSaleStockIfNeeded(Sale $sale, User $user, \App\Services\Erp\CapabilityGate $gate): void
     {
-        if ($sale->stock_balanced || $this->saleHasActiveReservations((int) $sale->id)) {
+        if ($sale->stock_balanced) {
             return;
         }
 
-        $this->reserveAllSaleItemStock($sale, $user, $gate);
+        if (! $this->saleHasActiveReservations((int) $sale->id)) {
+            $this->reserveAllSaleItemStock($sale, $user, $gate);
+        }
+        $this->reserveSaleServiceComponentStock($sale, $user, $gate);
     }
 
     protected function syncSaleStockReservations(Sale $sale, User $user, \App\Services\Erp\CapabilityGate $gate): void
@@ -1277,6 +1285,7 @@ trait HandlesInventory
 
         $this->releaseSaleReservations((int) $sale->id);
         $this->reserveAllSaleItemStock($sale->fresh(['items']), $user, $gate);
+        $this->reserveSaleServiceComponentStock($sale->fresh(['items']), $user, $gate);
     }
 
     protected function reserveAllSaleItemStock(Sale $sale, User $user, \App\Services\Erp\CapabilityGate $gate): void
@@ -1319,6 +1328,118 @@ trait HandlesInventory
                 null,
                 null,
                 saleId: (int) $sale->id,
+            );
+        }
+    }
+
+    protected function reserveSaleServiceComponentStock(
+        Sale $sale,
+        User $user,
+        \App\Services\Erp\CapabilityGate $gate,
+    ): void {
+        if (! $sale->branch_id) {
+            return;
+        }
+
+        $inventorySettings = $gate->moduleSettings('inventory');
+        $salesSettings = $gate->moduleSettings('sales');
+        $allowBelowStock = $this->organizationAllowsBelowStock($user->organization_id);
+        $items = $sale->items
+            ?? SaleItem::query()->where('sale_id', $sale->id)->get();
+        $componentsByService = ProductServiceComponent::query()
+            ->where('organization_id', $user->organization_id)
+            ->whereIn('service_product_code', $items->pluck('product_code')->unique()->all())
+            ->with('component')
+            ->get()
+            ->groupBy('service_product_code');
+
+        $demands = [];
+        foreach ($items as $item) {
+            $service = $this->orgProduct(
+                (int) $user->organization_id,
+                (string) $item->product_code,
+            );
+            if (! $service?->is_service) {
+                continue;
+            }
+
+            $components = [];
+            if (is_array($item->service_components_used)) {
+                foreach ($item->service_components_used as $usage) {
+                    $code = trim((string) ($usage['product_code'] ?? ''));
+                    $quantity = $usage['quantity'] ?? null;
+                    if ($code === '' || ! is_numeric($quantity)
+                        || ! is_finite((float) $quantity) || (float) $quantity < 0) {
+                        throw ValidationException::withMessages([
+                            'service_components_used' => ['Recorded service material usage is invalid.'],
+                        ]);
+                    }
+                    $components[] = [$code, (float) $quantity];
+                }
+            } else {
+                foreach ($componentsByService->get((string) $service->product_code, collect()) as $row) {
+                    $components[] = [(string) $row->component_product_code, (float) $row->quantity];
+                }
+            }
+
+            foreach ($components as [$componentCode, $quantityPerService]) {
+                $component = Product::query()
+                    ->where('organization_id', (int) $user->organization_id)
+                    ->whereRaw('LOWER(product_code) = ?', [strtolower($componentCode)])
+                    ->first();
+                if (! $component || ! $component->manage_stock || $component->is_service) {
+                    throw ValidationException::withMessages([
+                        'service_components' => [
+                            "Service material {$componentCode} is no longer an active stock-managed product.",
+                        ],
+                    ]);
+                }
+                if ($component->deleted_at !== null) {
+                    throw ValidationException::withMessages([
+                        'service_components' => [
+                            "Service material {$componentCode} is no longer an active stock-managed product.",
+                        ],
+                    ]);
+                }
+                if ($component->branch_id !== null
+                    && (int) $component->branch_id !== (int) $sale->branch_id) {
+                    throw ValidationException::withMessages([
+                        'service_components' => [
+                            "Service material {$component->product_code} is not available at the sale branch.",
+                        ],
+                    ]);
+                }
+
+                $location = $this->resolveSaleLineStockLocation(
+                    (string) $sale->channel,
+                    $inventorySettings,
+                    $salesSettings,
+                    $component,
+                    (bool) $item->on_wholesale_retail,
+                );
+                $key = (string) $component->product_code.'|'.$location;
+                $demands[$key] = ($demands[$key] ?? 0)
+                    + $quantityPerService * (float) $item->quantity;
+            }
+        }
+
+        StockReservation::query()
+            ->where('sale_id', $sale->id)
+            ->where('reservation_purpose', 'service_component')
+            ->whereNull('released_at')
+            ->update(['released_at' => now()]);
+
+        foreach ($demands as $key => $quantity) {
+            [$productCode, $location] = explode('|', $key, 2);
+            $this->reserveStock(
+                (int) $sale->branch_id,
+                $productCode,
+                (float) $quantity,
+                $location,
+                (int) $user->id,
+                allowBelowStock: $allowBelowStock,
+                saleId: (int) $sale->id,
+                reservationPurpose: 'service_component',
             );
         }
     }

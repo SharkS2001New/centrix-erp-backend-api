@@ -14,13 +14,14 @@ class SpaAppointment extends Model
     protected $fillable = [
         'organization_id', 'branch_id', 'customer_num', 'service_id', 'resource_id', 'staff_id',
         'customer_name', 'customer_phone', 'starts_at', 'ends_at', 'status', 'notes',
-        'reminder_sent_at',
+        'reminder_sent_at', 'deposit_required_amount',
     ];
 
     protected $casts = [
         'starts_at' => 'datetime',
         'ends_at' => 'datetime',
         'reminder_sent_at' => 'datetime',
+        'deposit_required_amount' => 'decimal:2',
     ];
 
     public function service(): BelongsTo

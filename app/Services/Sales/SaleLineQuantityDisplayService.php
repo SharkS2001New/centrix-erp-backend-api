@@ -57,10 +57,16 @@ class SaleLineQuantityDisplayService
         if ((bool) $product->sell_by_amount) {
             $unit = $this->productUnit($product);
             $smallLabel = strtolower($unit ? $this->smallPackagingLabel($unit) : 'ml');
-            $entryQty = in_array($smallLabel, ['l', 'litre', 'litres', 'liter', 'liters'], true)
+            $isLiter = in_array($smallLabel, ['l', 'litre', 'litres', 'liter', 'liters'], true);
+            $isMilliliter = in_array(
+                $smallLabel,
+                ['ml', 'millilitre', 'millilitres', 'milliliter', 'milliliters'],
+                true,
+            );
+            $entryQty = $isLiter
                 ? $baseQty * 1000
                 : $baseQty;
-            $label = 'ml';
+            $label = $isLiter || $isMilliliter ? 'ml' : $this->smallPackagingLabel($unit);
         } else {
             $entryQty ??= $this->entryQtyFromBase(
                 $baseQty,

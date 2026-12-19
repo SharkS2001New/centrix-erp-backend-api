@@ -25,9 +25,9 @@ class Product extends Model
         'intermediary_wholesale_price',
         'last_selling_price', 'last_cost_price', 'discount_type', 'discount_percentage',
         'discount_value', 'product_weight', 'product_volume_m3', 'stock_in_shop', 'stock_in_store',
-        'shelf_location', 'image_path', 'supplier_id', 'sell_on_retail', 'sell_by_amount',
+        'shelf_location', 'image_path', 'supplier_id', 'sell_on_retail', 'sell_by_amount', 'is_service',
         'sell_by_amount_quantity', 'sell_by_amount_price', 'manage_stock', 'track_imei', 'track_batch_expiry', 'sell_on_bar', 'sell_on_hotel', 'vat_id', 'organization_id', 'branch_id',
-        'reorder_point', 'low_stock_alert_enabled', 'created_by', 'updated_by',
+        'reorder_point', 'low_stock_alert_enabled', 'extra_attributes', 'created_by', 'updated_by',
         'deleted_at', 'deleted_by',
     ];
 
@@ -56,6 +56,13 @@ class Product extends Model
     public function supplier()
     {
         return $this->belongsTo(Supplier::class, 'supplier_id');
+    }
+
+    public function serviceComponents()
+    {
+        return $this->hasMany(ProductServiceComponent::class, 'service_product_code', 'product_code')
+            ->where('organization_id', $this->organization_id)
+            ->with('component');
     }
 
     public function catalogScope(): string
@@ -122,6 +129,7 @@ class Product extends Model
     }
 
     protected $casts = [
+        'extra_attributes' => 'array',
         'unit_price' => 'float',
         'intermediary_wholesale_price' => 'float',
         'stock_in_shop' => 'float',
@@ -129,6 +137,7 @@ class Product extends Model
         'low_stock_alert_enabled' => 'boolean',
         'sell_on_retail' => 'boolean',
         'sell_by_amount' => 'boolean',
+        'is_service' => 'boolean',
         'manage_stock' => 'boolean',
         'sell_by_amount_quantity' => 'decimal:4',
         'sell_by_amount_price' => 'decimal:2',

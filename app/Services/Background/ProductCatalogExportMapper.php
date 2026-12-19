@@ -139,7 +139,7 @@ class ProductCatalogExportMapper implements ListExportRowMapper
         $sizeLabel = trim((string) ($product['size_label'] ?? ''));
         $styleCode = trim((string) ($product['style_code'] ?? ''));
 
-        return [
+        $mapped = [
             'product_code' => $product['product_code'] ?? '',
             'product_name' => $productName,
             'style_code' => $styleCode,
@@ -165,6 +165,17 @@ class ProductCatalogExportMapper implements ListExportRowMapper
             'uom_type' => $uom?->uom_type ?? ($product['uom_type'] ?? null),
             'uses_small_packaging' => $uom?->uses_small_packaging ?? ($product['uses_small_packaging'] ?? true),
         ];
+
+        $extraAttributes = $product['extra_attributes'] ?? [];
+        if (is_array($extraAttributes)) {
+            foreach ($extraAttributes as $key => $value) {
+                if (is_string($key) && $key !== '') {
+                    $mapped['extra:'.$key] = $value;
+                }
+            }
+        }
+
+        return $mapped;
     }
 
     /**

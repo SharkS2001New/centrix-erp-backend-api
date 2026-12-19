@@ -10,12 +10,15 @@ use App\Http\Requests\Sales\StoreCartRequest;
 use App\Models\Branch;
 use App\Models\Customer;
 use App\Models\Employee;
+use App\Models\PaymentMethod;
 use App\Models\Product;
 use App\Models\Sale;
+use App\Models\SalePayment;
 use App\Models\SaleItem;
 use App\Models\Spa\SpaAppointment;
 use App\Models\Spa\SpaClientCareHistory;
 use App\Models\Spa\SpaClientConsent;
+use App\Models\Spa\SpaDepositTransaction;
 use App\Models\Spa\SpaClientProfile;
 use App\Models\Spa\SpaPackage;
 use App\Models\Spa\SpaQueueEntry;
@@ -24,7 +27,9 @@ use App\Services\Auth\UserAccessService;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Customers\CustomerNumberAllocator;
 use App\Services\Erp\ErpContext;
+use App\Services\Erp\SalePaymentColumnMapper;
 use App\Services\Spa\SpaCatalogDefaults;
+use App\Services\Spa\SpaDepositService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -580,6 +585,7 @@ class SpaCommerceController extends Controller
             'customer_name' => ['nullable', 'string', 'max:255'],
             'customer_phone' => ['nullable', 'string', 'max:50'],
             'appointment_id' => ['nullable', 'integer'],
+            'apply_deposit' => ['nullable', 'boolean'],
             'queue_id' => ['nullable', 'integer'],
             'package_id' => ['nullable', 'integer'],
             'payments' => ['sometimes', 'array'],
@@ -665,68 +671,223 @@ class SpaCommerceController extends Controller
         }
         $serverDue = max(0, round($serverDue - (float) ($data['discount'] ?? 0), 2));
 
-        $pay = 0.0;
-        $splits = [];
-        foreach ($data['payments'] ?? [] as $payment) {
-            $amount = round((float) $payment['amount'], 2);
-            $pay += $amount;
-            $splits[] = [
-                'method_code' => $this->methodCode((string) $payment['method']),
-                'amount' => $amount,
-                'reference_number' => $payment['reference'] ?? null,
-            ];
-        }
-        if ($serverDue > 0 && abs($serverDue - $pay) > 0.05 && $pay > 0) {
-            $scaled = [];
-            $allocated = 0.0;
-            foreach ($splits as $index => $split) {
-                $isLast = $index === count($splits) - 1;
-                $amount = $isLast
-                    ? round($serverDue - $allocated, 2)
-                    : round($serverDue * ($split['amount'] / $pay), 2);
-                $allocated += $amount;
-                $scaled[] = [
-                    'method_code' => $split['method_code'],
+        [$salePayload, $sale, $depositApplied, $pay, $primaryMethod, $receiptParts] = DB::transaction(function () use (
+            $request,
+            $data,
+            $orgId,
+            $cartId,
+            $serverDue,
+            $package,
+            $packageApplied,
+        ) {
+            $checkoutData = $data;
+            $appointment = null;
+            if (! empty($data['appointment_id'])) {
+                $appointment = SpaAppointment::query()
+                    ->where('organization_id', $orgId)
+                    ->whereKey((int) $data['appointment_id'])
+                    ->lockForUpdate()
+                    ->firstOrFail();
+                if (in_array($appointment->status, ['completed', 'cancelled', 'no_show', 'no-show'], true)) {
+                    throw ValidationException::withMessages([
+                        'appointment_id' => ['This booking is closed and cannot be checked out.'],
+                    ]);
+                }
+                if ($appointment->customer_num) {
+                    if (! empty($data['customer_num']) && (int) $data['customer_num'] !== (int) $appointment->customer_num) {
+                        throw ValidationException::withMessages([
+                            'customer_num' => ['The selected client does not match this booking.'],
+                        ]);
+                    }
+                    $checkoutData['customer_num'] = (int) $appointment->customer_num;
+                    $checkoutData['customer_name'] = $appointment->customer_name;
+                    $checkoutData['customer_phone'] = $appointment->customer_phone;
+                }
+            }
+
+            $depositAllocations = [];
+            $depositApplied = 0.0;
+            if (
+                $appointment?->customer_num
+                && filter_var($data['apply_deposit'] ?? true, FILTER_VALIDATE_BOOLEAN)
+                && $serverDue > 0.01
+            ) {
+                $receipts = app(SpaDepositService::class)->lockAvailableReceipts(
+                    $orgId,
+                    (int) $appointment->customer_num,
+                );
+                $remaining = $serverDue;
+                foreach ($receipts as $row) {
+                    $amount = round(min($remaining, (float) $row['available']), 2);
+                    if ($amount < 0.01) {
+                        continue;
+                    }
+                    $depositAllocations[] = [
+                        'receipt' => $row['receipt'],
+                        'amount' => $amount,
+                    ];
+                    $depositApplied = round($depositApplied + $amount, 2);
+                    $remaining = round($remaining - $amount, 2);
+                    if ($remaining < 0.01) {
+                        break;
+                    }
+                }
+            }
+
+            $cashDue = round(max(0, $serverDue - $depositApplied), 2);
+            $cashPay = 0.0;
+            $cashSplits = [];
+            foreach ($data['payments'] ?? [] as $payment) {
+                $amount = round((float) $payment['amount'], 2);
+                $cashPay += $amount;
+                $cashSplits[] = [
+                    'method_code' => $this->methodCode((string) $payment['method']),
                     'amount' => $amount,
-                    'reference_number' => $split['reference_number'],
+                    'reference_number' => $payment['reference'] ?? null,
                 ];
             }
-            $splits = $scaled;
-            $pay = $serverDue;
-        }
-        if ($serverDue > 0.01 && $pay <= 0) {
-            throw ValidationException::withMessages([
-                'payments' => 'Add payment methods for the amount due.',
-            ]);
-        }
-        if ($serverDue <= 0.01 && $package && $packageApplied) {
-            $splits = [];
-            $pay = 0;
-        }
-        $primaryMethod = $splits[0]['method_code']
-            ?? $this->methodCode((string) ($data['payments'][0]['method'] ?? 'CASH'));
+            if ($cashDue <= 0.01) {
+                $cashSplits = [];
+                $cashPay = 0;
+            } elseif (abs($cashDue - $cashPay) > 0.05 && $cashPay > 0) {
+                $scaled = [];
+                $allocated = 0.0;
+                foreach ($cashSplits as $index => $split) {
+                    $isLast = $index === count($cashSplits) - 1;
+                    $amount = $isLast
+                        ? round($cashDue - $allocated, 2)
+                        : round($cashDue * ($split['amount'] / $cashPay), 2);
+                    $allocated += $amount;
+                    $scaled[] = [
+                        'method_code' => $split['method_code'],
+                        'amount' => $amount,
+                        'reference_number' => $split['reference_number'],
+                    ];
+                }
+                $cashSplits = $scaled;
+                $cashPay = $cashDue;
+            }
+            if ($cashDue > 0.01 && $cashPay <= 0) {
+                throw ValidationException::withMessages([
+                    'payments' => 'Add payment methods for the remaining amount due.',
+                ]);
+            }
+            if ($serverDue <= 0.01 && $package && $packageApplied) {
+                $cashSplits = [];
+                $cashPay = 0;
+            }
 
-        $salePayload = $this->invokeForm($request, CheckoutRequest::class, [
-            'customer_num' => $data['customer_num'] ?? null,
-            'customer_name_override' => $data['customer_name'] ?? null,
-            'customer_phone' => $data['customer_phone'] ?? null,
-            'sales_workspace' => 'centrix_as_mobile',
-            'status' => 'completed',
-            'pay_now' => round($pay, 2),
-            'amount_tendered' => round($pay, 2),
-            'till_amount_due' => round($pay, 2),
-            'payment_method_code' => $primaryMethod,
-            'payment_splits' => $splits,
-        ], fn (CheckoutRequest $form) => app(CheckoutController::class)->fromCart($form, $cartId));
+            $splits = $cashSplits;
+            foreach ($depositAllocations as $allocation) {
+                $receipt = $allocation['receipt'];
+                $method = PaymentMethod::query()->find($receipt->payment_method_id);
+                if (! $method || ! $method->method_code) {
+                    throw ValidationException::withMessages([
+                        'appointment_id' => ['A saved deposit has an invalid payment method; contact an administrator.'],
+                    ]);
+                }
+                $splits[] = [
+                    'method_code' => $method->method_code,
+                    'amount' => $allocation['amount'],
+                    'reference_number' => 'SPA-DEP-'.$receipt->id,
+                ];
+            }
+            $pay = round($cashPay + $depositApplied, 2);
+            $primaryMethod = $splits[0]['method_code']
+                ?? $this->methodCode((string) ($data['payments'][0]['method'] ?? 'CASH'));
+            $receiptParts = array_map(fn (array $split) => [
+                'method' => strtolower($split['method_code']),
+                'amount' => round((float) $split['amount'], 2),
+                'reference' => $split['reference_number'],
+            ], $cashSplits);
+            foreach ($depositAllocations as $allocation) {
+                $receiptParts[] = [
+                    'method' => 'deposit',
+                    'amount' => $allocation['amount'],
+                    'reference' => $allocation['receipt']->reference_number,
+                ];
+            }
+
+            $salePayload = $this->invokeForm($request, CheckoutRequest::class, [
+                'customer_num' => $checkoutData['customer_num'] ?? null,
+                'customer_name_override' => $checkoutData['customer_name'] ?? null,
+                'customer_phone' => $checkoutData['customer_phone'] ?? null,
+                'sales_workspace' => 'centrix_as_mobile',
+                'status' => 'completed',
+                'pay_now' => round($pay, 2),
+                'amount_tendered' => round($pay, 2),
+                'till_amount_due' => round($pay, 2),
+                'payment_method_code' => $primaryMethod,
+                'payment_splits' => $splits,
+            ], fn (CheckoutRequest $form) => app(CheckoutController::class)->fromCart($form, $cartId));
+
+            $saleId = (int) ($salePayload['id'] ?? 0);
+            $sale = $saleId > 0 ? Sale::query()->where('organization_id', $orgId)->find($saleId) : null;
+            if ($depositAllocations !== [] && ! $sale) {
+                throw ValidationException::withMessages([
+                    'checkout' => ['The sale was not created, so the booking deposit was not applied.'],
+                ]);
+            }
+
+            $depositTenderAdjustments = [];
+            foreach ($depositAllocations as $allocation) {
+                /** @var SpaDepositTransaction $receipt */
+                $receipt = $allocation['receipt'];
+                $marker = 'SPA-DEP-'.$receipt->id;
+                $salePayment = SalePayment::query()
+                    ->where('sale_id', $sale->id)
+                    ->where('reference_number', $marker)
+                    ->where('payment_method_id', $receipt->payment_method_id)
+                    ->where('amount', $allocation['amount'])
+                    ->first();
+                if (! $salePayment) {
+                    throw ValidationException::withMessages([
+                        'checkout' => ['The sale did not record the booking deposit tender correctly.'],
+                    ]);
+                }
+                $salePayment->update([
+                    'paid_at' => $receipt->created_at,
+                    'reference_number' => $receipt->reference_number,
+                    'float_session_id' => null,
+                ]);
+                $method = PaymentMethod::query()->find($receipt->payment_method_id);
+                foreach (SalePaymentColumnMapper::incrementsForMethod(
+                    (string) ($method?->method_code ?? ''),
+                    (float) $allocation['amount'],
+                ) as $column => $amount) {
+                    $depositTenderAdjustments[$column] = ($depositTenderAdjustments[$column] ?? 0) + $amount;
+                }
+                app(SpaDepositService::class)->recordConsumption(
+                    $receipt,
+                    'applied',
+                    $allocation['amount'],
+                    (int) $sale->id,
+                    (int) $salePayment->id,
+                    (int) $receipt->payment_method_id,
+                    $receipt->reference_number,
+                    'Applied to service checkout',
+                    $request->user()?->id,
+                );
+            }
+            if ($depositTenderAdjustments !== []) {
+                $sale->update(array_map(
+                    fn (string $column, float $amount) => max(0, round((float) $sale->{$column} - $amount, 2)),
+                    array_keys($depositTenderAdjustments),
+                    array_values($depositTenderAdjustments),
+                ));
+            }
+
+            return [$salePayload, $sale, $depositApplied, $pay, $primaryMethod, $receiptParts];
+        });
 
         $saleId = (int) ($salePayload['id'] ?? 0);
-        $sale = $saleId > 0 ? Sale::query()->where('organization_id', $orgId)->find($saleId) : null;
         if ($sale) {
             $meta = is_array($sale->fulfillment_meta) ? $sale->fulfillment_meta : [];
             $meta['spa'] = [
                 'source' => 'spa',
                 'staff_id' => isset($data['staff_id']) ? (int) $data['staff_id'] : null,
                 'tip' => $tip,
+                'deposit_applied' => round((float) $depositApplied, 2),
                 'appointment_id' => isset($data['appointment_id']) ? (int) $data['appointment_id'] : null,
                 'queue_id' => isset($data['queue_id']) ? (int) $data['queue_id'] : null,
                 'package_id' => $package?->id,
@@ -767,9 +928,10 @@ class SpaCommerceController extends Controller
             'clientId' => isset($data['customer_num']) ? (string) $data['customer_num'] : '',
             'staffId' => isset($data['staff_id']) ? (string) $data['staff_id'] : '',
             'tip' => $tip,
+            'deposit_applied' => round((float) $depositApplied, 2),
             'payment' => [
-                'method' => strtolower($primaryMethod),
-                'parts' => $data['payments'] ?? [],
+                'method' => $receiptParts === [] ? strtolower($primaryMethod) : implode(' + ', array_column($receiptParts, 'method')),
+                'parts' => $receiptParts,
             ],
             'lines' => $data['lines'],
         ]], 201);

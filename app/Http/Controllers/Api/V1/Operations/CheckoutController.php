@@ -12,6 +12,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Sales\CheckoutRequest;
 use App\Models\CartLine;
 use App\Models\Customer;
+use App\Models\Employee;
 use App\Services\Sales\SalePaymentAdjustmentService;
 use App\Models\KraResponse;
 use App\Models\PaymentMethod;
@@ -1430,6 +1431,42 @@ class CheckoutController extends Controller
                 if ($snapshottedName === '') {
                     $snapshottedName = $code;
                 }
+                $serviceLaborerId = $line->service_laborer_employee_id !== null
+                    ? (int) $line->service_laborer_employee_id
+                    : null;
+                if ($product?->is_service) {
+                    if (! $gate->serviceSalesEnabled()) {
+                        throw ValidationException::withMessages([
+                            'service_laborer_employee_id' => ['Services and labourer sales are not enabled for this organization.'],
+                        ]);
+                    }
+                    if ($serviceLaborerId === null) {
+                        throw ValidationException::withMessages([
+                            'service_laborer_employee_id' => ['Select a registered labourer for each service.'],
+                        ]);
+                    }
+                    $laborerQuery = Employee::query()
+                        ->whereKey($serviceLaborerId)
+                        ->where('organization_id', $sale->organization_id)
+                        ->where('is_active', true)
+                        ->where('employment_status', 'active')
+                        ->where('is_driving_school_staff', false);
+                    if ($sale->branch_id !== null) {
+                        $laborerQuery->where(function ($scope) use ($sale): void {
+                            $scope->whereNull('branch_id')
+                                ->orWhere('branch_id', $sale->branch_id);
+                        });
+                    } else {
+                        $laborerQuery->whereNull('branch_id');
+                    }
+                    if (! $laborerQuery->exists()) {
+                        throw ValidationException::withMessages([
+                            'service_laborer_employee_id' => ['Choose an active labourer assigned to this organization and branch.'],
+                        ]);
+                    }
+                } else {
+                    $serviceLaborerId = null;
+                }
 
                 $saleItemRows[] = [
                     'sale_id' => $sale->id,
@@ -1454,6 +1491,13 @@ class CheckoutController extends Controller
                     'mixture_group_label' => $line->mixture_group_label ?? null,
                     'serial_unit_id' => ($line->serial_unit_id ?? null) !== null
                         ? (int) $line->serial_unit_id
+                        : null,
+                    'service_laborer_employee_id' => $serviceLaborerId,
+                    'service_components_used' => $line->service_components_used !== null
+                        ? json_encode($line->service_components_used, JSON_THROW_ON_ERROR)
+                        : null,
+                    'service_expenses' => $line->service_expenses !== null
+                        ? json_encode($line->service_expenses, JSON_THROW_ON_ERROR)
                         : null,
                 ];
             }
@@ -1494,6 +1538,11 @@ class CheckoutController extends Controller
                 if ($hasActiveCartHolds) {
                     $txTiming['stock_path'] = 'transfer';
                     $this->transferCartReservationsToSale((int) $cart->id, (int) $sale->id);
+                    $this->reserveSaleServiceComponentStock(
+                        $sale->fresh(['items']),
+                        $user,
+                        $gate,
+                    );
                 } else {
                     // Re-check live available stock (blocks oversell when holds expired).
                     $txTiming['stock_path'] = 're_reserve';
@@ -1853,6 +1902,8 @@ class CheckoutController extends Controller
             $runSideEffects = ! $isParkedOrder && $orderStatus !== 'pending_approval';
 
             if ($runSideEffects) {
+                app(\App\Services\Sales\ServiceSaleExpenseService::class)
+                    ->syncForSale($sale, $user, $gate);
                 $chargedMeta = app(SaleTokenCharge::class)->charge(
                     $user,
                     is_array($sale->fulfillment_meta) ? $sale->fulfillment_meta : [],

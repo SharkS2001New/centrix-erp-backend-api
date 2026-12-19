@@ -116,6 +116,7 @@ use App\Http\Controllers\Api\V1\PosCatalogPricingController;
 use App\Http\Controllers\Api\V1\PositionController;
 use App\Http\Controllers\Api\V1\PriceHistoryController;
 use App\Http\Controllers\Api\V1\ProductController;
+use App\Http\Controllers\Api\V1\ProductAttributeController;
 use App\Http\Controllers\Api\V1\ProductStyleController;
 use App\Http\Controllers\Api\V1\RemoteImageController;
 use App\Http\Controllers\Api\V1\CustomerImportController;
@@ -140,6 +141,7 @@ use App\Http\Controllers\Api\V1\SalesRepStockAllocationController;
 use App\Http\Controllers\Api\V1\IntermediarySettlementController;
 use App\Http\Controllers\Api\V1\SerializedInventoryController;
 use App\Http\Controllers\Api\V1\Spa\SpaController;
+use App\Http\Controllers\Api\V1\Spa\SpaDepositController;
 use App\Http\Controllers\Api\V1\Spa\SpaPayrollController;
 use App\Http\Controllers\Api\V1\Spa\SpaCommerceController;
 use App\Http\Controllers\Api\V1\StockReceiptController;
@@ -816,6 +818,15 @@ Route::prefix('v1')->group(function () {
             Route::patch('appointments/{appointment}/status', [SpaController::class, 'appointmentStatus'])
                 ->whereNumber('appointment')
                 ->middleware('erp.permission:spa.appointments.edit');
+            Route::get('appointments/{appointment}/deposits', [SpaDepositController::class, 'show'])
+                ->whereNumber('appointment')
+                ->middleware('erp.permission:spa.deposits.view|spa.appointments.view');
+            Route::post('appointments/{appointment}/deposits', [SpaDepositController::class, 'receive'])
+                ->whereNumber('appointment')
+                ->middleware('erp.permission:spa.deposits.create|spa.appointments.edit');
+            Route::post('appointments/{appointment}/deposits/disposition', [SpaDepositController::class, 'dispose'])
+                ->whereNumber('appointment')
+                ->middleware('erp.permission:spa.deposits.approve');
 
             Route::get('queue', [SpaController::class, 'queueList'])
                 ->middleware('erp.permission:spa.queue.view');
@@ -1651,6 +1662,12 @@ Route::prefix('v1')->group(function () {
                 ->middleware(['erp.permission:products.manage']);
             Route::get('products/catalog-summary', [ProductController::class, 'catalogSummary'])
                 ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view']);
+            Route::get('product-attributes/settings', [ProductAttributeController::class, 'settings'])
+                ->middleware(['erp.permission:admin.manage']);
+            Route::put('product-attributes/settings', [ProductAttributeController::class, 'updateSettings'])
+                ->middleware(['erp.permission:admin.manage']);
+            Route::get('product-attributes', [ProductAttributeController::class, 'index'])
+                ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view|spa.services.view|spa.services.create|spa.services.edit|spa.queue.view|spa.appointments.view|centrix_as_mobile.products_card.view|catalogue.products.create|catalogue.products.edit|centrix_as_mobile.products_card.create|centrix_as_mobile.products_card.edit']);
             Route::get('products/group-counts', [ProductController::class, 'groupCounts'])
                 ->middleware(['erp.permission:catalogue.view|catalogue.products.view|inventory.view|purchasing.view|pos.checkout.create|pos.terminal.view']);
             Route::get('products/generate-code', [ProductController::class, 'generateCode'])

@@ -168,6 +168,11 @@ class ExpenseController extends BaseResourceController
         $expense = $this->findScopedModel($request, $id);
         $user = $request->user();
         abort_unless($user, 401);
+        if ($expense->service_sale_id !== null) {
+            throw ValidationException::withMessages([
+                'expense' => ['This expense is linked to a service sale. Cancel the sale to reverse it.'],
+            ]);
+        }
 
         if (! app(ExpenseApprovalService::class)->canApprove($user)) {
             $actionRequest = app(ExpenseApprovalService::class)->requestDelete($user, $expense);

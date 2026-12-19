@@ -39,6 +39,7 @@ return [
                 'hr',
                 'distribution',
                 'admin',
+                'services_labour',
             ],
         ],
         'hospitality' => [
@@ -73,6 +74,7 @@ return [
                 'centrix_as_mobile',
                 'hr',
                 'admin',
+                'services_labour',
             ],
         ],
         'driving' => [

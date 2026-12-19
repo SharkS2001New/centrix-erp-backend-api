@@ -97,3 +97,105 @@ counts alone.
   Spa POS. These need direct API/permission comparisons before claiming full
   mobile parity.
 - No commit or push was made.
+
+## Follow-up — branch-specific product attributes
+
+- Product field definitions are managed by the organization admin per branch
+  (maximum 12 per branch), while values are stored on branch-assigned products.
+  The same field key may have a separate label/type/configuration in another
+  branch.
+- Web and Centrix AS Mobile product forms load definitions for the selected
+  product branch. A branch switch reloads fields and does not carry values
+  across branches; failed definition loads are surfaced, and edits omit the
+  attribute payload rather than clearing existing values.
+- The web catalogue requests the selected branch's definitions and uses a
+  union only when viewing all branches. Mobile product list values continue to
+  use the labels returned with each product.
+- Product export column selection now includes configured dynamic attributes,
+  and the backend export mapper adds matching `extra:<key>` row fields.
+- Added branch-aware tenant settings endpoints and a branch-scoped definitions
+  migration, with branch validation and product-write validation.
+- Validation: web product-form tests passed (19 tests) and ESLint passed for
+  changed product UI files. Mobile product/attribute tests passed (18 tests),
+  and targeted Flutter analysis reported no issues. PHP syntax checks passed.
+  Backend feature tests could not reach assertions because the existing
+  `pos_erp_test` database already contains `product_attribute_definitions` and
+  its `migrate:fresh` setup fails trying to recreate that table.
+- Validation: the backend product-attribute feature tests passed (2 tests, 12
+  assertions) under direct PHPUnit; the export mapper suite passed (7 tests, 29
+  assertions), and PHP syntax checks passed for the changed controllers,
+  service, model, migration, and mapper. `php artisan test --filter=...`
+  displayed the tests as passing but exited non-zero amid the repository's
+  existing PHPUnit suite-configuration warnings; direct PHPUnit completed
+  successfully.
+- Web focused form/export tests passed (20 tests), and ESLint passed for the
+  changed product form/list/export files.
+- Mobile parsing, form, API-preservation, list/grid display tests passed.
+  Targeted Flutter analysis passed for the changed UI/model files; analyzing
+  `erp_api.dart` also reports four existing warnings in unrelated code near
+  lines 3523–3545.
+- No commit or push was made.
+
+## Follow-up — platform application checkbox for services and labour
+
+- Added an additive platform tenant application named `Services & Labour`.
+- It maps to the `service_sales` capability/module and appears for Retail &
+  Distribution and SPA/Salon/Kinyozi platform configurations.
+- Web and Centrix AS Mobile now hide service-product setup and labourer
+  attribution controls when `service_sales` is disabled. Backend create,
+  checkout, and labourer-list endpoints enforce the same capability.
+- Legacy capability payloads without the new key remain enabled by default for
+  backward compatibility; payloads containing `service_sales: false` disable it.
+- Platform provisioning unit tests and the two focused service-product/cart
+  feature tests pass after explicitly enabling `service_sales` in test tenants.
+
+## Follow-up — service sales, labour attribution, and amount-based UOMs
+
+- Added additive backend support for service products, per-service material
+  components, and optional labourer attribution on cart/sale lines. Service
+  products remain non-stock-managed while configured materials are deducted
+  from the inventory ledger at checkout and reversed with the sale ledger.
+- Added web POS labourer selection and service-product setup, plus mobile
+  product setup/POS labourer selection and generic amount-sale UOM labels.
+  Amount-based selling now accepts any configured UOM; litres remain displayed
+  as millilitres and other units retain their configured small label.
+- Fixed the Spa care-history migration so `organization_id` and
+  `recorded_by` match the existing integer user/organization key types. This
+  restores test-database migration compatibility.
+- Added component reservations to sale/workflow stock reservation paths so
+  configured service materials are protected before checkout and included in
+  active sale reservation accounting.
+- Validation: backend PHP lint passed and Spa/quantity unit tests passed.
+  Focused web Vitest tests passed 80/80. Mobile focused tests passed 13/13.
+  Product feature tests remain in progress/blocked only by test-database
+  migration setup and are not claimed as passing yet.
+- No commit or push was made.
+
+## Follow-up — staff salary entry
+
+- Added monthly salary and work-shift inputs to the web Spa staff form. Salary
+  is stored in the existing employee `base_salary` field; an active salaried
+  employee must have a work shift, matching backend payroll validation.
+- Commission remains configured per service, as in the mobile app and existing
+  Spa payroll calculation. The staff form now links directly to the Services
+  catalogue, where that rate is entered and assigned to eligible staff.
+- Extended the Spa staff-list response additively with salary and shift fields
+  so values remain visible/editable in the web roster.
+- Frontend validation: 28 focused tests passed; the production build passed;
+  targeted ESLint had zero errors and the same pre-existing warning. Backend
+  PHP syntax checks passed. The focused feature test had passed before this
+  salary-field addition, but its rerun is currently blocked during test setup
+  because `pos_erp_test.migrations` is missing.
+- No commit or push was made.
+
+## Follow-up — disabled service products in POS
+
+- Added Web and mobile POS guards to reject selecting an existing service
+  product when the organization's `Services & Labour` capability is disabled.
+  This avoids adding a cart line that the backend will reject at checkout.
+- Validation: backend `SpaIndustryTest` passed (5 tests, 28 assertions); Web
+  product/cart tests passed (81 tests); mobile capability preferences passed
+  (36 tests); PHP lint and `git diff --check` passed. Web ESLint reported no
+  errors and 32 existing React hook warnings; Dart format check made no changes.
+- No commit or push was made. Oracle validation remains unavailable as noted in
+  the preceding session; no commit is attempted.

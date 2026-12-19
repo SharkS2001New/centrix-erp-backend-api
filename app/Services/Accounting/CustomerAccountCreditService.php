@@ -9,16 +9,41 @@ class CustomerAccountCreditService
 {
     public function availableBalance(int $organizationId, int $customerNum): float
     {
-        $totals = DB::table('customer_account_credit_transactions')
+        $query = DB::table('customer_account_credit_transactions')
             ->where('organization_id', $organizationId)
-            ->where('customer_num', $customerNum)
-            ->selectRaw("
-                COALESCE(SUM(CASE WHEN transaction_type = 'received' THEN amount ELSE 0 END), 0) as received,
-                COALESCE(SUM(CASE WHEN transaction_type = 'applied' THEN amount ELSE 0 END), 0) as applied
-            ")
-            ->first();
-
-        return round(max(0, (float) ($totals->received ?? 0) - (float) ($totals->applied ?? 0)), 2);
+            ->where('customer_num', $customerNum);
+        $received = 0.0;
+        $applied = 0.0;
+        if (\Illuminate\Support\Facades\Schema::hasColumn('customer_account_credit_transactions', 'source_type')) {
+            $query->where(function ($scope) {
+                $scope->whereNull('source_type')
+                    ->orWhere('source_type', '!=', 'spa_deposit');
+            });
+            $received = (float) (clone $query)
+                ->where('transaction_type', 'received')
+                ->sum('amount');
+            $spaReceiptIds = DB::table('customer_account_credit_transactions')
+                ->where('organization_id', $organizationId)
+                ->where('customer_num', $customerNum)
+                ->where('source_type', 'spa_deposit')
+                ->pluck('id');
+            $appliedQuery = DB::table('customer_account_credit_transactions')
+                ->where('organization_id', $organizationId)
+                ->where('customer_num', $customerNum)
+                ->where('transaction_type', 'applied');
+            if ($spaReceiptIds->isNotEmpty()) {
+                $appliedQuery->whereNotIn('source_transaction_id', $spaReceiptIds->all());
+            }
+            $applied = (float) $appliedQuery->sum('amount');
+        } else {
+            $received = (float) (clone $query)
+                ->where('transaction_type', 'received')
+                ->sum('amount');
+            $applied = (float) (clone $query)
+                ->where('transaction_type', 'applied')
+                ->sum('amount');
+        }
+        return round(max(0, $received - $applied), 2);
     }
 
     /**
@@ -32,6 +57,10 @@ class CustomerAccountCreditService
             ->where('organization_id', $organizationId)
             ->where('customer_num', $customerNum)
             ->where('transaction_type', 'received')
+            ->where(function ($query) {
+                $query->whereNull('source_type')
+                    ->orWhere('source_type', '!=', 'spa_deposit');
+            })
             ->orderBy('id')
             ->lockForUpdate()
             ->get()
@@ -60,8 +89,9 @@ class CustomerAccountCreditService
         ?string $referenceNumber,
         ?int $createdBy,
         string $notes,
+        ?string $sourceType = null,
     ): object {
-        $id = DB::table('customer_account_credit_transactions')->insertGetId([
+        $attributes = [
             'organization_id' => $organizationId,
             'customer_num' => $customerNum,
             'branch_id' => $branchId,
@@ -76,16 +106,21 @@ class CustomerAccountCreditService
             'notes' => $notes,
             'created_at' => now(),
             'updated_at' => now(),
-        ]);
+        ];
+        if (\Illuminate\Support\Facades\Schema::hasColumn('customer_account_credit_transactions', 'source_type')) {
+            $attributes['source_type'] = $sourceType;
+        }
+        $id = DB::table('customer_account_credit_transactions')->insertGetId($attributes);
 
         return (object) DB::table('customer_account_credit_transactions')->find($id);
     }
 
     public function recordApplied(
         object $receipt,
-        int $saleId,
+        ?int $saleId,
         float $amount,
         ?int $createdBy,
+        string $notes = 'Customer account credit applied to order',
     ): object {
         $id = DB::table('customer_account_credit_transactions')->insertGetId([
             'organization_id' => $receipt->organization_id,
@@ -99,7 +134,7 @@ class CustomerAccountCreditService
             'reference_number' => $receipt->reference_number,
             'transaction_date' => now()->toDateString(),
             'created_by' => $createdBy,
-            'notes' => 'Customer account credit applied to order',
+            'notes' => $notes,
             'created_at' => now(),
             'updated_at' => now(),
         ]);

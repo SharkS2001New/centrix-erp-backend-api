@@ -263,6 +263,12 @@ class SpaController extends Controller
             $request->filled('branch_id') ? (int) $request->input('branch_id') : null,
         );
         $orgId = $this->access->organizationId($request->user(), $request);
+        $permissions = app(\App\Services\Auth\UserPermissionService::class);
+        $canViewSalary = $request->user()->is_admin
+            || $request->user()->is_super_admin
+            || $permissions->hasPermission($request->user(), 'spa.staff.edit')
+            || $permissions->hasPermission($request->user(), 'hr.payroll.view')
+            || $permissions->hasPermission($request->user(), 'hr.manage');
         $rows = Employee::query()
             ->where('organization_id', $orgId)
             ->where('is_active', true)
@@ -270,7 +276,7 @@ class SpaController extends Controller
                 $query->where('branch_id', $branchId)->orWhereNull('branch_id');
             })
             ->orderBy('full_name')
-            ->get(['id', 'full_name', 'first_name', 'middle_name', 'last_name', 'job_title', 'phone', 'is_active', 'work_weekdays']);
+            ->get(['id', 'full_name', 'first_name', 'middle_name', 'last_name', 'job_title', 'phone', 'base_salary', 'shift_id', 'is_active', 'work_weekdays']);
 
         return response()->json([
             'data' => $rows->map(fn (Employee $employee) => [
@@ -281,6 +287,8 @@ class SpaController extends Controller
                 'last_name' => $employee->last_name,
                 'job_title' => $employee->job_title,
                 'phone' => $employee->phone,
+                'base_salary' => $canViewSalary ? (float) $employee->base_salary : null,
+                'shift_id' => $employee->shift_id,
                 'is_active' => (bool) $employee->is_active,
                 'work_weekdays' => $employee->work_weekdays,
             ])->values(),
@@ -356,7 +364,7 @@ class SpaController extends Controller
                 ->where('organization_id', $orgId)
                 ->where('branch_id', $branchId)
                 ->where('staff_id', $staff->id)
-                ->whereIn('status', ['scheduled', 'checked_in', 'in_progress'])
+                ->whereIn('status', ['scheduled', 'confirmed', 'checked_in', 'in_progress'])
                 ->where('starts_at', '>=', now())
                 ->lockForUpdate()
                 ->get(['starts_at', 'ends_at']);
@@ -432,9 +440,13 @@ class SpaController extends Controller
             'resource_id' => ['nullable', 'integer'],
             'staff_id' => ['nullable', 'integer'],
             'starts_at' => ['required', 'date'],
-            'status' => ['nullable', Rule::in(['scheduled', 'checked_in', 'in_progress', 'completed', 'cancelled', 'no_show'])],
+            'status' => ['nullable', Rule::in(['scheduled', 'confirmed', 'checked_in', 'in_progress', 'completed', 'cancelled', 'no_show', 'no-show'])],
             'notes' => ['nullable', 'string', 'max:2000'],
+            'deposit_required_amount' => ['nullable', 'numeric', 'min:0'],
         ]);
+        if (($data['status'] ?? null) === 'no-show') {
+            $data['status'] = 'no_show';
+        }
         $branchId = $this->requireBranchId($request, $data['branch_id'] ?? null);
         $orgId = $this->access->organizationId($request->user(), $request);
         $row = DB::transaction(function () use ($request, $orgId, $branchId, $data) {
@@ -445,6 +457,17 @@ class SpaController extends Controller
             $service = SpaService::query()->where('organization_id', $orgId)
                 ->where('branch_id', $branchId)->whereKey($data['service_id'])->where('active', true)->first();
             abort_unless($service, 422, 'The selected service is unavailable at this branch.');
+            $depositRequired = round((float) ($data['deposit_required_amount'] ?? 0), 2);
+            if ($depositRequired - (float) $service->price > 0.009) {
+                throw ValidationException::withMessages([
+                    'deposit_required_amount' => ['A requested deposit cannot exceed the service price.'],
+                ]);
+            }
+            if ($depositRequired > 0.009 && ! $customer) {
+                throw ValidationException::withMessages([
+                    'customer_num' => ['Link this booking to a saved client to request a deposit.'],
+                ]);
+            }
             [$resource, $staff] = $this->appointmentAssignments($request, $orgId, $branchId, $data);
             $this->assertServiceStaffAssignment($service, $staff);
             $this->lockAppointmentCapacity($orgId, $branchId, $resource?->id, $staff?->id);
@@ -467,6 +490,7 @@ class SpaController extends Controller
                 'ends_at' => $endsAt,
                 'status' => $status,
                 'notes' => $data['notes'] ?? null,
+                'deposit_required_amount' => $depositRequired,
             ]);
         });
 
@@ -484,9 +508,13 @@ class SpaController extends Controller
             'resource_id' => ['sometimes', 'nullable', 'integer'],
             'staff_id' => ['sometimes', 'nullable', 'integer'],
             'starts_at' => ['sometimes', 'date'],
-            'status' => ['sometimes', Rule::in(['scheduled', 'checked_in', 'in_progress', 'completed', 'cancelled', 'no_show'])],
+            'status' => ['sometimes', Rule::in(['scheduled', 'confirmed', 'checked_in', 'in_progress', 'completed', 'cancelled', 'no_show', 'no-show'])],
             'notes' => ['sometimes', 'nullable', 'string', 'max:2000'],
+            'deposit_required_amount' => ['sometimes', 'numeric', 'min:0'],
         ]);
+        if (($data['status'] ?? null) === 'no-show') {
+            $data['status'] = 'no_show';
+        }
         $updated = DB::transaction(function () use ($request, $appointment, $data) {
             $appointment = SpaAppointment::query()->whereKey($appointment->id)->lockForUpdate()->firstOrFail();
             $this->owns($request, $appointment->organization_id, $appointment->branch_id);
@@ -510,6 +538,41 @@ class SpaController extends Controller
                     ->first()
                 : $appointment->service;
             abort_unless($service, 422, 'The selected service is unavailable at this branch.');
+            $depositRequired = array_key_exists('deposit_required_amount', $data)
+                ? round((float) $data['deposit_required_amount'], 2)
+                : (float) $appointment->deposit_required_amount;
+            if ($depositRequired - (float) $service->price > 0.009) {
+                throw ValidationException::withMessages([
+                    'deposit_required_amount' => ['A requested deposit cannot exceed the service price.'],
+                ]);
+            }
+            $receivedDeposit = (float) DB::table('spa_deposit_transactions')
+                ->where('appointment_id', $appointment->id)
+                ->where('transaction_type', 'received')
+                ->sum('amount');
+            if ($depositRequired + 0.009 < $receivedDeposit) {
+                throw ValidationException::withMessages([
+                    'deposit_required_amount' => ['The requested deposit cannot be lower than payments already received.'],
+                ]);
+            }
+            if ($depositRequired > 0.009 && ! $customer) {
+                throw ValidationException::withMessages([
+                    'customer_num' => ['Link this booking to a saved client to request a deposit.'],
+                ]);
+            }
+            if (
+                $receivedDeposit > 0.009
+                && (int) ($customer?->customer_num ?? 0) !== (int) ($appointment->customer_num ?? 0)
+            ) {
+                throw ValidationException::withMessages([
+                    'customer_num' => ['The client cannot be changed after a deposit has been received.'],
+                ]);
+            }
+            if ($receivedDeposit > 0.009 && $branchId !== (int) $appointment->branch_id) {
+                throw ValidationException::withMessages([
+                    'branch_id' => ['A booking branch cannot be changed after a deposit has been received.'],
+                ]);
+            }
             [$resource, $staff] = $this->appointmentAssignments(
                 $request,
                 $orgId,
@@ -536,6 +599,7 @@ class SpaController extends Controller
             $updates['staff_id'] = $staff?->id;
             $updates['starts_at'] = $startsAt;
             $updates['ends_at'] = $endsAt;
+            $updates['deposit_required_amount'] = $depositRequired;
             if (array_key_exists('starts_at', $data)
                 || array_key_exists('staff_id', $data)
                 || array_key_exists('customer_phone', $data)) {
@@ -559,8 +623,11 @@ class SpaController extends Controller
     public function appointmentStatus(Request $request, SpaAppointment $appointment)
     {
         $data = $request->validate([
-            'status' => ['required', Rule::in(['scheduled', 'checked_in', 'in_progress', 'completed', 'cancelled', 'no_show'])],
+            'status' => ['required', Rule::in(['scheduled', 'confirmed', 'checked_in', 'in_progress', 'completed', 'cancelled', 'no_show', 'no-show'])],
         ]);
+        if (($data['status'] ?? null) === 'no-show') {
+            $data['status'] = 'no_show';
+        }
         [$updated, $queueEntry, $queueCreated] = DB::transaction(function () use ($request, $appointment, $data) {
             $appointment = SpaAppointment::query()->whereKey($appointment->id)->lockForUpdate()->firstOrFail();
             $this->owns($request, $appointment->organization_id, $appointment->branch_id);
@@ -1151,7 +1218,7 @@ class SpaController extends Controller
         Carbon $endsAt,
         string $status,
     ): void {
-        if (! $staffId || ! in_array($status, ['scheduled', 'checked_in', 'in_progress'], true)) {
+        if (! $staffId || ! in_array($status, ['scheduled', 'confirmed', 'checked_in', 'in_progress'], true)) {
             return;
         }
         $schedules = SpaStaffSchedule::query()
@@ -1290,7 +1357,7 @@ class SpaController extends Controller
         ?int $exceptId = null,
         string $status = 'scheduled',
     ): void {
-        if (! in_array($status, ['scheduled', 'checked_in', 'in_progress'], true)) {
+        if (! in_array($status, ['scheduled', 'confirmed', 'checked_in', 'in_progress'], true)) {
             return;
         }
         if (! $resourceId && ! $staffId) {
@@ -1299,7 +1366,7 @@ class SpaController extends Controller
         $query = SpaAppointment::query()
             ->where('organization_id', $orgId)
             ->where('branch_id', $branchId)
-            ->whereIn('status', ['scheduled', 'checked_in', 'in_progress'])
+            ->whereIn('status', ['scheduled', 'confirmed', 'checked_in', 'in_progress'])
             ->where('starts_at', '<', $endsAt)
             ->where('ends_at', '>', $startsAt);
         if ($exceptId) {
@@ -1421,6 +1488,8 @@ class SpaController extends Controller
 
     protected function presentAppointment(SpaAppointment $row): array
     {
+        $deposit = app(\App\Services\Spa\SpaDepositService::class)->appointmentTotals($row);
+
         return [
             'id' => $row->id,
             'branch_id' => $row->branch_id,
@@ -1439,6 +1508,11 @@ class SpaController extends Controller
                 : null,
             'status' => $row->status,
             'notes' => $row->notes,
+            'deposit_required_amount' => round((float) $row->deposit_required_amount, 2),
+            'deposit_received_amount' => $deposit['received_amount'],
+            'deposit_applied_amount' => $deposit['applied_amount'],
+            'deposit_available_amount' => $deposit['available_amount'],
+            'deposit_status' => $deposit['status'],
         ];
     }
 

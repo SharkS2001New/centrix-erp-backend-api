@@ -114,7 +114,7 @@ class ProductSellByAmountTest extends TestCase
         ]);
     }
 
-    public function test_amount_sales_reject_non_liquid_uoms(): void
+    public function test_amount_sales_allow_non_liquid_uoms(): void
     {
         $user = User::where('username', 'admin')->firstOrFail();
         Sanctum::actingAs($user);
@@ -130,8 +130,61 @@ class ProductSellByAmountTest extends TestCase
             'sell_by_amount' => true,
             'sell_by_amount_quantity' => 3,
             'sell_by_amount_price' => 100,
-        ])->assertUnprocessable()
-            ->assertJsonValidationErrors('sell_by_amount');
+        ])->assertCreated()
+            ->assertJsonPath('sell_by_amount', true)
+            ->assertJsonPath('unit_price', null);
+    }
+
+    public function test_service_products_are_non_stock_managed_and_keep_material_components(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $enabledModules = is_array($organization->enabled_modules)
+            ? $organization->enabled_modules
+            : [];
+        $enabledModules['service_sales'] = true;
+        $organization->update(['enabled_modules' => $enabledModules]);
+        $uom = $this->createLiquidUom($user);
+        $materialCode = 'SERVICE-MATERIAL-'.uniqid();
+        $serviceCode = 'SERVICE-'.uniqid();
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => $materialCode,
+            'product_name' => 'Service glue',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 20,
+            'vat_id' => 1,
+            'manage_stock' => true,
+            'branch_id' => $user->branch_id,
+        ])->assertCreated();
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => $serviceCode,
+            'product_name' => 'Car wrap service',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 12000,
+            'vat_id' => 1,
+            'manage_stock' => true,
+            'is_service' => true,
+            'service_components' => [
+                ['product_code' => $materialCode, 'quantity' => 0.5],
+            ],
+            'branch_id' => $user->branch_id,
+        ])->assertCreated()
+            ->assertJsonPath('is_service', true)
+            ->assertJsonPath('manage_stock', false)
+            ->assertJsonPath('service_components.0.product_code', $materialCode)
+            ->assertJsonPath('service_components.0.quantity', '0.5000');
+
+        $this->assertDatabaseHas('product_service_components', [
+            'organization_id' => $user->organization_id,
+            'service_product_code' => $serviceCode,
+            'component_product_code' => $materialCode,
+            'quantity' => 0.5,
+        ]);
     }
 
     public function test_amount_sales_allow_a_liquid_base_unit_without_packaging(): void
@@ -264,6 +317,93 @@ class ProductSellByAmountTest extends TestCase
             'shop_quantity' => 7,
             'store_quantity' => 0,
         ]);
+    }
+
+    public function test_service_cart_lines_store_configured_and_ad_hoc_actual_material_usage(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $enabledModules = is_array($organization->enabled_modules)
+            ? $organization->enabled_modules
+            : [];
+        $enabledModules['service_sales'] = true;
+        $organization->update(['enabled_modules' => $enabledModules]);
+        $uom = $this->createLiquidUom($user);
+        $materialCode = 'SERVICE-MATERIAL-'.uniqid();
+        $otherCode = 'OTHER-MATERIAL-'.uniqid();
+        $serviceCode = 'SERVICE-'.uniqid();
+
+        foreach ([$materialCode, $otherCode] as $code) {
+            $this->postJson('/api/v1/products', [
+                'product_code' => $code,
+                'product_name' => $code,
+                'subcategory_id' => 1,
+                'unit_id' => $uom->id,
+                'unit_price' => 20,
+                'vat_id' => 1,
+                'manage_stock' => true,
+                'branch_id' => $user->branch_id,
+            ])->assertCreated();
+        }
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => $serviceCode,
+            'product_name' => 'Car wrap service',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 12000,
+            'vat_id' => 1,
+            'is_service' => true,
+            'service_components' => [
+                ['product_code' => $materialCode, 'quantity' => 0.5],
+            ],
+            'branch_id' => $user->branch_id,
+        ])->assertCreated();
+
+        $cart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $user->branch_id,
+        ])->assertCreated()->json();
+
+        $line = [
+            'product_code' => $serviceCode,
+            'quantity' => 1,
+            'service_components_used' => [
+                ['product_code' => $materialCode, 'quantity' => 0.25],
+            ],
+            'service_expenses' => [
+                ['description' => 'Nail polish', 'amount' => 25.50],
+            ],
+        ];
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", $line)
+            ->assertCreated()
+            ->assertJsonPath('lines.0.service_components_used.0.product_code', $materialCode)
+            ->assertJsonPath('lines.0.service_components_used.0.quantity', 0.25)
+            ->assertJsonPath('lines.0.service_expenses.0.amount', 25.5);
+
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            ...$line,
+            'service_components_used' => [],
+        ])->assertCreated()
+            ->assertJsonCount(2, 'lines')
+            ->assertJsonPath('lines.1.service_components_used', []);
+
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            ...$line,
+            'service_components_used' => [
+                ['product_code' => $otherCode, 'quantity' => 1],
+            ],
+        ])->assertCreated()
+            ->assertJsonPath('lines.2.service_components_used.0.product_code', $otherCode);
+
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            ...$line,
+            'service_components_used' => [
+                ['product_code' => 'UNKNOWN-'.uniqid(), 'quantity' => 1],
+            ],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('service_components_used');
     }
 
     public function test_amount_sales_require_a_reference_quantity_and_price(): void

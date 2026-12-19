@@ -26,6 +26,23 @@ class SpaPayrollController extends Controller
 {
     public function __construct(protected UserAccessService $access) {}
 
+    protected function canViewPayrollSalary(Request $request): bool
+    {
+        $user = $request->user();
+        if (! $user) {
+            return false;
+        }
+        if ($user->is_admin || $user->is_super_admin) {
+            return true;
+        }
+
+        $permissions = app(\App\Services\Auth\UserPermissionService::class);
+
+        return $permissions->hasPermission($user, 'spa.staff.edit')
+            || $permissions->hasPermission($user, 'hr.payroll.view')
+            || $permissions->hasPermission($user, 'hr.manage');
+    }
+
     public function show(Request $request)
     {
         $daily = $request->input('scope') === 'day';
@@ -125,7 +142,8 @@ class SpaPayrollController extends Controller
                 ->groupBy(fn (SpaStaffPayout $row) => $row->staff_id.'|'.$row->kind)
             : collect();
 
-        $rows = $staff->map(function (Employee $employee) use ($earned, $takings, $paid) {
+        $canViewSalary = $this->canViewPayrollSalary($request);
+        $rows = $staff->map(function (Employee $employee) use ($earned, $takings, $paid, $canViewSalary) {
             $salary = round((float) $employee->base_salary, 2);
             $commission = round((float) ($earned[$employee->id] ?? 0), 2);
             $made = round((float) ($takings[$employee->id] ?? 0), 2);
@@ -136,9 +154,9 @@ class SpaPayrollController extends Controller
                 'id' => (int) $employee->id,
                 'name' => (string) $employee->full_name,
                 'takings' => $made,
-                'salary' => $salary,
-                'salary_paid' => $salaryPaid,
-                'salary_due' => round(max(0, $salary - $salaryPaid), 2),
+                'salary' => $canViewSalary ? $salary : null,
+                'salary_paid' => $canViewSalary ? $salaryPaid : null,
+                'salary_due' => $canViewSalary ? round(max(0, $salary - $salaryPaid), 2) : null,
                 'commission' => $commission,
                 'commission_paid' => $commissionPaid,
                 'commission_due' => round(max(0, $commission - $commissionPaid), 2),
@@ -218,6 +236,7 @@ class SpaPayrollController extends Controller
     /** GET /spa/payroll-sheet?from=&to= — salary and commission for the dates that are open. */
     public function sheet(Request $request)
     {
+        $canViewSalary = $this->canViewPayrollSalary($request);
         [$start, $end] = $this->openedRange($request);
         $orgId = (int) $this->access->organizationId($request->user(), $request);
         $branchId = $this->branchId($request);
@@ -351,6 +370,43 @@ class SpaPayrollController extends Controller
                     'advance_rows' => $advanceRows,
                 ];
             })->values();
+
+            if (! $canViewSalary) {
+                $rows = $rows->map(function (array $row): array {
+                    $row['monthly_salary'] = null;
+                    $row['salary'] = null;
+                    $row['net'] = null;
+                    return $row;
+                });
+            }
+        }
+
+        if (! $canViewSalary) {
+            $rows = $rows->map(function (array $row): array {
+                foreach ([
+                    'monthly_salary',
+                    'salary',
+                    'salary_paid',
+                    'salary_due',
+                    'gross_pay',
+                    'statutory_deductions',
+                    'nssf',
+                    'shif',
+                    'housing_levy',
+                    'paye',
+                    'commission',
+                    'commission_paid',
+                    'commission_due',
+                    'deductions',
+                    'cash_advances',
+                    'net',
+                    'deduction_rows',
+                    'advance_rows',
+                ] as $key) {
+                    $row[$key] = null;
+                }
+                return $row;
+            });
         }
 
         return response()->json(['data' => [
@@ -359,16 +415,16 @@ class SpaPayrollController extends Controller
             'run' => $run ? [
                 'id' => (int) $run->id,
                 'status' => (string) $run->status,
-                'total_gross' => round((float) $run->total_gross, 2),
-                'total_net' => round((float) $run->total_net, 2),
+                'total_gross' => $canViewSalary ? round((float) $run->total_gross, 2) : null,
+                'total_net' => $canViewSalary ? round((float) $run->total_net, 2) : null,
             ] : null,
             'staff' => $rows,
             'totals' => [
-                'salary' => round((float) $rows->sum('salary'), 2),
-                'commission' => round((float) $rows->sum('commission'), 2),
-                'deductions' => round((float) $rows->sum('deductions'), 2),
-                'cash_advances' => round((float) $rows->sum('cash_advances'), 2),
-                'net' => round((float) $rows->sum('net'), 2),
+                'salary' => $canViewSalary ? round((float) $rows->sum('salary'), 2) : null,
+                'commission' => $canViewSalary ? round((float) $rows->sum('commission'), 2) : null,
+                'deductions' => $canViewSalary ? round((float) $rows->sum('deductions'), 2) : null,
+                'cash_advances' => $canViewSalary ? round((float) $rows->sum('cash_advances'), 2) : null,
+                'net' => $canViewSalary ? round((float) $rows->sum('net'), 2) : null,
             ],
         ]]);
     }
@@ -376,6 +432,7 @@ class SpaPayrollController extends Controller
     public function history(Request $request)
     {
         $this->assertReady();
+        $canViewSalary = $this->canViewPayrollSalary($request);
         $orgId = (int) $this->access->organizationId($request->user(), $request);
         $branchId = $this->branchId($request);
         $lineScope = fn ($lines) => $branchId === null
@@ -404,8 +461,8 @@ class SpaPayrollController extends Controller
             'run_date' => $run->run_date?->toDateString(),
             'period_start' => $run->payPeriod?->period_start?->toDateString(),
             'period_end' => $run->payPeriod?->period_end?->toDateString(),
-            'total_gross' => round((float) $run->scoped_gross_total, 2),
-            'total_net' => round((float) $run->scoped_net_total, 2),
+            'total_gross' => $canViewSalary ? round((float) $run->scoped_gross_total, 2) : null,
+            'total_net' => $canViewSalary ? round((float) $run->scoped_net_total, 2) : null,
             'employee_count' => (int) $run->employee_count,
             'paid_at' => $run->paid_at?->toIso8601String(),
             'payment_reference' => $run->payment_reference,
@@ -436,23 +493,26 @@ class SpaPayrollController extends Controller
                 ->where('branch_id', $branchId)
                 ->orWhereNull('branch_id')))
             ->get()
-            ->map(function (PayrollLine $line) {
+            ->map(function (PayrollLine $line) use ($request) {
                 $payroll = data_get($line->statutory_meta, 'payroll', []);
+                $canViewSalary = $this->canViewPayrollSalary($request);
 
                 return [
                     'employee_id' => (int) $line->employee_id,
                     'employee_name' => (string) ($line->employee?->full_name ?? 'Staff'),
-                    'salary' => round((float) ($payroll['period_basic'] ?? $payroll['basic_salary'] ?? 0), 2),
-                    'commission' => round((float) ($payroll['service_commission'] ?? 0), 2),
-                    'gross_pay' => round((float) $line->gross_pay, 2),
-                    'nssf' => round((float) $line->nssf, 2),
-                    'shif' => round((float) $line->shif, 2),
-                    'housing_levy' => round((float) $line->housing_levy, 2),
-                    'paye' => round((float) $line->paye, 2),
-                    'other_deductions' => round((float) $line->other_deductions, 2),
-                    'deductions' => round((float) $line->deductions, 2),
-                    'net_pay' => round((float) $line->net_pay, 2),
-                    'deductions_detail' => $payroll['deductions_detail'] ?? [],
+                    'salary' => $canViewSalary
+                        ? round((float) ($payroll['period_basic'] ?? $payroll['basic_salary'] ?? 0), 2)
+                        : null,
+                    'commission' => $canViewSalary ? round((float) ($payroll['service_commission'] ?? 0), 2) : null,
+                    'gross_pay' => $canViewSalary ? round((float) $line->gross_pay, 2) : null,
+                    'nssf' => $canViewSalary ? round((float) $line->nssf, 2) : null,
+                    'shif' => $canViewSalary ? round((float) $line->shif, 2) : null,
+                    'housing_levy' => $canViewSalary ? round((float) $line->housing_levy, 2) : null,
+                    'paye' => $canViewSalary ? round((float) $line->paye, 2) : null,
+                    'other_deductions' => $canViewSalary ? round((float) $line->other_deductions, 2) : null,
+                    'deductions' => $canViewSalary ? round((float) $line->deductions, 2) : null,
+                    'net_pay' => $canViewSalary ? round((float) $line->net_pay, 2) : null,
+                    'deductions_detail' => $canViewSalary ? ($payroll['deductions_detail'] ?? []) : null,
                 ];
             })
             ->values();
@@ -464,8 +524,12 @@ class SpaPayrollController extends Controller
                 'run_date' => $payrollRun->run_date?->toDateString(),
                 'period_start' => $payrollRun->payPeriod?->period_start?->toDateString(),
                 'period_end' => $payrollRun->payPeriod?->period_end?->toDateString(),
-                'total_gross' => round((float) $lines->sum('gross_pay'), 2),
-                'total_net' => round((float) $lines->sum('net_pay'), 2),
+                'total_gross' => $this->canViewPayrollSalary($request)
+                    ? round((float) $lines->sum('gross_pay'), 2)
+                    : null,
+                'total_net' => $this->canViewPayrollSalary($request)
+                    ? round((float) $lines->sum('net_pay'), 2)
+                    : null,
                 'paid_at' => $payrollRun->paid_at?->toIso8601String(),
                 'payment_reference' => $payrollRun->payment_reference,
             ],

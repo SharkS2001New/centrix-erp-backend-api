@@ -7,6 +7,7 @@ use App\Models\CreditNote;
 use App\Models\CustomerInvoice;
 use App\Models\CustomerInvoicePayment;
 use App\Models\CustomerReturn;
+use App\Models\Expense;
 use App\Models\JournalEntry;
 use App\Models\KraResponse;
 use App\Models\Sale;
@@ -133,16 +134,39 @@ class SaleHardDeleteService
         // returning the same rows — a sale's journal entries always carry the sale's
         // organization_id. Legacy rows with a null organization_id are rare; when the
         // sale itself has no organization we fall back to the unscoped lookup.
+        $serviceExpenseIds = Expense::withTrashed()
+            ->where('service_sale_id', $saleId)
+            ->pluck('id')
+            ->all();
+
         $entryIds = JournalEntry::query()
             ->where('reference_type', 'sale')
             ->where('reference_id', $saleId)
             ->when($organizationId !== null, fn ($q) => $q->where('organization_id', $organizationId))
             ->pluck('id')
             ->all();
+        if ($serviceExpenseIds !== []) {
+            $entryIds = array_merge(
+                $entryIds,
+                JournalEntry::query()
+                    ->where('reference_type', 'like', 'service_sale_expense_v%')
+                    ->whereIn('reference_id', $serviceExpenseIds)
+                    ->when($organizationId !== null, fn ($q) => $q->where('organization_id', $organizationId))
+                    ->pluck('id')
+                    ->all(),
+            );
+        }
 
         if ($entryIds === []) {
             return;
         }
+
+        $reversalIds = JournalEntry::query()
+            ->where('reference_type', 'journal_reversal')
+            ->whereIn('reference_id', $entryIds)
+            ->pluck('id')
+            ->all();
+        $entryIds = array_values(array_unique([...$entryIds, ...$reversalIds]));
 
         if (Schema::hasTable('journal_entry_lines')) {
             DB::table('journal_entry_lines')->whereIn('journal_entry_id', $entryIds)->delete();

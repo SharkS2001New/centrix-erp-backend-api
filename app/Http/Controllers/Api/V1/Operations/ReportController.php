@@ -1939,6 +1939,45 @@ class ReportController extends Controller
         $equity = (float) ($agg->equity_collected ?? 0);
         $kcb = (float) ($agg->kcb_collected ?? 0);
         $bank = $equity + $kcb;
+        $spaDepositsApplied = 0.0;
+        if (SchemaProbe::hasTable('spa_deposit_transactions')) {
+            $spaDepositsAppliedQuery = DB::table('spa_deposit_transactions as sdt')
+                ->join('sales as s', 's.id', '=', 'sdt.sale_id')
+                ->where('sdt.transaction_type', 'applied')
+                ->whereIn('s.status', $metricStatuses)
+                ->where('s.archived', 0)
+                ->when($cashierId, fn ($query) => $query->where('s.cashier_id', $cashierId))
+                ->when($floatSessionId, fn ($query) => $query->where('s.float_session_id', $floatSessionId));
+            $tillMetrics->applyOrdTtlSalesFilter($spaDepositsAppliedQuery, 's');
+            $this->applySalesTenantScope($spaDepositsAppliedQuery, $orgId, $branchId, 's');
+            EffectiveSaleDate::applyFromToDateFilter(
+                $spaDepositsAppliedQuery,
+                $periodStartDate,
+                $periodEndDate,
+                's',
+            );
+            $spaDepositsApplied = round((float) $spaDepositsAppliedQuery->sum('sdt.amount'), 2);
+        }
+        $spaDepositRows = collect();
+        if (SchemaProbe::hasTable('spa_deposit_transactions')) {
+            $spaDepositQuery = DB::table('spa_deposit_transactions as sdt')
+                ->leftJoin('payment_methods as pm', 'pm.id', '=', 'sdt.payment_method_id')
+                ->where('sdt.transaction_type', 'received')
+                ->whereBetween('sdt.created_at', [$periodStart, $periodEnd])
+                ->when($orgId, fn ($query) => $query->where('sdt.organization_id', $orgId))
+                ->when($branchId, fn ($query) => $query->where('sdt.branch_id', $branchId))
+                ->when($cashierId, fn ($query) => $query->where('sdt.created_by', $cashierId))
+                ->when($floatSessionId, fn ($query) => $query->whereRaw('1 = 0'))
+                ->selectRaw('sdt.payment_method_id, COALESCE(pm.method_name, "Other") as method, SUM(sdt.amount) as amount')
+                ->groupBy('sdt.payment_method_id', 'pm.method_name')
+                ->get();
+            $spaDepositRows = $spaDepositQuery->map(fn ($row) => [
+                'payment_method_id' => $row->payment_method_id ? (int) $row->payment_method_id : null,
+                'method' => (string) $row->method,
+                'amount' => round((float) $row->amount, 2),
+            ])->values();
+        }
+        $spaDepositsReceived = round((float) $spaDepositRows->sum('amount'), 2);
 
         // sale_date is validated as |date (not a strict format), so a caller may pass a
         // value carrying a time or non-canonical form. Equality on the DATE column is only
@@ -2022,10 +2061,29 @@ class ReportController extends Controller
         $tillMetrics->applyOrdTtlSalesFilter($salesBySessionSub);
         $this->applySalesTenantScope($salesBySessionSub, $orgId, $branchId);
         EffectiveSaleDate::applyFromToDateFilter($salesBySessionSub, $periodStartDate, $periodEndDate);
+        $spaDepositAppliedBySale = null;
+        if (SchemaProbe::hasTable('spa_deposit_transactions')) {
+            $spaDepositAppliedBySale = DB::table('spa_deposit_transactions')
+                ->where('transaction_type', 'applied')
+                ->whereNotNull('sale_id')
+                ->select('sale_id')
+                ->selectRaw('COALESCE(SUM(amount), 0) as amount')
+                ->groupBy('sale_id');
+            $salesBySessionSub->leftJoinSub(
+                $spaDepositAppliedBySale,
+                'spa_deposit_applied',
+                'spa_deposit_applied.sale_id',
+                '=',
+                'sales.id',
+            );
+        }
         $salesBySessionSub = $salesBySessionSub
             ->select('float_session_id')
             ->selectRaw('COUNT(*) as txn_count')
             ->selectRaw('COALESCE(SUM(order_total), 0) as gross')
+            ->selectRaw($spaDepositAppliedBySale === null
+                ? '0 as spa_deposit_applied'
+                : 'COALESCE(SUM(spa_deposit_applied.amount), 0) as spa_deposit_applied')
             ->selectRaw('COALESCE(SUM(total_vat), 0) as total_vat')
             ->selectRaw('COALESCE(SUM(cash), 0) as cash_collected')
             ->selectRaw('COALESCE(SUM(mpesa_amount), 0) as mpesa_collected')
@@ -2087,6 +2145,7 @@ class ReportController extends Controller
                 'tfs.cashier_id',
                 DB::raw('COALESCE(NULLIF(TRIM(u.full_name), ""), u.username) as cashier'),
                 DB::raw('COALESCE(s.gross, 0) as gross_sales'),
+                DB::raw('COALESCE(s.spa_deposit_applied, 0) as spa_deposit_applied'),
                 DB::raw('COALESCE(s.total_vat, 0) as total_vat'),
                 DB::raw('COALESCE(s.txn_count, 0) as transactions'),
                 DB::raw('COALESCE(s.cash_collected, 0) as cash_collected'),
@@ -2108,6 +2167,7 @@ class ReportController extends Controller
                 ]]);
                 $openingFloat = round((float) ($row->opening_float ?? 0), 2);
                 $grossSales = round((float) ($row->gross_sales ?? 0), 2);
+                $spaDepositApplied = round((float) ($row->spa_deposit_applied ?? 0), 2);
                 $paidDebtors = round((float) ($row->paid_debtors ?? 0), 2);
                 $sessionExpenses = round((float) ($row->session_expenses ?? 0), 2);
                 $cashIn = round((float) ($movements['in'] ?? 0), 2);
@@ -2119,7 +2179,7 @@ class ReportController extends Controller
                 $bankCollected = round((float) ($row->bank_collected ?? 0), 2);
                 // Legacy netsales = ORDTTL + DBTTL + FLOATTTL − EXPTTL
                 $expected = $tillMetrics->expectedClosing(
-                    $grossSales,
+                    max(0, $grossSales - $spaDepositApplied),
                     $paidDebtors,
                     $openingFloat,
                     $sessionExpenses,
@@ -2132,7 +2192,9 @@ class ReportController extends Controller
                 $closingAmount = $row->closing_amount !== null
                     ? round((float) $row->closing_amount, 2)
                     : null;
-                $varianceBase = $storedExpected ?? $expected;
+                $varianceBase = $storedExpected !== null
+                    ? max(0, $storedExpected - $spaDepositApplied)
+                    : $expected;
                 $variance = $closingAmount !== null
                     ? round($closingAmount - $varianceBase, 2)
                     : null;
@@ -2515,7 +2577,7 @@ class ReportController extends Controller
 
         // Legacy netsales = ORDTTL + DBTTL + FLOATTTL − EXPTTL (± cash movements).
         $expectedNetSales = $tillMetrics->expectedClosing(
-            $netSales,
+            max(0, $netSales - $spaDepositsApplied),
             $paidDebtors,
             $openingFloat,
             $totalExpenses,
@@ -2591,6 +2653,7 @@ class ReportController extends Controller
                 'total_discounts' => $totalDiscounts,
                 'total_refunds' => $refunds,
                 'net_sales' => $netSales,
+                'spa_deposits_applied' => $spaDepositsApplied,
                 'net_sales_ex_vat' => $netSalesExVat,
                 'total_vat' => $totalVat,
                 'cogs' => round($cogs, 2),
@@ -2620,6 +2683,12 @@ class ReportController extends Controller
                 // Kept for older clients; prefer equity + kcb in UI.
                 'bank' => round($bank, 2),
                 'card' => 0,
+            ],
+            'spa_deposit_receipts' => [
+                'received_amount' => $spaDepositsReceived,
+                'applied_amount' => $spaDepositsApplied,
+                'by_method' => $spaDepositRows,
+                'is_deferred_revenue' => true,
             ],
             'tills' => $tillRows,
             'sessions' => $sessions,
@@ -4308,6 +4377,18 @@ class ReportController extends Controller
             ? DB::table('customer_account_credit_transactions')
                 ->where('customer_num', $customerNum)
                 ->when($orgId, fn ($q) => $q->where('organization_id', $orgId))
+                ->when(
+                    SchemaProbe::hasColumn('customer_account_credit_transactions', 'source_type'),
+                    fn ($q) => $q->where(function ($scope) {
+                        $scope->whereNull('source_type')
+                            ->orWhere('source_type', '!=', 'spa_deposit');
+                    })->whereNotIn(
+                        'source_transaction_id',
+                        DB::table('customer_account_credit_transactions')
+                            ->where('source_type', 'spa_deposit')
+                            ->select('id'),
+                    ),
+                )
                 ->whereDate('transaction_date', '>=', $fromDate)
                 ->whereDate('transaction_date', '<=', $toDate)
                 ->orderBy('transaction_date')
@@ -4540,6 +4621,18 @@ class ReportController extends Controller
             $accountCredits = DB::table('customer_account_credit_transactions')
                 ->where('customer_num', $customerNum)
                 ->when($orgId, fn ($q) => $q->where('organization_id', $orgId))
+                ->when(
+                    SchemaProbe::hasColumn('customer_account_credit_transactions', 'source_type'),
+                    fn ($q) => $q->where(function ($scope) {
+                        $scope->whereNull('source_type')
+                            ->orWhere('source_type', '!=', 'spa_deposit');
+                    })->whereNotIn(
+                        'source_transaction_id',
+                        DB::table('customer_account_credit_transactions')
+                            ->where('source_type', 'spa_deposit')
+                            ->select('id'),
+                    ),
+                )
                 ->whereDate('transaction_date', '<', $fromDate)
                 ->selectRaw("
                     COALESCE(SUM(CASE WHEN transaction_type = 'received' THEN amount ELSE 0 END), 0) as received,

@@ -227,6 +227,13 @@ return [
         'children' => [],
     ],
 
+    'service_sales' => [
+        'label' => 'Services & Labour',
+        'nav_group' => 'Sales',
+        'kind' => 'domain',
+        'children' => [],
+    ],
+
     'driving' => [
         'label' => 'Driving School',
         'nav_group' => 'Driving School',

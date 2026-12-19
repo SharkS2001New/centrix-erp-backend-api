@@ -98,7 +98,7 @@ return [
                 'Sports & outdoor',
                 'Baby & kids',
             ],
-            'application_ids' => ['pos', 'backoffice', 'accounting', 'hr', 'admin'],
+            'application_ids' => ['pos', 'backoffice', 'accounting', 'hr', 'admin', 'services_labour'],
             'modules' => array_merge($allModulesFalse, [
                 'sales' => true,
                 'sales.backend' => true,
@@ -121,7 +121,7 @@ return [
             'business_types' => [
                 'Wholesale shop',
             ],
-            'application_ids' => ['pos', 'backoffice', 'distribution', 'accounting', 'hr', 'admin'],
+            'application_ids' => ['pos', 'backoffice', 'distribution', 'accounting', 'hr', 'admin', 'services_labour'],
             'modules' => array_merge($allModulesFalse, [
                 'sales' => true,
                 'sales.backend' => true,
@@ -149,7 +149,7 @@ return [
             'label' => 'Supermarket (POS retail)',
             'industry' => 'commerce',
             'business_types' => ['Supermarket'],
-            'application_ids' => ['pos', 'backoffice', 'accounting', 'hr', 'admin'],
+            'application_ids' => ['pos', 'backoffice', 'accounting', 'hr', 'admin', 'services_labour'],
             'modules' => array_merge($allModulesFalse, [
                 'sales' => true,
                 'sales.backend' => true,
@@ -177,7 +177,7 @@ return [
             'industry' => 'commerce',
             'business_types' => [],
             // Blank slate within Retail & Distribution only (no hospitality apps).
-            'application_ids' => ['pos', 'backoffice', 'distribution', 'accounting', 'hr', 'admin'],
+            'application_ids' => ['pos', 'backoffice', 'distribution', 'accounting', 'hr', 'admin', 'services_labour'],
             'modules' => $allModulesFalse,
             'default_channels' => ['backend'],
         ],
@@ -185,7 +185,7 @@ return [
             'label' => 'Distribution / warehouse',
             'industry' => 'commerce',
             'business_types' => ['Distribution', 'Warehouse'],
-            'application_ids' => ['pos', 'backoffice', 'distribution', 'accounting', 'hr', 'admin'],
+            'application_ids' => ['pos', 'backoffice', 'distribution', 'accounting', 'hr', 'admin', 'services_labour'],
             'modules' => array_merge($allModulesFalse, [
                 'sales' => true,
                 'sales.backend' => true,
@@ -250,7 +250,7 @@ return [
             'industry' => 'spa',
             'business_types' => ['SPA / Salon / Kinyozi', 'Barbershop', 'Nail Art Shop'],
             // Spa, salon, nail art, and kinyozi share one workspace with admin and staff payroll.
-            'application_ids' => ['spa'],
+            'application_ids' => ['spa', 'services_labour'],
             'modules' => array_merge($allModulesFalse, [
                 'spa' => true,
                 'hr_payroll' => true,

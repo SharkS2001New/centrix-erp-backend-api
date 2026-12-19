@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\V1\Operations\Concerns\HandlesInventory;
 use App\Models\LoyaltyCard;
 use App\Models\MpesaIncomingPayment;
 use App\Models\Organization;
+use App\Models\ProductServiceComponent;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\User;
@@ -290,44 +291,128 @@ class CheckoutFinalizationService
                 return;
             }
 
+            $componentsByService = ProductServiceComponent::query()
+                ->where('organization_id', $user->organization_id)
+                ->whereIn('service_product_code', $items->pluck('product_code')->unique()->all())
+                ->with('component')
+                ->get()
+                ->groupBy('service_product_code');
+
             foreach ($items as $item) {
                 $product = $this->orgProduct((int) $user->organization_id, (string) $item->product_code);
-                if ($product && ! $product->manage_stock) {
+                if (! $product?->is_service) {
+                    if ($product && ! $product->manage_stock) {
+                        continue;
+                    }
+                    $location = $product
+                        ? $this->resolveSaleLineStockLocation(
+                            (string) $sale->channel,
+                            $inventorySettings,
+                            $salesSettings,
+                            $product,
+                            (bool) $item->on_wholesale_retail,
+                        )
+                        : $this->saleLineStockLocation(
+                            (string) $sale->channel,
+                            $inventorySettings,
+                            $salesSettings,
+                            (bool) $item->on_wholesale_retail,
+                        );
+
+                    $unitCost = max(0, (float) ($product?->last_cost_price ?? 0));
+                    app(\App\Services\Inventory\SerializedInventoryService::class)
+                        ->markSaleUnitSold($item, $sale, (int) $user->id);
+
+                    $this->postStockLedger([
+                        'branch_id' => $sale->branch_id,
+                        'product_code' => $item->product_code,
+                        'stock_location' => $location,
+                        'transaction_type' => $txnType,
+                        'reference_type' => 'sale',
+                        'reference_id' => $sale->id,
+                        'quantity_change' => -abs((float) $item->quantity),
+                        'serial_unit_ids' => $item->serial_unit_id !== null
+                            ? [(int) $item->serial_unit_id]
+                            : [],
+                        'unit_cost' => $unitCost > 0 ? $unitCost : null,
+                        'created_by' => $user->id,
+                    ], $allowBelowStock);
+                }
+
+                if (! $product?->is_service) {
                     continue;
                 }
-                $location = $product
-                    ? $this->resolveSaleLineStockLocation(
+                $componentRows = $componentsByService->get((string) $product->product_code, collect());
+                $usageByCode = [];
+                if (is_array($item->service_components_used)) {
+                    foreach ($item->service_components_used as $usage) {
+                        $code = strtolower(trim((string) ($usage['product_code'] ?? '')));
+                        $quantity = $usage['quantity'] ?? null;
+                        if (
+                            $code === ''
+                            || array_key_exists($code, $usageByCode)
+                            || ! is_numeric($quantity)
+                            || ! is_finite((float) $quantity)
+                            || (float) $quantity < 0
+                        ) {
+                            throw new \RuntimeException(
+                                'Recorded service material usage no longer matches the configured service materials.',
+                            );
+                        }
+                        $usageByCode[$code] = (float) $quantity;
+                    }
+                } else {
+                    foreach ($componentRows as $componentRow) {
+                        $componentCode = strtolower(trim((string) $componentRow->component_product_code));
+                        $usageByCode[$componentCode] = (float) $componentRow->quantity;
+                    }
+                }
+
+                foreach ($usageByCode as $componentCode => $quantityPerService) {
+                    if ($quantityPerService <= 0) {
+                        continue;
+                    }
+
+                    $component = \App\Models\Product::query()
+                        ->where('organization_id', (int) $user->organization_id)
+                        ->whereRaw('LOWER(product_code) = ?', [$componentCode])
+                        ->first();
+                    if (
+                        ! $component
+                        || $component->deleted_at !== null
+                        || ! $component->manage_stock
+                        || $component->is_service
+                    ) {
+                        throw new \RuntimeException(
+                            "Service material {$componentCode} is no longer an active stock-managed product.",
+                        );
+                    }
+                    if ($component->branch_id !== null
+                        && (int) $component->branch_id !== (int) $sale->branch_id) {
+                        throw new \RuntimeException(
+                            "Service material {$component->product_code} is not available at the sale branch.",
+                        );
+                    }
+
+                    $componentLocation = $this->resolveSaleLineStockLocation(
                         (string) $sale->channel,
                         $inventorySettings,
                         $salesSettings,
-                        $product,
-                        (bool) $item->on_wholesale_retail,
-                    )
-                    : $this->saleLineStockLocation(
-                        (string) $sale->channel,
-                        $inventorySettings,
-                        $salesSettings,
+                        $component,
                         (bool) $item->on_wholesale_retail,
                     );
-
-                $unitCost = max(0, (float) ($product?->last_cost_price ?? 0));
-                app(\App\Services\Inventory\SerializedInventoryService::class)
-                    ->markSaleUnitSold($item, $sale, (int) $user->id);
-
-                $this->postStockLedger([
-                    'branch_id' => $sale->branch_id,
-                    'product_code' => $item->product_code,
-                    'stock_location' => $location,
-                    'transaction_type' => $txnType,
-                    'reference_type' => 'sale',
-                    'reference_id' => $sale->id,
-                    'quantity_change' => -abs((float) $item->quantity),
-                    'serial_unit_ids' => $item->serial_unit_id !== null
-                        ? [(int) $item->serial_unit_id]
-                        : [],
-                    'unit_cost' => $unitCost > 0 ? $unitCost : null,
-                    'created_by' => $user->id,
-                ], $allowBelowStock);
+                    $this->postStockLedger([
+                        'branch_id' => $sale->branch_id,
+                        'product_code' => $component->product_code,
+                        'stock_location' => $componentLocation,
+                        'transaction_type' => $txnType,
+                        'reference_type' => 'sale',
+                        'reference_id' => $sale->id,
+                        'quantity_change' => -abs($quantityPerService * (float) $item->quantity),
+                        'unit_cost' => max(0, (float) ($component->last_cost_price ?? 0)) ?: null,
+                        'created_by' => $user->id,
+                    ], $allowBelowStock);
+                }
             }
 
             $locked->update(['stock_balanced' => 1]);

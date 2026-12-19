@@ -331,8 +331,10 @@ CREATE TABLE products (
     supplier_id             INT,
     sell_on_retail          TINYINT       DEFAULT 0,
     sell_by_amount          BOOLEAN       NOT NULL DEFAULT FALSE,
+    is_service              BOOLEAN       NOT NULL DEFAULT FALSE,
     sell_by_amount_quantity DECIMAL(18,4) NULL,
     sell_by_amount_price    DECIMAL(12,2) NULL,
+    extra_attributes        JSON          NULL,
     manage_stock            BOOLEAN       NOT NULL DEFAULT TRUE,
     track_imei              BOOLEAN       NOT NULL DEFAULT FALSE,
     vat_id                  INT           NOT NULL,
@@ -361,6 +363,25 @@ CREATE TABLE products (
     INDEX idx_products_org_branch (organization_id, branch_id),
     INDEX products_org_style_code_idx (organization_id, style_code),
     INDEX products_org_size_label_idx (organization_id, size_label)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE product_attribute_definitions (
+    id              BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    organization_id INT           NOT NULL,
+    branch_id       INT           NOT NULL,
+    attribute_key   VARCHAR(48)   NOT NULL,
+    label           VARCHAR(64)   NOT NULL,
+    value_type      VARCHAR(16)   NOT NULL DEFAULT 'text',
+    enabled         BOOLEAN       NOT NULL DEFAULT TRUE,
+    sort_order      SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    created_at      TIMESTAMP     NULL,
+    updated_at      TIMESTAMP     NULL,
+    FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
+    FOREIGN KEY (branch_id) REFERENCES branches(id) ON DELETE CASCADE,
+    UNIQUE KEY product_attribute_definition_org_branch_key_unique
+        (organization_id, branch_id, attribute_key),
+    INDEX product_attribute_definition_branch_enabled_order_idx
+        (organization_id, branch_id, enabled, sort_order)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 DROP TABLE IF EXISTS retail_package_settings;
@@ -886,6 +907,20 @@ CREATE TABLE sales (
     INDEX idx_payment_status (payment_status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+DROP TABLE IF EXISTS product_service_components;
+CREATE TABLE product_service_components (
+    id                      BIGINT        PRIMARY KEY AUTO_INCREMENT,
+    organization_id         INT           NOT NULL,
+    service_product_code    VARCHAR(200)  NOT NULL,
+    component_product_code  VARCHAR(200)  NOT NULL,
+    quantity                DECIMAL(18,4) NOT NULL,
+    created_at              TIMESTAMP     NULL,
+    updated_at              TIMESTAMP     NULL,
+    UNIQUE KEY uq_service_component_products (organization_id, service_product_code, component_product_code),
+    INDEX idx_service_components_service (organization_id, service_product_code),
+    INDEX idx_service_components_component (organization_id, component_product_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 DROP TABLE IF EXISTS sale_items;
 CREATE TABLE sale_items (
     id                  BIGINT        PRIMARY KEY AUTO_INCREMENT,
@@ -905,6 +940,9 @@ CREATE TABLE sale_items (
     mixture_group_id    VARCHAR(36)   NULL,
     mixture_group_label VARCHAR(500)  NULL,
     serial_unit_id      BIGINT        NULL,
+    service_laborer_employee_id INT   NULL,
+    service_components_used JSON      NULL,
+    service_expenses       JSON      NULL,
     created_at          DATE          DEFAULT (CURRENT_DATE),
     FOREIGN KEY (sale_id)       REFERENCES sales(id) ON DELETE CASCADE,
     UNIQUE KEY uq_sale_line (sale_id, line_no),
@@ -972,6 +1010,9 @@ CREATE TABLE cart_lines (
     mixture_group_id    VARCHAR(36)   NULL,
     mixture_group_label VARCHAR(500)  NULL,
     serial_unit_id      BIGINT        NULL,
+    service_laborer_employee_id INT   NULL,
+    service_components_used JSON      NULL,
+    service_expenses       JSON      NULL,
     FOREIGN KEY (cart_id) REFERENCES temporary_carts(id) ON DELETE CASCADE,
     INDEX idx_cart_id (cart_id),
     INDEX cart_lines_serial_unit_id_index (serial_unit_id),
@@ -991,6 +1032,7 @@ CREATE TABLE stock_reservations (
     reserved_by     INT           NOT NULL,
     expires_at      TIMESTAMP     NULL,
     released_at     TIMESTAMP     NULL,
+    reservation_purpose VARCHAR(32) NULL,
     created_at      TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (branch_id)     REFERENCES branches(id),
     FOREIGN KEY (cart_id)       REFERENCES temporary_carts(id) ON DELETE SET NULL,
@@ -1001,6 +1043,7 @@ CREATE TABLE stock_reservations (
     INDEX idx_cart_id (cart_id),
     INDEX idx_cart_line_id (cart_line_id),
     INDEX idx_sale_id (sale_id),
+    INDEX stock_reservations_sale_purpose_product (sale_id, reservation_purpose, product_code),
     INDEX idx_expires_at (expires_at),
     INDEX idx_stock_reservations_availability (branch_id, product_code, stock_location, released_at, expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -1281,13 +1324,16 @@ CREATE TABLE expenses (
     expense_group_id   INT           NOT NULL,
     float_session_id   BIGINT        NULL,
     description        VARCHAR(200),
-    expense_amount     DECIMAL(10,0),
+    expense_amount     DECIMAL(12,2),
     expense_date       DATE          NOT NULL,
     balance_due        VARCHAR(45),
     invoice_no         VARCHAR(45),
     receipt_image      MEDIUMBLOB,
     billable_status    INT           DEFAULT 1,
-    payment_method_id  INT           NOT NULL,
+    payment_method_id  INT           NULL,
+    service_sale_id    BIGINT        NULL,
+    service_line_no    INT           NULL,
+    service_journal_version INT      NULL,
     recorded_by        INT           NOT NULL,
     deleted_at         DATETIME,
     deleted_by         INT,
@@ -1297,10 +1343,12 @@ CREATE TABLE expenses (
     FOREIGN KEY (expense_group_id) REFERENCES expense_groups(id),
     FOREIGN KEY (float_session_id) REFERENCES till_float_sessions(id),
     FOREIGN KEY (payment_method_id) REFERENCES payment_methods(id),
+    FOREIGN KEY (service_sale_id) REFERENCES sales(id) ON DELETE CASCADE,
     FOREIGN KEY (recorded_by)      REFERENCES users(id),
     FOREIGN KEY (deleted_by)       REFERENCES users(id),
     INDEX idx_branch_id    (branch_id),
-    INDEX idx_expense_date (expense_date)
+    INDEX idx_expense_date (expense_date),
+    UNIQUE KEY uq_expenses_service_sale_line (service_sale_id, service_line_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ================================================================

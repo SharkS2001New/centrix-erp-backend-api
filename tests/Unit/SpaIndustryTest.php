@@ -32,10 +32,26 @@ class SpaIndustryTest extends TestCase
         );
     }
 
+    public function test_services_and_labour_is_one_platform_application(): void
+    {
+        $ids = array_column(app(ApplicationProvisioner::class)->optionsPayload(), 'id');
+        $this->assertContains('services_labour', $ids);
+
+        $modules = app(ApplicationProvisioner::class)->enabledModulesFromApplications([
+            'services_labour' => true,
+        ]);
+        $this->assertTrue($modules['service_sales'] ?? false);
+
+        $modules = app(ApplicationProvisioner::class)->enabledModulesFromApplications([
+            'services_labour' => false,
+        ]);
+        $this->assertFalse($modules['service_sales'] ?? false);
+    }
+
     public function test_spa_setup_enables_admin_and_payroll_without_retail_or_hotel_tills(): void
     {
         $profile = config('erp.profiles.spa_kinyozi');
-        $this->assertSame(['spa'], $profile['application_ids']);
+        $this->assertSame(['spa', 'services_labour'], $profile['application_ids']);
 
         $modules = $profile['modules'];
         $apps = app(ApplicationProvisioner::class)->applicationsFromProfileModules($modules);

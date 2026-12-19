@@ -307,7 +307,7 @@ class OrderWorkflowController extends Controller
 
             $sale = DB::transaction(function () use ($sale, $user, $gate, $workflow, $toStatus, $updates): Sale {
                 if ($gate->shouldDeductStockOnWorkflowTransition($workflow, $toStatus, (string) $sale->channel) && ! $sale->stock_balanced) {
-                    $this->deductSaleStockIfNeeded($sale, $user);
+                    $this->deductSaleStockIfNeeded($sale, $user, $gate);
                 } elseif ($gate->shouldReserveStockOnTransition($workflow, $toStatus, (string) $sale->channel) && ! $sale->stock_balanced) {
                     $this->syncSaleStockReservations($sale, $user, $gate);
                 }
@@ -334,7 +334,7 @@ class OrderWorkflowController extends Controller
             ];
 
             if ($gate->shouldDeductStockOnWorkflowTransition($workflow, $toStatus, (string) $sale->channel) && ! $sale->stock_balanced) {
-                $this->deductSaleStockIfNeeded($sale, $user);
+                $this->deductSaleStockIfNeeded($sale, $user, $gate);
             } elseif ($gate->shouldReserveStockOnTransition($workflow, $toStatus, (string) $sale->channel) && ! $sale->stock_balanced) {
                 $this->reserveSaleStockIfNeeded($sale, $user, $gate);
             }
@@ -493,54 +493,14 @@ class OrderWorkflowController extends Controller
         return $query->orderBy('id')->first();
     }
 
-    protected function deductSaleStockIfNeeded(Sale $sale, User $user): void
+    protected function deductSaleStockIfNeeded(Sale $sale, User $user, CapabilityGate $gate): void
     {
         if ($sale->stock_balanced) {
             return;
         }
 
-        $inventorySettings = $this->erp->gateForUser($user)->moduleSettings('inventory');
-        $salesSettings = $this->erp->gateForUser($user)->moduleSettings('sales');
-        $txnType = $this->saleTransactionType($sale->channel);
-        $allowBelowStock = $this->organizationAllowsBelowStock($user->organization_id);
-
-        foreach ($sale->items ?? SaleItem::where('sale_id', $sale->id)->get() as $item) {
-            $product = $this->orgProduct((int) $user->organization_id, (string) $item->product_code);
-            if ($product && ! $product->manage_stock) {
-                continue;
-            }
-            $location = $product
-                ? $this->resolveSaleLineStockLocation(
-                    (string) $sale->channel,
-                    $inventorySettings,
-                    $salesSettings,
-                    $product,
-                    (bool) $item->on_wholesale_retail,
-                )
-                : $this->saleLineStockLocation(
-                    (string) $sale->channel,
-                    $inventorySettings,
-                    $salesSettings,
-                    (bool) $item->on_wholesale_retail,
-                );
-
-            $unitCost = max(0, (float) ($product?->last_cost_price ?? 0));
-
-            $this->postStockLedger([
-                'branch_id' => $sale->branch_id,
-                'product_code' => $item->product_code,
-                'stock_location' => $location,
-                'transaction_type' => $txnType,
-                'reference_type' => 'sale',
-                'reference_id' => $sale->id,
-                'quantity_change' => -abs((float) $item->quantity),
-                'unit_cost' => $unitCost > 0 ? $unitCost : null,
-                'created_by' => $user->id,
-            ], $allowBelowStock);
-        }
-
-        $sale->update(['stock_balanced' => 1]);
-        $this->releaseSaleReservations((int) $sale->id);
+        app(\App\Services\Sales\CheckoutFinalizationService::class)
+            ->deductSaleStock($sale, $user, $gate);
     }
 
     protected function humanStatusLabel(string $status): string

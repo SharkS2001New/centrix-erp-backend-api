@@ -255,6 +255,11 @@ class CapabilityGate
             && $this->organization->enabled_modules !== [];
     }
 
+    public function serviceSalesEnabled(): bool
+    {
+        return $this->enabled('service_sales');
+    }
+
     /** @return array<string, bool> */
     public function allModules(): array
     {
@@ -1093,6 +1098,7 @@ class CapabilityGate
             'platform_advanced_data_import_enabled' => $this->advancedDataImportPlatformEnabled(),
             'platform_tab_workspace_enabled' => $this->tabWorkspacePlatformEnabled(),
             'advanced_data_import_pages' => $this->advancedDataImportPagesEnabled(),
+            'service_sales_enabled' => $this->serviceSalesEnabled(),
             'modules' => $this->allModules(),
             'channels' => $this->allowedChannels(),
             'allowed_login_channels' => $this->allowedLoginChannels(),

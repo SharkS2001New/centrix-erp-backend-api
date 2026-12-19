@@ -13,6 +13,7 @@ use App\Models\Vat;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Catalog\CatalogPricingBroadcastService;
 use App\Services\Catalog\ProductCatalogScopeService;
+use App\Services\Catalog\ProductAttributeService;
 use App\Services\Erp\ErpContext;
 use App\Services\Erp\IndustryRegistry;
 use App\Services\Inventory\BranchStockService;
@@ -48,6 +49,7 @@ class ProductController extends BaseResourceController
         protected OpeningStockService $openingStock,
         protected ErpContext $erp,
         protected SalesRepStockAllocationService $repStock,
+        protected ProductAttributeService $productAttributes,
     ) {}
 
     protected function modelClass(): string
@@ -84,6 +86,40 @@ class ProductController extends BaseResourceController
                 ? $product->branch?->branch_name
                 : null,
         ]);
+        $data['extra_attributes'] = $this->productAttributes->visibleProductValues($product, $request);
+        $data['extra_attribute_labels'] = $this->productAttributes->visibleLabels($product, $request);
+        if ($product->is_service) {
+            $product->loadMissing('serviceComponents.component');
+            $components = $product->serviceComponents;
+            if ($components->isEmpty()) {
+                $components = \Illuminate\Support\Facades\DB::table('product_service_components')
+                    ->where('organization_id', $product->organization_id)
+                    ->where('service_product_code', $product->product_code)
+                    ->orderBy('id')
+                    ->get()
+                    ->map(function ($row) use ($product) {
+                        $componentName = Product::query()
+                            ->where('organization_id', $product->organization_id)
+                            ->where('product_code', (string) $row->component_product_code)
+                            ->value('product_name');
+                        return [
+                            'product_code' => (string) $row->component_product_code,
+                            'product_name' => (string) ($componentName ?: $row->component_product_code),
+                            'quantity' => number_format((float) $row->quantity, 4, '.', ''),
+                        ];
+                    });
+                $data['service_components'] = $components->values()->all();
+            } else {
+                $data['service_components'] = $components
+                    ->map(static fn ($row): array => [
+                        'product_code' => (string) $row->component_product_code,
+                        'product_name' => (string) ($row->component?->product_name ?? $row->component_product_code),
+                        'quantity' => number_format((float) $row->quantity, 4, '.', ''),
+                    ])
+                    ->values()
+                    ->all();
+            }
+        }
         if (! $this->canManageProductCost($request)) {
             $data['last_cost_price'] = null;
         }
@@ -343,6 +379,11 @@ class ProductController extends BaseResourceController
                 ->where('category_id', $data['parent_category_id']));
         }
 
+        if ($request->has('is_service')) {
+            $request->validate(['is_service' => 'required|boolean']);
+            $query->where('products.is_service', $request->boolean('is_service'));
+        }
+
         if ($pricing = (string) $request->input('pricing', '')) {
             if ($pricing === 'retail') {
                 $query->where(function ($inner) {
@@ -487,6 +528,7 @@ class ProductController extends BaseResourceController
                 'products.last_selling_price',
                 'products.sell_on_retail',
                 'products.sell_by_amount',
+                'products.is_service',
                 'products.sell_by_amount_quantity',
                 'products.sell_by_amount_price',
                 'products.manage_stock',
@@ -504,6 +546,7 @@ class ProductController extends BaseResourceController
                 'products.reorder_point',
                 'products.low_stock_alert_enabled',
                 'products.product_weight',
+                'products.extra_attributes',
                 'products.shelf_location',
                 'products.stock_in_shop',
                 'products.stock_in_store',
@@ -942,6 +985,11 @@ class ProductController extends BaseResourceController
         $rules['unit_price'] = 'nullable|numeric|min:0';
         $rules['intermediary_wholesale_price'] = $this->intermediaryWholesalePriceRules($request);
         $rules['sell_by_amount'] = 'sometimes|boolean';
+        $rules['is_service'] = 'sometimes|boolean';
+        $rules['service_components'] = 'sometimes|array';
+        $rules['service_components.*.product_code'] = 'required|string|max:200|distinct';
+        $rules['service_components.*.quantity'] = 'required|numeric|gt:0';
+        $rules['extra_attributes'] = 'sometimes|array|max:12';
         $rules['manage_stock'] = 'sometimes|boolean';
         $rules['track_imei'] = 'sometimes|boolean';
         $rules['track_batch_expiry'] = 'sometimes|boolean';
@@ -989,9 +1037,20 @@ class ProductController extends BaseResourceController
         $data = $this->filterProductWriteData($request, $data);
         $this->assertSellByAmountConfiguration($data);
         $data = $this->normalizeSellByAmountSellingPrice($data);
+        $serviceComponents = $data['service_components'] ?? null;
+        unset($data['service_components']);
+        if ((bool) ($data['is_service'] ?? false)) {
+            if (! $this->erp->gateForUser($request->user())->serviceSalesEnabled()) {
+                throw ValidationException::withMessages([
+                    'is_service' => ['Services and labourer sales are not enabled for this organization.'],
+                ]);
+            }
+            $data['manage_stock'] = false;
+        }
         $amountEnabled = (bool) ($data['sell_by_amount'] ?? false);
-        $data['manage_stock'] = ! $amountEnabled
-            || (bool) ($data['manage_stock'] ?? false);
+        $data['manage_stock'] = (bool) ($data['is_service'] ?? false)
+            ? false
+            : (! $amountEnabled || (bool) ($data['manage_stock'] ?? false));
         $data['track_imei'] = (bool) ($data['track_imei'] ?? false);
         if ($data['track_imei'] && ! $this->serializedInventoryEnabledForRequest($request)) {
             throw ValidationException::withMessages([
@@ -1016,6 +1075,15 @@ class ProductController extends BaseResourceController
         if ($request->user()) {
             $data['created_by'] = $request->user()->id;
             $data = $this->catalogScope->normalizeWriteData($request->user(), $data, request: $request);
+        }
+        if (array_key_exists('extra_attributes', $data)) {
+            $data['extra_attributes'] = $this->productAttributes->mergeProductValues(
+                (int) $data['organization_id'],
+                (int) $data['branch_id'],
+                $data['extra_attributes'],
+                null,
+                $request,
+            );
         }
 
         $this->assertProductCodeAvailableForCreate($data);
@@ -1057,8 +1125,11 @@ class ProductController extends BaseResourceController
         $user = $request->user();
 
         try {
-            $model = DB::transaction(function () use ($data, $openingStock, $user) {
+            $model = DB::transaction(function () use ($data, $openingStock, $user, $serviceComponents) {
                 $model = Product::create($data);
+                if ($serviceComponents !== null) {
+                    $this->syncServiceComponents($model, $serviceComponents);
+                }
 
                 if ($openingStock !== null) {
                     if (! $user) {
@@ -1094,7 +1165,10 @@ class ProductController extends BaseResourceController
             throw $e;
         }
 
-        return response()->json($this->presentProduct($model->load('branch:id,branch_code,branch_name'), $request), 201);
+        return response()->json($this->presentProduct(
+            $model->load(['branch:id,branch_code,branch_name', 'serviceComponents.component']),
+            $request,
+        ), 201);
     }
 
     public function show(Request $request, string $id)
@@ -1102,7 +1176,10 @@ class ProductController extends BaseResourceController
         $product = $this->resolveProductForRequest($request, $id);
         $this->assertAssignedProductVisible($request, $product);
 
-        return response()->json($this->presentProduct($product->load('branch:id,branch_code,branch_name'), $request));
+        return response()->json($this->presentProduct(
+            $product->load(['branch:id,branch_code,branch_name', 'serviceComponents.component']),
+            $request,
+        ));
     }
 
     public function update(Request $request, string $id)
@@ -1121,6 +1198,11 @@ class ProductController extends BaseResourceController
         $rules['unit_price'] = 'sometimes|nullable|numeric|min:0';
         $rules['intermediary_wholesale_price'] = $this->intermediaryWholesalePriceRules($request);
         $rules['sell_by_amount'] = 'sometimes|boolean';
+        $rules['is_service'] = 'sometimes|boolean';
+        $rules['service_components'] = 'sometimes|array';
+        $rules['service_components.*.product_code'] = 'required|string|max:200|distinct';
+        $rules['service_components.*.quantity'] = 'required|numeric|gt:0';
+        $rules['extra_attributes'] = 'sometimes|array|max:12';
         $rules['manage_stock'] = 'sometimes|boolean';
         $rules['track_imei'] = 'sometimes|boolean';
         $rules['track_batch_expiry'] = 'sometimes|boolean';
@@ -1153,10 +1235,31 @@ class ProductController extends BaseResourceController
         $data = $this->filterProductWriteData($request, $data);
         $this->assertSellByAmountConfiguration($data, $model);
         $data = $this->normalizeSellByAmountSellingPrice($data, $model);
+        $serviceComponents = $data['service_components'] ?? null;
+        unset($data['service_components']);
+        $willBeService = array_key_exists('is_service', $data)
+            ? (bool) $data['is_service']
+            : (bool) $model->is_service;
+        if ($willBeService && ! (bool) $model->is_service
+            && ! $this->erp->gateForUser($request->user())->serviceSalesEnabled()) {
+            throw ValidationException::withMessages([
+                'is_service' => ['Services and labourer sales are not enabled for this organization.'],
+            ]);
+        }
+        if (! $willBeService && $model->serviceComponents()->exists() && $serviceComponents === null) {
+            throw ValidationException::withMessages([
+                'service_components' => ['Remove the configured service materials before changing this to a product.'],
+            ]);
+        }
+        if ($willBeService) {
+            $data['manage_stock'] = false;
+        }
         $amountEnabled = array_key_exists('sell_by_amount', $data)
             ? (bool) $data['sell_by_amount']
             : (bool) $model->sell_by_amount;
-        if (! $amountEnabled) {
+        if ($willBeService) {
+            $data['manage_stock'] = false;
+        } elseif (! $amountEnabled) {
             $data['manage_stock'] = true;
         } elseif (! array_key_exists('manage_stock', $data)) {
             $data['manage_stock'] = (bool) $model->manage_stock;
@@ -1171,12 +1274,24 @@ class ProductController extends BaseResourceController
             $data['updated_by'] = $request->user()->id;
             $data = $this->catalogScope->normalizeWriteData($request->user(), $data, $model, $request);
         }
+        if (array_key_exists('extra_attributes', $data)) {
+            $data['extra_attributes'] = $this->productAttributes->mergeProductValues(
+                (int) $model->organization_id,
+                (int) ($data['branch_id'] ?? $model->branch_id),
+                $data['extra_attributes'],
+                is_array($model->extra_attributes) ? $model->extra_attributes : [],
+                $request,
+            );
+        }
 
         unset($data['stock_in_shop'], $data['stock_in_store']);
 
         $wasManagingStock = (bool) $model->manage_stock;
-        DB::transaction(function () use ($model, $data, $wasManagingStock): void {
+        DB::transaction(function () use ($model, $data, $wasManagingStock, $serviceComponents): void {
             $this->withPhysicalProductKey($model, fn () => $model->update($data));
+            if ($serviceComponents !== null) {
+                $this->syncServiceComponents($model, $serviceComponents);
+            }
             if ($wasManagingStock && ! (bool) ($data['manage_stock'] ?? $model->manage_stock)) {
                 StockReservation::query()
                     ->where('organization_id', $model->organization_id)
@@ -1212,7 +1327,10 @@ class ProductController extends BaseResourceController
             );
         }
 
-        return response()->json($this->presentProduct($model->load('branch:id,branch_code,branch_name'), $request));
+        return response()->json($this->presentProduct(
+            $model->load(['branch:id,branch_code,branch_name', 'serviceComponents.component']),
+            $request,
+        ));
     }
 
     protected function serializedInventoryEnabledForRequest(Request $request): bool
@@ -1685,7 +1803,7 @@ class ProductController extends BaseResourceController
     }
 
     /**
-     * Amount-based dispensing requires a liquid base unit.
+     * Amount-based selling can use any configured base unit.
      *
      * @param  array<string, mixed>  $data
      */
@@ -1700,9 +1818,9 @@ class ProductController extends BaseResourceController
 
         $unitId = array_key_exists('unit_id', $data) ? $data['unit_id'] : $existing?->unit_id;
         $uom = $unitId ? Uom::query()->find($unitId) : null;
-        if (! $uom || ! $uom->isLiquidMeasure()) {
+        if (! $uom) {
             throw ValidationException::withMessages([
-                'sell_by_amount' => ['Choose a liquid unit of measure.'],
+                'sell_by_amount' => ['Choose a unit of measure.'],
             ]);
         }
 
@@ -1722,6 +1840,67 @@ class ProductController extends BaseResourceController
             throw ValidationException::withMessages([
                 'sell_by_amount_price' => ['Enter a minimum sale amount greater than zero.'],
             ]);
+        }
+    }
+
+    /**
+     * @param  array<int, array{product_code: string, quantity: int|float|string}>  $components
+     */
+    protected function syncServiceComponents(Product $service, array $components): void
+    {
+        if (! $service->is_service && $components !== []) {
+            throw ValidationException::withMessages([
+                'service_components' => ['Only service products can have component materials.'],
+            ]);
+        }
+
+        $normalized = [];
+        $seen = [];
+        foreach ($components as $row) {
+            $code = trim((string) ($row['product_code'] ?? ''));
+            $key = mb_strtolower($code);
+            if ($code === '' || isset($seen[$key])) {
+                throw ValidationException::withMessages([
+                    'service_components' => ['Choose each component product only once.'],
+                ]);
+            }
+            $seen[$key] = true;
+
+            $component = Product::query()
+                ->where('organization_id', $service->organization_id)
+                ->where('product_code', $code)
+                ->first();
+            if (! $component || $component->is_service || ! $component->manage_stock) {
+                throw ValidationException::withMessages([
+                    'service_components' => ['Each material must be an active, stock-managed product in this organization.'],
+                ]);
+            }
+
+            $branchAllowed = $service->branch_id === null
+                ? $component->branch_id === null
+                : ($component->branch_id === null || (int) $component->branch_id === (int) $service->branch_id);
+            if (! $branchAllowed) {
+                throw ValidationException::withMessages([
+                    'service_components' => ['Component materials must be shared with the service or assigned to the same branch.'],
+                ]);
+            }
+
+            $normalized[] = [
+                'organization_id' => (int) $service->organization_id,
+                'service_product_code' => (string) $service->product_code,
+                'component_product_code' => (string) $component->product_code,
+                'quantity' => round((float) $row['quantity'], 4),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ];
+        }
+
+        DB::table('product_service_components')
+            ->where('organization_id', $service->organization_id)
+            ->where('service_product_code', $service->product_code)
+            ->delete();
+        if ($normalized !== []) {
+            DB::table('product_service_components')->insert($normalized);
         }
     }
 

@@ -617,7 +617,13 @@ class PayrollEarningsService
                 $query->whereNull('sales.status')
                     ->orWhereNotIn('sales.status', ['cancelled', 'void', 'voided']);
             })
-            ->get(['sale_items.product_code', 'sale_items.amount', 'sales.cashier_id', 'sales.fulfillment_meta']);
+            ->get([
+                'sale_items.product_code',
+                'sale_items.amount',
+                'sale_items.service_laborer_employee_id',
+                'sales.cashier_id',
+                'sales.fulfillment_meta',
+            ]);
 
         $total = 0.0;
         foreach ($lines as $line) {
@@ -633,9 +639,12 @@ class PayrollEarningsService
                 : (array) $line->fulfillment_meta;
             $metaStaff = (int) ($meta['spa']['staff_id'] ?? 0);
             $assigned = array_values(array_filter(array_map('intval', (array) ($service->staff_ids ?? []))));
-            $staffId = $metaStaff > 0
-                ? $metaStaff
-                : (count($assigned) === 1 ? $assigned[0] : null);
+            $lineStaff = (int) ($line->service_laborer_employee_id ?? 0);
+            $staffId = $lineStaff > 0
+                ? $lineStaff
+                : ($metaStaff > 0
+                    ? $metaStaff
+                    : (count($assigned) === 1 ? $assigned[0] : null));
             if ($staffId === null && (int) ($employee->user_id ?? 0) === (int) $line->cashier_id) {
                 $staffId = (int) $employee->id;
             }

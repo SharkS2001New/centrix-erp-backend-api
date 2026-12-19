@@ -60,6 +60,20 @@ class ProductCatalogExportMapperTest extends TestCase
         $this->assertSame('Fleece Jacket', $mapped[0]['product_name']);
     }
 
+    public function test_maps_extra_product_attributes_to_dynamic_export_columns(): void
+    {
+        $mapper = app(ProductCatalogExportMapper::class);
+        $mapped = $mapper->mapBatch([
+            [
+                'product_code' => 'PRD#ATTR',
+                'extra_attributes' => ['pv' => '120', 'batch_ref' => 'B-10'],
+            ],
+        ]);
+
+        $this->assertSame('120', $mapped[0]['extra:pv']);
+        $this->assertSame('B-10', $mapped[0]['extra:batch_ref']);
+    }
+
     public function test_prefers_available_stock_over_on_hand(): void
     {
         $mapper = app(ProductCatalogExportMapper::class);

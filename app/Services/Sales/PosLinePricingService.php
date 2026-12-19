@@ -124,6 +124,24 @@ class PosLinePricingService
             $priceBasis,
         );
 
+        if ($product->is_service) {
+            if ($clientUnitPricePerBase !== null && $clientUnitPricePerBase > 0) {
+                $gross = round($clientUnitPricePerBase * $baseQty, 2);
+                $amount = round(max(0, $gross - max(0, $discountGiven)), 2);
+
+                return [
+                    $entryQty > 0 ? round($gross / $entryQty, 4) : $clientUnitPricePerBase,
+                    $amount,
+                ];
+            }
+
+            if ($baseUnitPrice <= 0) {
+                throw ValidationException::withMessages([
+                    'unit_price' => ['Enter the agreed selling price for this service.'],
+                ]);
+            }
+        }
+
         if ($priceBasis === 'intermediary') {
             $perBase = $this->intermediaryPricePerBase($product);
             $fullUnits = ! $isRetailLine && ! $product->sell_by_amount

@@ -14,7 +14,13 @@ class CartLine extends Model
         'cart_id', 'product_code', 'product_name', 'unit_price', 'display_unit_price', 'quantity', 'uom',
         'product_vat', 'amount', 'discount_given', 'on_wholesale_retail', 'line_no', 'update_code',
         'mixture_group_id', 'mixture_group_label', 'serial_unit_id',
-        'retail_measure_level', 'price_basis',
+        'retail_measure_level', 'price_basis', 'service_laborer_employee_id',
+        'service_components_used', 'service_expenses',
+    ];
+
+    protected $casts = [
+        'service_components_used' => 'array',
+        'service_expenses' => 'array',
     ];
 
     public function cart()

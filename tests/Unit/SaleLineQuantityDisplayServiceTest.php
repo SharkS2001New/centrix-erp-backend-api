@@ -169,6 +169,26 @@ class SaleLineQuantityDisplayServiceTest extends TestCase
         $this->assertSame('900 ml', $service->formatLineQtyDisplay(0.9004, $product, true));
     }
 
+    public function test_amount_sale_quantity_uses_a_non_liquid_measurement_label(): void
+    {
+        $product = new Product([
+            'product_code' => 'STICKER-AREA',
+            'product_name' => 'Printed sticker',
+            'sell_by_amount' => true,
+        ]);
+        $product->setRelation('unit', new Uom([
+            'conversion_factor' => 1,
+            'full_name' => 'Square centimetre',
+            'measure_name' => 'cm2',
+            'small_packaging_label' => 'cm2',
+        ]));
+
+        $this->assertSame(
+            '200 cm2',
+            (new SaleLineQuantityDisplayService())->formatLineQtyDisplay(200, $product, true),
+        );
+    }
+
     public function test_amount_sale_display_unit_price_keeps_fractional_rates(): void
     {
         $product = new Product([
