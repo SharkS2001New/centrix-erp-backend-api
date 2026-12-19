@@ -91,7 +91,8 @@ class CapabilityGateApplicationOverridesTest extends TestCase
         ]);
         $legacyGate = app(CapabilityGate::class)->forOrganization($legacy);
 
-        $this->assertTrue($legacyGate->serviceSalesEnabled());
+        $this->assertFalse($legacyGate->serviceSalesEnabled());
+        $this->assertFalse($legacyGate->allModules()['service_sales']);
     }
 
     public function test_null_enabled_modules_falls_back_to_deployment_profile(): void

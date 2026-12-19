@@ -14,6 +14,7 @@ use App\Models\StockReservation;
 use App\Models\User;
 use App\Services\Auth\UserAccessService;
 use App\Services\Audit\OperationalAuditService;
+use App\Services\Inventory\BranchStockTransferAcceptanceService;
 use App\Services\Notifications\AdminNotificationService;
 use App\Services\Notifications\InAppNotificationEvents;
 use Illuminate\Http\Request;
@@ -87,7 +88,16 @@ class BranchStockTransferController extends Controller
     {
         $data = $request->validated();
         $user = $request->user();
-        $result = $this->transferBetweenBranches($data, $user);
+        $acceptance = app(BranchStockTransferAcceptanceService::class);
+        $pendingAcceptance = $acceptance->isEnabled($user);
+        $result = DB::transaction(function () use ($data, $user, $acceptance, $pendingAcceptance) {
+            $transfer = $this->transferBetweenBranches($data, $user, $pendingAcceptance);
+            if ($pendingAcceptance) {
+                $acceptance->requestAcceptance($user, collect([$transfer]));
+            }
+
+            return $transfer;
+        });
         app(OperationalAuditService::class)->logStockMovement($user, 'branch_transfer', [
             'transfer_id' => (int) $result->id,
             'product_code' => (string) $result->product_code,
@@ -97,13 +107,15 @@ class BranchStockTransferController extends Controller
             'to_location' => (string) $result->to_location,
             'quantity' => (float) $result->quantity,
         ]);
-        app(AdminNotificationService::class)->notifyPermission($user, 'inventory.manage', [
-            'type' => 'info',
-            'severity' => 'warning',
-            'title' => 'Branch stock transfer posted',
-            'message' => ($user->full_name ?: $user->username)." transferred {$result->quantity} {$result->product_code} between branches.",
-            'action_url' => '/inventory/transfers',
-        ], InAppNotificationEvents::STOCK_TRANSFER);
+        if (! $pendingAcceptance) {
+            app(AdminNotificationService::class)->notifyPermission($user, 'inventory.manage', [
+                'type' => 'info',
+                'severity' => 'warning',
+                'title' => 'Branch stock transfer posted',
+                'message' => ($user->full_name ?: $user->username)." transferred {$result->quantity} {$result->product_code} between branches.",
+                'action_url' => '/inventory/transfers',
+            ], InAppNotificationEvents::STOCK_TRANSFER);
+        }
 
         return response()->json($result, 201);
     }
@@ -119,6 +131,8 @@ class BranchStockTransferController extends Controller
                 'quantity' => (float) $item['quantity'],
             ])
             ->values();
+        $acceptance = app(BranchStockTransferAcceptanceService::class);
+        $pendingAcceptance = $acceptance->isEnabled($user);
         $productCodes = $items->pluck('product_code')->all();
         if (count(array_unique($productCodes)) !== count($productCodes)) {
             throw ValidationException::withMessages([
@@ -127,7 +141,15 @@ class BranchStockTransferController extends Controller
         }
 
         try {
-            $transfers = DB::transaction(function () use ($data, $items, $productCodes, $user, $organizationId) {
+            $transfers = DB::transaction(function () use (
+                $data,
+                $items,
+                $productCodes,
+                $user,
+                $organizationId,
+                $acceptance,
+                $pendingAcceptance,
+            ) {
                 $branchCount = Branch::query()
                     ->where('organization_id', $organizationId)
                     ->whereIn('id', [(int) $data['from_branch_id'], (int) $data['to_branch_id']])
@@ -161,7 +183,11 @@ class BranchStockTransferController extends Controller
                         'from_location' => (string) $data['from_location'],
                         'to_location' => (string) $data['to_location'],
                         'notes' => $data['notes'] ?? null,
-                    ], $user);
+                    ], $user, $pendingAcceptance);
+                }
+
+                if ($pendingAcceptance) {
+                    $acceptance->requestAcceptance($user, collect($transfers));
                 }
 
                 return $transfers;
@@ -184,19 +210,23 @@ class BranchStockTransferController extends Controller
             ]);
         }
 
-        app(AdminNotificationService::class)->notifyPermission($user, 'inventory.manage', [
-            'type' => 'info',
-            'severity' => 'warning',
-            'title' => 'Branch stock transfer posted',
-            'message' => ($user->full_name ?: $user->username)
-                .' transferred '.count($transfers).' products between branches.',
-            'action_url' => '/inventory/transfers',
-        ], InAppNotificationEvents::STOCK_TRANSFER);
+        if (! $pendingAcceptance) {
+            app(AdminNotificationService::class)->notifyPermission($user, 'inventory.manage', [
+                'type' => 'info',
+                'severity' => 'warning',
+                'title' => 'Branch stock transfer posted',
+                'message' => ($user->full_name ?: $user->username)
+                    .' transferred '.count($transfers).' products between branches.',
+                'action_url' => '/inventory/transfers',
+            ], InAppNotificationEvents::STOCK_TRANSFER);
+        }
 
         return response()->json([
             'data' => $transfers,
             'transferred_items' => count($transfers),
-            'message' => 'Stock transferred between branches.',
+            'message' => $pendingAcceptance
+                ? 'Stock transfer is pending acceptance by the destination branch.'
+                : 'Stock transferred between branches.',
         ], 201);
     }
 
@@ -465,7 +495,7 @@ class BranchStockTransferController extends Controller
     }
 
     /** @param  array<string, mixed>  $data */
-    protected function transferBetweenBranches(array $data, User $user): BranchStockTransfer
+    protected function transferBetweenBranches(array $data, User $user, bool $pendingAcceptance = false): BranchStockTransfer
     {
         $fromBranchId = (int) $data['from_branch_id'];
         $toBranchId = (int) $data['to_branch_id'];
@@ -520,6 +550,7 @@ class BranchStockTransferController extends Controller
                 'to_location' => $toLocation,
                 'notes' => $notes,
                 'created_by' => $user->id,
+                'status' => $pendingAcceptance ? 'pending' : 'completed',
             ]);
 
             $transferNote = $notes ?: "Branch transfer #{$record->id}";
@@ -537,19 +568,21 @@ class BranchStockTransferController extends Controller
                 'notes' => "Out to branch {$toBranchId}: {$transferNote}",
             ], $allowBelowStock);
 
-            $this->postStockLedger([
-                'branch_id' => $toBranchId,
-                'product_code' => $productCode,
-                'stock_location' => $toLocation,
-                'transaction_type' => 'TRANSFER',
-                'reference_type' => 'branch_transfer',
-                'reference_id' => $record->id,
-                'quantity_change' => abs($quantity),
-                'unit_cost' => $unitCost > 0 ? $unitCost : null,
-                'created_by' => $user->id,
-                'notes' => "In from branch {$fromBranchId}: {$transferNote}",
-                'lot_source_transaction_id' => $out->id,
-            ], $allowBelowStock);
+            if (! $pendingAcceptance) {
+                $this->postStockLedger([
+                    'branch_id' => $toBranchId,
+                    'product_code' => $productCode,
+                    'stock_location' => $toLocation,
+                    'transaction_type' => 'TRANSFER',
+                    'reference_type' => 'branch_transfer',
+                    'reference_id' => $record->id,
+                    'quantity_change' => abs($quantity),
+                    'unit_cost' => $unitCost > 0 ? $unitCost : null,
+                    'created_by' => $user->id,
+                    'notes' => "In from branch {$fromBranchId}: {$transferNote}",
+                    'lot_source_transaction_id' => $out->id,
+                ], $allowBelowStock);
+            }
 
             return $record->fresh(['fromBranch', 'toBranch', 'product']);
         });

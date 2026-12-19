@@ -4,7 +4,10 @@ namespace Tests\Feature;
 
 use App\Http\Middleware\EnsureOrganizationLicenseActive;
 use App\Models\Organization;
+use App\Models\PaymentMethod;
 use App\Models\Product;
+use App\Models\Sale;
+use App\Models\SalePayment;
 use App\Models\User;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
@@ -85,6 +88,57 @@ class SalePaymentStatusConversionTest extends TestCase
         $this->assertSame('unpaid', $unpaid['payment_status'] ?? null);
         $this->assertEqualsWithDelta(0.0, (float) ($unpaid['amount_paid'] ?? 0), 0.01);
         $this->assertTrue((bool) ($unpaid['is_credit_sale'] ?? false));
+    }
+
+    public function test_custom_payment_rows_reconcile_sale_payment_status_on_sale_write(): void
+    {
+        $method = PaymentMethod::query()->create([
+            'method_name' => 'NCBA',
+            'method_code' => 'NCBA',
+            'requires_reference' => false,
+            'is_active' => true,
+            'organization_id' => $this->user->organization_id,
+        ]);
+        $sale = Sale::query()->create([
+            'order_num' => random_int(430000000, 439999999),
+            'branch_id' => $this->user->branch_id,
+            'organization_id' => $this->user->organization_id,
+            'cashier_id' => $this->user->id,
+            'channel' => 'pos',
+            'order_source' => 'pos',
+            'customer_name_override' => 'Walk-in',
+            'status' => 'unpaid',
+            'payment_status' => 'unpaid',
+            'payment_method_code' => 'NCBA',
+            'is_credit_sale' => 0,
+            'order_total' => 100,
+            'amount_paid' => 0,
+            'total_vat' => 0,
+            'archived' => 0,
+            'created_at' => now(),
+        ]);
+
+        SalePayment::query()->create([
+            'sale_id' => $sale->id,
+            'payment_method_id' => $method->id,
+            'amount' => 40,
+            'paid_at' => now(),
+        ]);
+        $sale->update(['comments' => 'First custom payment recorded']);
+
+        $this->assertEqualsWithDelta(40.0, (float) $sale->fresh()->amount_paid, 0.01);
+        $this->assertSame('partial', $sale->fresh()->payment_status);
+
+        SalePayment::query()->create([
+            'sale_id' => $sale->id,
+            'payment_method_id' => $method->id,
+            'amount' => 60,
+            'paid_at' => now(),
+        ]);
+        $sale->update(['comments' => 'Order fully paid']);
+
+        $this->assertEqualsWithDelta(100.0, (float) $sale->fresh()->amount_paid, 0.01);
+        $this->assertSame('paid', $sale->fresh()->payment_status);
     }
 
     public function test_convert_to_unpaid_rejects_walk_in_orders(): void

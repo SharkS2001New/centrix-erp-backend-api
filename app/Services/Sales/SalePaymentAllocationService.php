@@ -67,10 +67,15 @@ class SalePaymentAllocationService
         bool $applyCustomerCredit = false,
     ): Sale
     {
-        $normalized = $this->normalizePaymentBatch($payments, $applyCustomerCredit);
+        $sale = $sale->fresh() ?? $sale;
+        $normalized = $this->normalizePaymentBatch(
+            $payments,
+            $applyCustomerCredit,
+            (int) $sale->organization_id,
+            $sale->branch_id ? (int) $sale->branch_id : null,
+        );
         $batchTotal = round(array_sum(array_column($normalized, 'amount')), 2);
 
-        $sale = $sale->fresh() ?? $sale;
         if (! $applyCustomerCredit && ! $storeOverpaymentAsCredit) {
             $this->assertAmountWithinBalanceDue($sale, $batchTotal);
             $this->assertPartialPaymentAllowed($sale, $batchTotal, $user);
@@ -166,7 +171,12 @@ class SalePaymentAllocationService
      * @param  list<array<string, mixed>>  $payments
      * @return list<array{payment_method_id: int, amount: float, reference_number?: ?string, float_session_id?: ?int, received_by?: ?int}>
      */
-    protected function normalizePaymentBatch(array $payments, bool $allowEmpty): array
+    protected function normalizePaymentBatch(
+        array $payments,
+        bool $allowEmpty,
+        int $organizationId,
+        ?int $branchId,
+    ): array
     {
         $normalized = [];
         foreach ($payments as $payment) {
@@ -201,12 +211,17 @@ class SalePaymentAllocationService
             static fn (array $row): int => (int) $row['payment_method_id'],
             $normalized,
         )));
-        $found = PaymentMethod::query()->whereIn('id', $methodIds)->pluck('id')->all();
+        $found = PaymentMethod::query()
+            ->where('organization_id', $organizationId)
+            ->forBranch($branchId)
+            ->whereIn('id', $methodIds)
+            ->pluck('id')
+            ->all();
         $found = array_map('intval', $found);
         foreach ($methodIds as $methodId) {
             if (! in_array($methodId, $found, true)) {
                 throw ValidationException::withMessages([
-                    'payment_method_id' => ['Payment method is not set up.'],
+                    'payment_method_id' => ['Payment method is not available for this organization and branch.'],
                 ]);
             }
         }

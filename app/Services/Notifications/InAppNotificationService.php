@@ -245,8 +245,11 @@ class InAppNotificationService
                 continue;
             }
             $type = (string) $request->type;
-            if (! array_key_exists($type, $canApproveByType)) {
-                $canApproveByType[$type] = $actions->canApprove($viewer, $request);
+            $cacheKey = $type === 'branch_stock_transfer_acceptance'
+                ? $type.':'.(int) $request->id
+                : $type;
+            if (! array_key_exists($cacheKey, $canApproveByType)) {
+                $canApproveByType[$cacheKey] = $actions->canApprove($viewer, $request);
             }
         }
 
@@ -292,6 +295,9 @@ class InAppNotificationService
 
         if ($request !== null) {
             $type = (string) $request->type;
+            $cacheKey = $type === 'branch_stock_transfer_acceptance'
+                ? $type.':'.(int) $request->id
+                : $type;
             $payload['action_request'] = [
                 'id' => (int) $request->id,
                 'type' => $request->type,
@@ -302,7 +308,7 @@ class InAppNotificationService
                 'reason' => $request->reason,
                 'payload' => $request->payload,
                 'can_approve' => $request->isPending()
-                    ? ($canApproveByType[$type] ?? $actions->canApprove($viewer, $request))
+                    ? ($canApproveByType[$cacheKey] ?? $actions->canApprove($viewer, $request))
                     : false,
                 'can_remind' => $actions->canRemind($viewer, $request),
             ];

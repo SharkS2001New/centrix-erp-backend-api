@@ -18,6 +18,7 @@ use App\Services\Erp\TillVarianceJournal;
 use App\Services\Organization\OrganizationReferenceDataService;
 use App\Services\Pos\TillReportMetrics;
 use App\Services\Sales\OrgPaymentMethodFilter;
+use App\Services\Auth\UserAccessService;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -355,6 +356,16 @@ class TillOperationsController extends Controller
         }
 
         app(OrganizationReferenceDataService::class)->ensureExpensePaymentMethods($orgId);
+        $access = app(UserAccessService::class);
+        $branchId = $access->branchId($request->user());
+        if ($request->filled('branch_id')) {
+            $requestedBranchId = (int) $request->input('branch_id');
+            if ($branchId !== null && $requestedBranchId !== $branchId) {
+                abort(403, 'You can only view payment methods for your assigned branch.');
+            }
+            $access->assertBranchInOrganization($request->user(), $requestedBranchId, $request);
+            $branchId = $requestedBranchId;
+        }
 
         $rows = DB::table('expense_groups')
             ->select('id', 'group_name')
@@ -371,18 +382,23 @@ class TillOperationsController extends Controller
                     ->orWhere('is_active', 1)
                     ->orWhereNull('is_active');
             })
+            ->when($branchId !== null, fn ($query) => $query->forBranch($branchId))
             ->orderBy('method_name')
-            ->get(['id', 'method_name', 'method_code', 'is_active']);
+            ->get(['id', 'method_name', 'method_code', 'is_active', 'branch_id']);
 
         // Same Recording payments flags as Centrix AS Mobile POS / collect payment.
+        $filterOptions = [
+            'include_credit' => false,
+            'mpesa_platform' => $gate->mpesaStkPlatformEnabled(),
+            'equity_platform' => $gate->equityBankPlatformEnabled(),
+        ];
+        if ($branchId !== null) {
+            $filterOptions['branch_id'] = $branchId;
+        }
         $paymentMethods = OrgPaymentMethodFilter::filter(
             $methods,
             $gate->moduleSettings('sales'),
-            [
-                'include_credit' => false,
-                'mpesa_platform' => $gate->mpesaStkPlatformEnabled(),
-                'equity_platform' => $gate->equityBankPlatformEnabled(),
-            ],
+            $filterOptions,
         )
             ->reject(function (PaymentMethod $method) {
                 $code = strtoupper(trim((string) $method->method_code));
@@ -392,7 +408,13 @@ class TillOperationsController extends Controller
                     || str_contains($code, 'CREDIT');
             })
             ->values()
-            ->map(fn (PaymentMethod $method) => $method->only(['id', 'method_name', 'method_code', 'is_active']))
+            ->map(fn (PaymentMethod $method) => $method->only([
+                'id',
+                'method_name',
+                'method_code',
+                'is_active',
+                'branch_id',
+            ]))
             ->all();
 
         $cashId = $this->resolveCashPaymentMethodId($orgId);
@@ -438,6 +460,7 @@ class TillOperationsController extends Controller
             $method = PaymentMethod::query()
                 ->where('id', $paymentMethodId)
                 ->where('organization_id', $organizationId)
+                ->forBranch((int) $session->branch_id)
                 ->where(function ($query) {
                     $query->where('is_active', true)->orWhere('is_active', 1);
                 })

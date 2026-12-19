@@ -97,6 +97,11 @@ When **multiple branches** exist, org-wide admins can create organization-wide o
 
 `GET /erp/capabilities` includes `catalog.multi_branch`, `catalog.head_office_branch_id`, and related metadata for the frontend.
 
+**Custom payment methods** use the same nullable branch scope: `branch_id=NULL` means
+organization-wide; a branch ID means the method is available only there. Built-in methods stay
+organization-wide. Branch-limited pickers include shared methods plus that user's branch, and
+payment APIs revalidate the method against the transaction branch.
+
 ## Fulfillment (distribution / mobile)
 
 ` sales.fulfillment_meta` JSON — vehicle, driver, weights, loading sheet.  

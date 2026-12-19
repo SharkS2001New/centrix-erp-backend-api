@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\PaymentMethod;
+use App\Models\Branch;
 use App\Models\Permission;
 use App\Models\PlatformSubscription;
 use App\Models\Role;
@@ -138,6 +139,49 @@ class SalePaymentOverpayTest extends TestCase
         $fresh = $sale->fresh();
         $this->assertEqualsWithDelta(10000.0, (float) $fresh->amount_paid, 0.01);
         $this->assertSame('paid', $fresh->payment_status);
+    }
+
+    public function test_sale_payment_rejects_method_locked_to_another_branch(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        $otherBranch = Branch::create([
+            'organization_id' => $user->organization_id,
+            'branch_code' => 'PAYMENT-OTHER-'.uniqid(),
+            'branch_name' => 'Other Payment Branch',
+            'is_active' => true,
+        ]);
+        $method = PaymentMethod::create([
+            'organization_id' => $user->organization_id,
+            'method_name' => 'Other Branch NCBA',
+            'method_code' => 'OTNCBA'.substr(uniqid(), -10),
+            'requires_reference' => true,
+            'is_active' => true,
+            'branch_id' => $otherBranch->id,
+        ]);
+        $sale = Sale::create([
+            'order_num' => 880005,
+            'branch_id' => $user->branch_id,
+            'organization_id' => $user->organization_id,
+            'channel' => 'mobile',
+            'cashier_id' => $user->id,
+            'status' => 'booked',
+            'total_vat' => 0,
+            'order_total' => 1000,
+            'payment_status' => 'unpaid',
+            'amount_paid' => 0,
+            'is_credit_sale' => 1,
+            'stock_balanced' => 1,
+        ]);
+        Sanctum::actingAs($user);
+
+        $this->postJson("/api/v1/sales/{$sale->id}/payments", [
+            'payment_method_id' => $method->id,
+            'amount' => 500,
+        ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['payment_method_id']);
+
+        $this->assertSame(0.0, (float) $sale->fresh()->amount_paid);
     }
 
     public function test_cashier_with_collect_payment_can_complete_partial_balance(): void

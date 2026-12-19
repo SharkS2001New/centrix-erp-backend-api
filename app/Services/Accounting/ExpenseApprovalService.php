@@ -155,6 +155,7 @@ class ExpenseApprovalService
             $method = PaymentMethod::query()
                 ->where('id', $paymentMethodId)
                 ->where('organization_id', (int) $user->organization_id)
+                ->forBranch($branchId)
                 ->first();
             if (! $method) {
                 throw ValidationException::withMessages([

@@ -6,6 +6,7 @@ use App\Models\AccountingExportQueue;
 use App\Models\JournalEntry;
 use App\Models\LpoAttachment;
 use App\Models\LpoMst;
+use App\Models\PaymentMethod;
 use App\Models\LpoSupplierInvoice;
 use App\Models\Supplier;
 use App\Models\SupplierCreditNote;
@@ -57,15 +58,15 @@ class SupplierModuleService
             return collect();
         }
 
-        $receivedBySupplier = DB::table('lpo_mst as m')
-            ->join('lpo_txn as t', 't.lpo_no', '=', 'm.lpo_no')
+        $payableBySupplier = DB::table('lpo_mst as m')
             ->join('suppliers as s', 's.id', '=', 'm.supplier_id')
             ->where('s.organization_id', $organizationId)
             ->whereNull('m.deleted_at')
+            ->where('m.lpo_status_code', '!=', 7)
             ->whereIn('m.supplier_id', $ids)
             ->groupBy('m.supplier_id')
-            ->selectRaw('m.supplier_id, SUM(t.received_qty * t.cost_price) as received_payable')
-            ->pluck('received_payable', 'supplier_id');
+            ->selectRaw('m.supplier_id, SUM(COALESCE(m.net_amount, m.total_amount, 0)) as payable_total')
+            ->pluck('payable_total', 'supplier_id');
 
         $paidBySupplier = SupplierPayment::query()
             ->where('organization_id', $organizationId)
@@ -84,12 +85,12 @@ class SupplierModuleService
                 ->pluck('total_credits', 'supplier_id')
             : collect();
 
-        return $ids->mapWithKeys(function (int $supplierId) use ($receivedBySupplier, $paidBySupplier, $creditsBySupplier) {
-            $received = (float) ($receivedBySupplier[$supplierId] ?? 0);
+        return $ids->mapWithKeys(function (int $supplierId) use ($payableBySupplier, $paidBySupplier, $creditsBySupplier) {
+            $payable = (float) ($payableBySupplier[$supplierId] ?? 0);
             $paid = (float) ($paidBySupplier[$supplierId] ?? 0);
             $credits = (float) ($creditsBySupplier[$supplierId] ?? 0);
 
-            return [$supplierId => round($received - $paid - $credits, 2)];
+            return [$supplierId => round($payable - $paid - $credits, 2)];
         });
     }
 
@@ -236,7 +237,7 @@ class SupplierModuleService
             $amountPaid = (float) ($paidByLpo[$lpoNo] ?? 0);
             $supplierCredit = (float) ($creditByLpo[$lpoNo] ?? 0);
             $netAmount = (float) ($lpo->net_amount ?? $lpo->total_amount ?? 0);
-            $balanceDue = max(0, $receivedPayable - $amountPaid - $supplierCredit);
+            $balanceDue = max(0, $netAmount - $amountPaid - $supplierCredit);
             $paymentStatus = $balanceDue <= 0.009
                 ? ($receivedPayable > 0 || $amountPaid > 0 ? 'paid' : 'unpaid')
                 : ($amountPaid > 0 ? 'partial' : 'unpaid');
@@ -571,6 +572,11 @@ class SupplierModuleService
             $access->assertBranchInOrganization($user, $branchId, $request);
             $access->assertBranchAccess($user, $branchId);
         }
+        $this->assertPaymentMethodAvailableAtBranch(
+            (int) $supplier->organization_id,
+            (int) $data['payment_method_id'],
+            $branchId,
+        );
 
         return DB::transaction(function () use ($request, $supplier, $data, $manual, $amount, $lpoNo, $invoiceId, $branchId) {
             $payment = SupplierPayment::create([
@@ -674,6 +680,13 @@ class SupplierModuleService
             }
             $this->assertLpoBranchAccess($user, $lpo);
         }
+        $this->assertPaymentMethodAvailableAtBranch(
+            (int) $payment->organization_id,
+            (int) ($data['payment_method_id'] ?? $payment->payment_method_id),
+            $lpo?->branch_id
+                ? (int) $lpo->branch_id
+                : ($payment->branch_id ? (int) $payment->branch_id : ($user->branch_id ? (int) $user->branch_id : null)),
+        );
 
         $accountingEnabled = $gate->enabled('accounting');
         if ($accountingEnabled) {
@@ -688,6 +701,7 @@ class SupplierModuleService
                     'payment' => ['This payment has already entered the external accounting ledger and cannot be edited here. Delete it and record a corrected payment.'],
                 ]);
             }
+
         }
 
         $hadPostedJournal = $accountingEnabled && JournalEntry::query()
@@ -838,6 +852,23 @@ class SupplierModuleService
                 $gate,
             );
         });
+    }
+
+    private function assertPaymentMethodAvailableAtBranch(
+        int $organizationId,
+        int $paymentMethodId,
+        ?int $branchId,
+    ): void {
+        $available = PaymentMethod::query()
+            ->where('organization_id', $organizationId)
+            ->forBranch($branchId)
+            ->whereKey($paymentMethodId)
+            ->exists();
+        if (! $available) {
+            throw ValidationException::withMessages([
+                'payment_method_id' => ['Payment method is not available for this organization and branch.'],
+            ]);
+        }
     }
 
     protected function syncLpoClearedStatus(int $lpoNo): void

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Models\CustomerInvoice;
 use App\Models\CustomerInvoicePayment;
 use App\Models\Organization;
+use App\Models\PaymentMethod;
 use App\Services\Accounting\CustomerInvoiceService;
 use App\Services\Accounting\CustomerPaymentJournalService;
 use App\Services\Auth\UserAccessService;
@@ -50,6 +51,19 @@ class CustomerInvoicePaymentController extends BaseResourceController
         if (! $invoice || (int) $invoice->organization_id !== $organizationId) {
             throw ValidationException::withMessages([
                 'customer_invoice_id' => ['Invoice was not found for your organization.'],
+            ]);
+        }
+        $paymentBranchId = $invoice->branch_id
+            ? (int) $invoice->branch_id
+            : ($user->branch_id ? (int) $user->branch_id : null);
+        $paymentMethod = PaymentMethod::query()
+            ->where('organization_id', $organizationId)
+            ->forBranch($paymentBranchId)
+            ->whereKey((int) $data['payment_method_id'])
+            ->first();
+        if (! $paymentMethod) {
+            throw ValidationException::withMessages([
+                'payment_method_id' => ['Payment method is not available for this organization and branch.'],
             ]);
         }
 

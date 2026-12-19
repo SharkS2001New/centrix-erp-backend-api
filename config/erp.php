@@ -293,6 +293,7 @@ return [
     /** Keys only platform super admin may set (registration or Platform → Organizations). */
     'platform_controlled' => [
         'sales' => [
+            'service_sales_enabled',
             'show_checkout_on_create_order',
             'as_mobile_new_order_pending',
             'enable_mobile_orders',
@@ -895,6 +896,7 @@ return [
             'enable_receive_batch_tracking' => false,
             'stock_adjustment_approval_enabled' => false,
             'stock_transfer_approval_enabled' => false,
+            'branch_transfer_acceptance_enabled' => false,
             'damage_write_off_approval_enabled' => false,
         ],
         'finance' => [

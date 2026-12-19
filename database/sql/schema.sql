@@ -332,6 +332,7 @@ CREATE TABLE products (
     sell_on_retail          TINYINT       DEFAULT 0,
     sell_by_amount          BOOLEAN       NOT NULL DEFAULT FALSE,
     is_service              BOOLEAN       NOT NULL DEFAULT FALSE,
+    uses_expenses           BOOLEAN       NOT NULL DEFAULT FALSE,
     sell_by_amount_quantity DECIMAL(18,4) NULL,
     sell_by_amount_price    DECIMAL(12,2) NULL,
     extra_attributes        JSON          NULL,
@@ -641,10 +642,14 @@ CREATE TABLE branch_stock_transfers (
     from_location    ENUM('shop','store') NOT NULL DEFAULT 'store',
     to_location      ENUM('shop','store') NOT NULL DEFAULT 'store',
     notes            TEXT          NULL,
+    status           VARCHAR(20)   NOT NULL DEFAULT 'completed',
     created_by       INT           NOT NULL,
+    accepted_by      INT           NULL,
+    accepted_at      TIMESTAMP     NULL,
     created_at       TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_org_created (organization_id, created_at),
-    INDEX idx_branch_pair (from_branch_id, to_branch_id)
+    INDEX idx_branch_pair (from_branch_id, to_branch_id),
+    INDEX branch_stock_transfer_acceptance_lookup (organization_id, to_branch_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 DROP TABLE IF EXISTS stock_movement_history;
@@ -780,7 +785,11 @@ CREATE TABLE payment_methods (
     method_name        VARCHAR(200)  UNIQUE NOT NULL,
     method_code        VARCHAR(20)   UNIQUE NOT NULL,
     requires_reference BOOLEAN       DEFAULT FALSE,
-    is_active          BOOLEAN       DEFAULT TRUE
+    is_active          BOOLEAN       DEFAULT TRUE,
+    branch_id          INT           NULL,
+    INDEX idx_payment_methods_branch_id (branch_id),
+    CONSTRAINT payment_methods_branch_id_foreign
+        FOREIGN KEY (branch_id) REFERENCES branches(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 DROP TABLE IF EXISTS vouchers;
@@ -3301,6 +3310,9 @@ SELECT
     bst.from_location,
     bst.to_location,
     bst.notes,
+    bst.status,
+    bst.accepted_by,
+    bst.accepted_at,
     bst.created_by,
     u.username AS created_by_username,
     bst.created_at

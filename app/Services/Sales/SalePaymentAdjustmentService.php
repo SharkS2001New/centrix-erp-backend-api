@@ -44,7 +44,11 @@ class SalePaymentAdjustmentService
                 }
 
                 foreach ($this->expandCompositePaymentMethodRows($methodCode, $amount) as $part) {
-                    $method = $this->resolvePaymentMethod($orgId, $part['method_code']);
+                    $method = $this->resolvePaymentMethod(
+                        $orgId,
+                        $part['method_code'],
+                        $sale->branch_id ? (int) $sale->branch_id : null,
+                    );
                     if (! $method) {
                         throw new InvalidArgumentException("Payment method {$part['method_code']} is not configured.");
                     }
@@ -140,9 +144,13 @@ class SalePaymentAdjustmentService
         ]];
     }
 
-    protected function resolvePaymentMethod(int $organizationId, string $methodCode): ?PaymentMethod
+    protected function resolvePaymentMethod(
+        int $organizationId,
+        string $methodCode,
+        ?int $branchId,
+    ): ?PaymentMethod
     {
         return app(OrganizationReferenceDataService::class)
-            ->resolvePaymentMethod($organizationId, $methodCode);
+            ->resolvePaymentMethod($organizationId, $methodCode, $branchId);
     }
 }

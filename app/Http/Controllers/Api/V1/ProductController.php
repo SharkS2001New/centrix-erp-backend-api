@@ -533,6 +533,7 @@ class ProductController extends BaseResourceController
                 'products.sell_on_retail',
                 'products.sell_by_amount',
                 'products.is_service',
+                'products.uses_expenses',
                 'products.sell_by_amount_quantity',
                 'products.sell_by_amount_price',
                 'products.manage_stock',
@@ -989,7 +990,9 @@ class ProductController extends BaseResourceController
         $rules['unit_price'] = 'nullable|numeric|min:0';
         $rules['intermediary_wholesale_price'] = $this->intermediaryWholesalePriceRules($request);
         $rules['sell_by_amount'] = 'sometimes|boolean';
+        $rules['sell_on_retail'] = 'sometimes|boolean';
         $rules['is_service'] = 'sometimes|boolean';
+        $rules['uses_expenses'] = 'sometimes|boolean';
         $rules['service_components'] = 'sometimes|array';
         $rules['service_components.*.product_code'] = 'required|string|max:200|distinct';
         $rules['service_components.*.quantity'] = 'required|numeric|gt:0';
@@ -1012,6 +1015,11 @@ class ProductController extends BaseResourceController
         $rules['opening_stock.batch_no'] = 'prohibited';
         $rules['opening_stock.expiry_date'] = 'prohibited';
         $rules['shelf_location'] = 'nullable|string|max:50';
+        if ($request->boolean('is_service') && $request->input('opening_stock') !== null) {
+            throw ValidationException::withMessages([
+                'opening_stock' => ['Services cannot have opening stock.'],
+            ]);
+        }
         $openingStockInput = $request->input('opening_stock');
         $hasOpeningQuantity = is_array($openingStockInput)
             && (
@@ -1034,22 +1042,34 @@ class ProductController extends BaseResourceController
                 : 'sometimes|nullable|date_format:Y-m-d';
         }
         $data = $request->validate($rules);
-        $this->assertCanManageProductCost($request, $data);
         if (! $this->intermediaryWholesalePriceEnabledForRequest($request)) {
             unset($data['intermediary_wholesale_price']);
         }
         $data = $this->filterProductWriteData($request, $data);
-        $this->assertSellByAmountConfiguration($data);
-        $data = $this->normalizeSellByAmountSellingPrice($data);
+        $isService = (bool) ($data['is_service'] ?? false);
+        if (! $isService && (bool) ($data['uses_expenses'] ?? false)) {
+            throw ValidationException::withMessages([
+                'uses_expenses' => ['Only service products can be marked as using expenses.'],
+            ]);
+        }
+        $data['uses_expenses'] = $isService && (bool) ($data['uses_expenses'] ?? false);
+        if ($isService) {
+            $data = $this->normalizeServiceSellingModes($data);
+            $this->assertMinimumServicePrice($data);
+            $data = $this->normalizeServiceProductData($data);
+        } else {
+            $this->assertCanManageProductCost($request, $data);
+            $this->assertSellByAmountConfiguration($data);
+            $data = $this->normalizeSellByAmountSellingPrice($data);
+        }
         $serviceComponents = $data['service_components'] ?? null;
         unset($data['service_components']);
-        if ((bool) ($data['is_service'] ?? false)) {
+        if ($isService) {
             if (! $this->erp->gateForUser($request->user())->serviceSalesEnabled()) {
                 throw ValidationException::withMessages([
                     'is_service' => ['Services and labourer sales are not enabled for this organization.'],
                 ]);
             }
-            $data['manage_stock'] = false;
         }
         $amountEnabled = (bool) ($data['sell_by_amount'] ?? false);
         $data['manage_stock'] = (bool) ($data['is_service'] ?? false)
@@ -1209,7 +1229,9 @@ class ProductController extends BaseResourceController
         $rules['unit_price'] = 'sometimes|nullable|numeric|min:0';
         $rules['intermediary_wholesale_price'] = $this->intermediaryWholesalePriceRules($request);
         $rules['sell_by_amount'] = 'sometimes|boolean';
+        $rules['sell_on_retail'] = 'sometimes|boolean';
         $rules['is_service'] = 'sometimes|boolean';
+        $rules['uses_expenses'] = 'sometimes|boolean';
         $rules['service_components'] = 'sometimes|array';
         $rules['service_components.*.product_code'] = 'required|string|max:200|distinct';
         $rules['service_components.*.quantity'] = 'required|numeric|gt:0';
@@ -1221,12 +1243,22 @@ class ProductController extends BaseResourceController
         $rules['sell_by_amount_price'] = 'sometimes|nullable|numeric|min:0.01';
         $rules['shelf_location'] = 'nullable|string|max:50';
         $data = $request->validate($rules);
-        $this->assertCanManageProductCost($request, $data);
         unset($data['organization_id']);
         if (! $this->intermediaryWholesalePriceEnabledForRequest($request)) {
             unset($data['intermediary_wholesale_price']);
         }
-        if (array_key_exists('track_imei', $data)) {
+        $data = $this->filterProductWriteData($request, $data);
+        $willBeService = array_key_exists('is_service', $data)
+            ? (bool) $data['is_service']
+            : (bool) $model->is_service;
+        if (! $willBeService && (bool) ($data['uses_expenses'] ?? false)) {
+            throw ValidationException::withMessages([
+                'uses_expenses' => ['Only service products can be marked as using expenses.'],
+            ]);
+        }
+        $data['uses_expenses'] = $willBeService
+            && (bool) ($data['uses_expenses'] ?? $model->uses_expenses);
+        if (! $willBeService && array_key_exists('track_imei', $data)) {
             $requestedTracking = (bool) $data['track_imei'];
             if ($requestedTracking && ! $this->serializedInventoryEnabledForRequest($request)) {
                 throw ValidationException::withMessages([
@@ -1243,18 +1275,25 @@ class ProductController extends BaseResourceController
                 }
             }
         }
-        $data = $this->filterProductWriteData($request, $data);
-        $this->assertSellByAmountConfiguration($data, $model);
-        $data = $this->normalizeSellByAmountSellingPrice($data, $model);
+        if ($willBeService) {
+            $data = $this->normalizeServiceSellingModes($data);
+            $this->assertMinimumServicePrice($data, $model);
+            $data = $this->normalizeServiceProductData($data);
+        } else {
+            $this->assertCanManageProductCost($request, $data);
+            $this->assertSellByAmountConfiguration($data, $model);
+            $data = $this->normalizeSellByAmountSellingPrice($data, $model);
+        }
         $serviceComponents = $data['service_components'] ?? null;
         unset($data['service_components']);
-        $willBeService = array_key_exists('is_service', $data)
-            ? (bool) $data['is_service']
-            : (bool) $model->is_service;
-        if ($willBeService && ! (bool) $model->is_service
-            && ! $this->erp->gateForUser($request->user())->serviceSalesEnabled()) {
+        if ($willBeService && ! $this->erp->gateForUser($request->user())->serviceSalesEnabled()) {
             throw ValidationException::withMessages([
                 'is_service' => ['Services and labourer sales are not enabled for this organization.'],
+            ]);
+        }
+        if ($willBeService && array_key_exists('opening_stock', $request->all())) {
+            throw ValidationException::withMessages([
+                'opening_stock' => ['Services cannot have opening stock.'],
             ]);
         }
         if (! $willBeService && $model->serviceComponents()->exists() && $serviceComponents === null) {
@@ -1263,7 +1302,11 @@ class ProductController extends BaseResourceController
             ]);
         }
         if ($willBeService) {
-            $data['manage_stock'] = false;
+            if ((bool) $model->track_imei || (bool) ($data['track_imei'] ?? false)) {
+                throw ValidationException::withMessages([
+                    'track_imei' => ['Services cannot use serialized stock tracking.'],
+                ]);
+            }
         }
         $amountEnabled = array_key_exists('sell_by_amount', $data)
             ? (bool) $data['sell_by_amount']
@@ -1817,6 +1860,80 @@ class ProductController extends BaseResourceController
         }
 
         return $data;
+    }
+
+    /**
+     * Service products do not support retail or customer-entered-amount selling.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    protected function normalizeServiceSellingModes(array $data): array
+    {
+        $errors = [];
+        foreach ([
+            'sell_on_retail' => 'Service products cannot be configured for retail selling.',
+            'sell_by_amount' => 'Service products cannot be sold by customer-entered amount.',
+        ] as $key => $message) {
+            if (
+                array_key_exists($key, $data)
+                && filter_var($data[$key], FILTER_VALIDATE_BOOLEAN)
+            ) {
+                $errors[$key] = [$message];
+            }
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        $data['sell_on_retail'] = false;
+        $data['sell_by_amount'] = false;
+        $data['sell_by_amount_quantity'] = null;
+        $data['sell_by_amount_price'] = null;
+
+        return $data;
+    }
+
+    /**
+     * Service prices are minimum sale prices, and services never carry product inventory settings.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    protected function normalizeServiceProductData(array $data): array
+    {
+        return array_replace($data, [
+            'manage_stock' => false,
+            'track_imei' => false,
+            'track_batch_expiry' => false,
+            'sell_on_retail' => false,
+            'sell_on_bar' => false,
+            'sell_on_hotel' => false,
+            'last_cost_price' => null,
+            'product_weight' => null,
+            'supplier_id' => null,
+            'intermediary_wholesale_price' => null,
+            'reorder_point' => 0,
+            'discount_type' => 'percentage',
+            'discount_percentage' => 0,
+            'discount_value' => 0,
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    protected function assertMinimumServicePrice(array $data, ?Product $existing = null): void
+    {
+        $price = array_key_exists('unit_price', $data)
+            ? $data['unit_price']
+            : $existing?->unit_price;
+        if (! is_numeric($price) || ! is_finite((float) $price) || (float) $price <= 0) {
+            throw ValidationException::withMessages([
+                'unit_price' => ['Enter a minimum service price greater than zero.'],
+            ]);
+        }
     }
 
     /**

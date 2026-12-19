@@ -10,6 +10,7 @@ use App\Models\Sale;
 use App\Models\TemporaryCart;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
+use App\Services\Auth\UserAccessService;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Notifications\Contracts\ActionRequestHandler;
 use App\Services\Sales\SaleOrderPresentationService;
@@ -28,6 +29,7 @@ use App\Services\Notifications\Handlers\PendingOvertimeActionRequestHandler;
 use App\Services\Notifications\Handlers\StockAdjustmentActionRequestHandler;
 use App\Services\Notifications\Handlers\StockTakeCompletionActionRequestHandler;
 use App\Services\Notifications\Handlers\StockTransferActionRequestHandler;
+use App\Services\Notifications\Handlers\BranchStockTransferAcceptanceActionRequestHandler;
 use App\Services\Notifications\Handlers\SupplierReturnActionRequestHandler;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -58,6 +60,7 @@ class ActionRequestService
         StockTakeCompletionActionRequestHandler $stockTakeCompletionHandler,
         DamageWriteOffActionRequestHandler $damageWriteOffHandler,
         PendingOvertimeActionRequestHandler $pendingOvertimeHandler,
+        BranchStockTransferAcceptanceActionRequestHandler $branchStockTransferAcceptanceHandler,
     ) {
         $this->handlers = collect([
             $supplierReturnHandler,
@@ -76,6 +79,7 @@ class ActionRequestService
             $stockTakeCompletionHandler,
             $damageWriteOffHandler,
             $pendingOvertimeHandler,
+            $branchStockTransferAcceptanceHandler,
         ])->keyBy(fn (ActionRequestHandler $handler) => $handler->type());
     }
 
@@ -146,7 +150,12 @@ class ActionRequestService
             $actionUrl = $data['action_url'] ?? null;
 
             $recipients = $this->resolveApprovers($requester, $request);
-            if ($this->inAppApprovalRequestEnabled($requester)) {
+            if ($type === 'branch_stock_transfer_acceptance' && $recipients->isEmpty()) {
+                throw ValidationException::withMessages([
+                    'approvers' => ['No inventory managers are assigned to the destination branch.'],
+                ]);
+            }
+            if ($type === 'branch_stock_transfer_acceptance' || $this->inAppApprovalRequestEnabled($requester)) {
                 foreach ($recipients as $recipient) {
                     $this->notifications->createForUser($recipient, [
                         'organization_id' => $requester->organization_id,
@@ -517,6 +526,24 @@ class ActionRequestService
             return $this->permissions
                 ->usersWhoCanApproveDiscountRequests((int) $requester->organization_id)
                 ->filter(fn (User $user) => (int) $user->id !== (int) $requester->id)
+                ->values();
+        }
+
+        if ($request->type === 'branch_stock_transfer_acceptance') {
+            $destinationBranchId = (int) ($request->payload['to_branch_id'] ?? 0);
+            if ($destinationBranchId <= 0) {
+                return collect();
+            }
+
+            $access = app(UserAccessService::class);
+
+            return User::query()
+                ->where('organization_id', (int) $requester->organization_id)
+                ->where('is_active', true)
+                ->get()
+                ->filter(fn (User $user) => $this->permissions->hasPermission($user, 'inventory.manage')
+                    && ($access->isOrgWide($user)
+                        || $access->branchId($user) === $destinationBranchId))
                 ->values();
         }
 

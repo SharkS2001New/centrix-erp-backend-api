@@ -872,6 +872,7 @@ class OrganizationProvisionController extends Controller
 
         return [
             'sales_platform' => 'sometimes|array',
+            'sales_platform.service_sales_enabled' => 'sometimes|boolean',
             'sales_platform.show_checkout_on_create_order' => 'sometimes|boolean',
             'sales_platform.as_mobile_new_order_pending' => 'sometimes|boolean',
             'sales_platform.enable_mobile_orders' => 'sometimes|boolean',

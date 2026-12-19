@@ -28,6 +28,7 @@ class SpaDepositController extends Controller
             ...$this->deposits->appointmentSummary($appointment),
             'payment_methods' => PaymentMethod::query()
                 ->where('organization_id', $appointment->organization_id)
+                ->forBranch($appointment->branch_id ? (int) $appointment->branch_id : null)
                 ->where('is_active', true)
                 ->orderBy('method_name')
                 ->get(['id', 'method_code', 'method_name', 'requires_reference'])
@@ -89,6 +90,7 @@ class SpaDepositController extends Controller
 
             $method = PaymentMethod::query()
                 ->where('organization_id', $appointment->organization_id)
+                ->forBranch($appointment->branch_id ? (int) $appointment->branch_id : null)
                 ->where('is_active', true)
                 ->find($data['payment_method_id']);
             if (! $method) {
@@ -160,6 +162,7 @@ class SpaDepositController extends Controller
                 $method = isset($data['payment_method_id'])
                     ? PaymentMethod::query()
                         ->where('organization_id', $appointment->organization_id)
+                        ->forBranch($appointment->branch_id ? (int) $appointment->branch_id : null)
                         ->where('is_active', true)
                         ->find($data['payment_method_id'])
                     : null;

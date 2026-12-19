@@ -78,7 +78,8 @@ class OrgPaymentMethodFilter
      * @param  array{
      *   include_credit?: bool,
      *   mpesa_platform?: bool,
-     *   equity_platform?: bool
+     *   equity_platform?: bool,
+     *   branch_id?: int|null
      * }  $options
      * @return Collection<int, PaymentMethod>
      */
@@ -89,6 +90,14 @@ class OrgPaymentMethodFilter
 
         $filtered = $collection
             ->filter(fn (PaymentMethod $method) => (bool) ($method->is_active ?? true))
+            ->when(
+                array_key_exists('branch_id', $options),
+                fn (Collection $methods) => $methods->filter(
+                    fn (PaymentMethod $method) => $method->isAvailableAtBranch(
+                        $options['branch_id'] === null ? null : (int) $options['branch_id'],
+                    ),
+                ),
+            )
             ->filter(function (PaymentMethod $method) use ($flags) {
                 $code = self::normalizeCode((string) $method->method_code);
 

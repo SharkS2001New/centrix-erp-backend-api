@@ -106,7 +106,11 @@ class OrganizationReferenceDataService
      * Resolve a POS/checkout tender, seeding catalog defaults when CASH (etc.) was deleted.
      * Lookup is case-insensitive so Admin → Payment methods cannot strand offline cash sales.
      */
-    public function resolvePaymentMethod(int $organizationId, string $methodCode): ?PaymentMethod
+    public function resolvePaymentMethod(
+        int $organizationId,
+        string $methodCode,
+        ?int $branchId = null,
+    ): ?PaymentMethod
     {
         $normalized = $this->normalizeMethodCode($methodCode);
         if ($organizationId <= 0 || $normalized === '') {
@@ -115,7 +119,7 @@ class OrganizationReferenceDataService
 
         $this->ensurePaymentMethods($organizationId);
 
-        $found = $this->findPaymentMethod($organizationId, $normalized);
+        $found = $this->findPaymentMethod($organizationId, $normalized, $branchId);
         if ($found) {
             return $found;
         }
@@ -132,10 +136,10 @@ class OrganizationReferenceDataService
                 'is_active' => true,
             ]);
 
-            return $this->findPaymentMethod($organizationId, $normalized);
+            return $this->findPaymentMethod($organizationId, $normalized, $branchId);
         }
 
-        return $this->findPaymentMethod($organizationId, $normalized);
+        return $this->findPaymentMethod($organizationId, $normalized, $branchId);
     }
 
     public function normalizeMethodCode(string $methodCode): string
@@ -149,7 +153,11 @@ class OrganizationReferenceDataService
         };
     }
 
-    protected function findPaymentMethod(int $organizationId, string $normalized): ?PaymentMethod
+    protected function findPaymentMethod(
+        int $organizationId,
+        string $normalized,
+        ?int $branchId = null,
+    ): ?PaymentMethod
     {
         $candidates = [$normalized];
         if (in_array($normalized, ['EQUITY', 'KCB'], true)) {
@@ -161,6 +169,7 @@ class OrganizationReferenceDataService
 
         return PaymentMethod::query()
             ->where('organization_id', $organizationId)
+            ->forBranch($branchId)
             ->where(function ($query) use ($candidates) {
                 foreach ($candidates as $index => $code) {
                     if ($index === 0) {

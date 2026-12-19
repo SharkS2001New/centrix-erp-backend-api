@@ -272,6 +272,7 @@ class ReferencePickerController extends Controller
     public function paymentMethods(Request $request)
     {
         $orgId = $this->organizationId($request);
+        $branchId = $this->paymentMethodBranchContext($request);
 
         // Centrix AS Mobile fallback when /payment-methods is forbidden — same
         // Recording payments filter as PaymentMethodController.
@@ -282,17 +283,22 @@ class ReferencePickerController extends Controller
                 ->where(function ($query) {
                     $query->where('is_active', true)->orWhere('is_active', 1);
                 })
+                ->when($branchId !== null, fn ($query) => $query->forBranch($branchId))
                 ->orderBy('method_name')
-                ->get(['id', 'method_name', 'method_code', 'is_active', 'organization_id']);
+                ->get(['id', 'method_name', 'method_code', 'is_active', 'organization_id', 'branch_id']);
 
+            $options = [
+                'include_credit' => $request->boolean('include_credit', false),
+                'mpesa_platform' => $gate->mpesaStkPlatformEnabled(),
+                'equity_platform' => $gate->equityBankPlatformEnabled(),
+            ];
+            if ($branchId !== null) {
+                $options['branch_id'] = $branchId;
+            }
             $filtered = \App\Services\Sales\OrgPaymentMethodFilter::filter(
                 $methods,
                 $gate->moduleSettings('sales'),
-                [
-                    'include_credit' => $request->boolean('include_credit', false),
-                    'mpesa_platform' => $gate->mpesaStkPlatformEnabled(),
-                    'equity_platform' => $gate->equityBankPlatformEnabled(),
-                ],
+                $options,
             );
 
             return response()->json([
@@ -302,6 +308,7 @@ class ReferencePickerController extends Controller
 
         $query = PaymentMethod::query()
             ->where('organization_id', $orgId)
+            ->when($branchId !== null, fn ($query) => $query->forBranch($branchId))
             ->orderBy('method_name');
 
         if ($request->filled('is_active') || $request->filled('filter.is_active')) {
@@ -318,8 +325,31 @@ class ReferencePickerController extends Controller
         return response()->json(
             $query->paginate(
                 $this->perPage($request, 50, 200),
-                ['id', 'method_name', 'method_code', 'is_active', 'organization_id'],
+                ['id', 'method_name', 'method_code', 'is_active', 'organization_id', 'branch_id'],
             ),
         );
+    }
+
+    private function paymentMethodBranchContext(Request $request): ?int
+    {
+        $user = $request->user();
+        $access = app(UserAccessService::class);
+        $assignedBranchId = $access->branchId($user);
+        $requested = $request->input('branch_id');
+        $requestedBranchId = $requested === null || $requested === '' ? null : (int) $requested;
+
+        if ($assignedBranchId !== null) {
+            if ($requestedBranchId !== null && $requestedBranchId !== $assignedBranchId) {
+                abort(403, 'You can only view payment methods for your assigned branch.');
+            }
+
+            return $assignedBranchId;
+        }
+
+        if ($requestedBranchId !== null) {
+            $access->assertBranchInOrganization($user, $requestedBranchId, $request);
+        }
+
+        return $requestedBranchId;
     }
 }

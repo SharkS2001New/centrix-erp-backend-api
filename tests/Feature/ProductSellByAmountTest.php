@@ -147,9 +147,26 @@ class ProductSellByAmountTest extends TestCase
             : [];
         $enabledModules['service_sales'] = true;
         $organization->update(['enabled_modules' => $enabledModules]);
+        $this->setServiceSalesEnabled($organization, true);
         $uom = $this->createLiquidUom($user);
         $materialCode = 'SERVICE-MATERIAL-'.uniqid();
         $serviceCode = 'SERVICE-'.uniqid();
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => 'INVALID-SERVICE-'.uniqid(),
+            'product_name' => 'Invalid service',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 12000,
+            'vat_id' => 1,
+            'sell_on_retail' => true,
+            'sell_by_amount' => true,
+            'sell_by_amount_quantity' => 1,
+            'sell_by_amount_price' => 100,
+            'is_service' => true,
+            'branch_id' => $user->branch_id,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['sell_on_retail', 'sell_by_amount']);
 
         $this->postJson('/api/v1/products', [
             'product_code' => $materialCode,
@@ -170,6 +187,11 @@ class ProductSellByAmountTest extends TestCase
             'unit_price' => 12000,
             'vat_id' => 1,
             'manage_stock' => true,
+            'track_batch_expiry' => true,
+            'last_cost_price' => 8000,
+            'product_weight' => 2,
+            'discount_type' => 'fixed',
+            'discount_value' => 250,
             'is_service' => true,
             'service_components' => [
                 ['product_code' => $materialCode, 'quantity' => 0.5],
@@ -178,6 +200,10 @@ class ProductSellByAmountTest extends TestCase
         ])->assertCreated()
             ->assertJsonPath('is_service', true)
             ->assertJsonPath('manage_stock', false)
+            ->assertJsonPath('track_batch_expiry', false)
+            ->assertJsonPath('last_cost_price', null)
+            ->assertJsonPath('product_weight', null)
+            ->assertJsonPath('discount_value', '0.00')
             ->assertJsonPath('service_components.0.product_code', $materialCode)
             ->assertJsonPath('service_components.0.quantity', '0.5000');
 
@@ -187,6 +213,181 @@ class ProductSellByAmountTest extends TestCase
             'component_product_code' => $materialCode,
             'quantity' => 0.5,
         ]);
+    }
+
+    public function test_service_expense_setting_round_trips_in_product_catalog(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $enabledModules = is_array($organization->enabled_modules)
+            ? $organization->enabled_modules
+            : [];
+        $enabledModules['service_sales'] = true;
+        $organization->update(['enabled_modules' => $enabledModules]);
+        $this->setServiceSalesEnabled($organization, true);
+        $uom = $this->createLiquidUom($user);
+        $enabledCode = 'SERVICE-EXPENSE-'.uniqid();
+        $defaultCode = 'SERVICE-NO-EXPENSE-'.uniqid();
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => $enabledCode,
+            'product_name' => 'Spa treatment',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 100,
+            'vat_id' => 1,
+            'is_service' => true,
+            'uses_expenses' => true,
+            'branch_id' => $user->branch_id,
+        ])->assertCreated()
+            ->assertJsonPath('uses_expenses', true);
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => $defaultCode,
+            'product_name' => 'Basic service',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 100,
+            'vat_id' => 1,
+            'is_service' => true,
+            'branch_id' => $user->branch_id,
+        ])->assertCreated()
+            ->assertJsonPath('uses_expenses', false);
+
+        $this->getJson('/api/v1/products?fields=lean')
+            ->assertOk()
+            ->assertJsonFragment([
+                'product_code' => $enabledCode,
+                'uses_expenses' => true,
+            ])
+            ->assertJsonFragment([
+                'product_code' => $defaultCode,
+                'uses_expenses' => false,
+            ]);
+
+        $this->putJson("/api/v1/products/{$enabledCode}", [
+            'uses_expenses' => false,
+        ])->assertOk()
+            ->assertJsonPath('uses_expenses', false);
+
+        $this->assertDatabaseHas('products', [
+            'product_code' => $enabledCode,
+            'uses_expenses' => false,
+        ]);
+    }
+
+    public function test_services_require_a_positive_minimum_price_and_cannot_have_opening_stock(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $this->setServiceSalesEnabled($organization, true);
+        $uom = $this->createLiquidUom($user);
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => 'SERVICE-ZERO-'.uniqid(),
+            'product_name' => 'Free service',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 0,
+            'vat_id' => 1,
+            'is_service' => true,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('unit_price');
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => 'SERVICE-STOCK-'.uniqid(),
+            'product_name' => 'Service with stock',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 100,
+            'vat_id' => 1,
+            'is_service' => true,
+            'opening_stock' => [
+                'branch_id' => $user->branch_id,
+                'shop_quantity' => 1,
+                'store_quantity' => 0,
+            ],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('opening_stock');
+    }
+
+    public function test_platform_can_enable_service_sales_for_an_organization(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $settings = is_array($organization->module_settings) ? $organization->module_settings : [];
+        $sales = is_array($settings['sales'] ?? null) ? $settings['sales'] : [];
+        $sales['service_sales_enabled'] = false;
+        $settings['sales'] = $sales;
+        $organization->update(['module_settings' => $settings]);
+
+        $platformConfig = app(\App\Services\OrganizationPlatformConfigService::class);
+        $this->assertFalse($platformConfig->salesPlatformConfigForOrganization($organization)['service_sales_enabled']);
+
+        $platformConfig->applySalesPlatformConfig($organization, ['service_sales_enabled' => true]);
+
+        $this->assertTrue(
+            $platformConfig->salesPlatformConfigForOrganization($organization)['service_sales_enabled'],
+        );
+    }
+
+    public function test_service_products_cannot_be_registered_when_platform_setting_is_disabled(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $enabledModules = is_array($organization->enabled_modules)
+            ? $organization->enabled_modules
+            : [];
+        $enabledModules['service_sales'] = true;
+        $organization->update(['enabled_modules' => $enabledModules]);
+        $this->setServiceSalesEnabled($organization, false);
+        $uom = $this->createLiquidUom($user);
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => 'DISABLED-SERVICE-'.uniqid(),
+            'product_name' => 'Disabled service',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 1200,
+            'vat_id' => 1,
+            'is_service' => true,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('is_service');
+    }
+
+    public function test_service_product_setup_cannot_be_updated_after_platform_setting_is_disabled(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $this->setServiceSalesEnabled($organization, true);
+        $uom = $this->createLiquidUom($user);
+        $serviceCode = 'DISABLED-UPDATE-SERVICE-'.uniqid();
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => $serviceCode,
+            'product_name' => 'Existing service',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 1200,
+            'vat_id' => 1,
+            'is_service' => true,
+        ])->assertCreated();
+
+        $this->putJson("/api/v1/products/{$serviceCode}", [
+            'unit_price' => 0,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('unit_price');
+
+        $this->setServiceSalesEnabled($organization, false);
+
+        $this->putJson("/api/v1/products/{$serviceCode}", [
+            'service_components' => [],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('is_service');
     }
 
     public function test_amount_sales_allow_a_liquid_base_unit_without_packaging(): void
@@ -331,6 +532,7 @@ class ProductSellByAmountTest extends TestCase
             : [];
         $enabledModules['service_sales'] = true;
         $organization->update(['enabled_modules' => $enabledModules]);
+        $this->setServiceSalesEnabled($organization, true);
         $uom = $this->createLiquidUom($user);
         $materialCode = 'SERVICE-MATERIAL-'.uniqid();
         $otherCode = 'OTHER-MATERIAL-'.uniqid();
@@ -418,6 +620,7 @@ class ProductSellByAmountTest extends TestCase
             : [];
         $enabledModules['service_sales'] = true;
         $organization->update(['enabled_modules' => $enabledModules]);
+        $this->setServiceSalesEnabled($organization, true);
 
         $laborer = $this->postJson('/api/v1/sales/service-laborers', [
             'full_name' => 'Sam Service',
@@ -464,6 +667,7 @@ class ProductSellByAmountTest extends TestCase
             : [];
         $enabledModules['service_sales'] = true;
         $organization->update(['enabled_modules' => $enabledModules]);
+        $this->setServiceSalesEnabled($organization, true);
 
         $laborer = $this->postJson('/api/v1/sales/service-laborers', [
             'full_name' => 'Taylor Service',
@@ -553,5 +757,14 @@ class ProductSellByAmountTest extends TestCase
             'organization_id' => $user->organization_id,
             'created_by' => $user->id,
         ]);
+    }
+
+    private function setServiceSalesEnabled(Organization $organization, bool $enabled): void
+    {
+        $settings = is_array($organization->module_settings) ? $organization->module_settings : [];
+        $sales = is_array($settings['sales'] ?? null) ? $settings['sales'] : [];
+        $sales['service_sales_enabled'] = $enabled;
+        $settings['sales'] = $sales;
+        $organization->update(['module_settings' => $settings]);
     }
 }

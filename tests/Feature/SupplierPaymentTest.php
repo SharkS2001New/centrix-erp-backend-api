@@ -7,6 +7,7 @@ use App\Models\LpoSupplierInvoice;
 use App\Models\LpoTxn;
 use App\Models\Branch;
 use App\Models\PaymentMethod;
+use App\Models\Product;
 use App\Models\Supplier;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
@@ -111,6 +112,59 @@ class SupplierPaymentTest extends TestCase
         $this->assertNotNull($purchase);
         $this->assertEquals(500, $purchase['amount_paid']);
         $this->assertEquals(500, $purchase['balance_due']);
+    }
+
+    public function test_unreceived_lpo_balance_uses_purchase_net_amount(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+
+        $supplier = Supplier::where('supplier_code', 'SUP-001')->firstOrFail();
+        $this->ensureLpoStatuses();
+        $orgId = (int) $admin->organization_id;
+        $nextSeq = (int) LpoMst::query()->where('organization_id', $orgId)->max('lpo_seq') + 1;
+
+        $lpo = LpoMst::create([
+            'organization_id' => $orgId,
+            'lpo_seq' => $nextSeq,
+            'supplier_id' => $supplier->id,
+            'reference_number' => 'PO-AWAITING-RECEIVE',
+            'total_amount' => 1000,
+            'net_amount' => 1000,
+            'created_by' => $admin->id,
+            'created_at' => now(),
+            'lpo_status_code' => 3,
+        ]);
+
+        LpoTxn::create([
+            'lpo_no' => $lpo->lpo_no,
+            'product_code' => Product::where('organization_id', $orgId)->value('product_code'),
+            'ordered_qty' => 10,
+            'received_qty' => 0,
+            'cost_price' => 100,
+            'uom' => 'kg',
+        ]);
+
+        $method = PaymentMethod::query()->firstOrFail();
+        $this->postJson("/api/v1/suppliers/{$supplier->id}/payments", [
+            'lpo_no' => $lpo->lpo_no,
+            'payment_method_id' => $method->id,
+            'amount_paid' => 400,
+            'manual_amount' => true,
+            'declared_payable' => 1000,
+            'date_paid' => '2026-06-10',
+        ])->assertCreated();
+
+        $summary = $this->getJson("/api/v1/suppliers/{$supplier->id}/summary")
+            ->assertOk()
+            ->json();
+
+        $this->assertEquals(1000.0, (float) $summary['stats']['total_purchases']);
+        $this->assertEquals(400.0, (float) $summary['stats']['total_paid']);
+        $this->assertEquals(600.0, (float) $summary['supplier']['current_balance']);
+
+        $purchase = collect($summary['purchases'])->firstWhere('lpo_no', $lpo->lpo_no);
+        $this->assertEquals(600.0, (float) ($purchase['balance_due'] ?? -1));
     }
 
     public function test_full_lpo_payment_marks_lpo_cleared(): void

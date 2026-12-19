@@ -24,10 +24,14 @@ class BranchStockTransfer extends Model
         'to_location',
         'notes',
         'created_by',
+        'status',
+        'accepted_by',
+        'accepted_at',
     ];
 
     protected $casts = [
         'quantity' => 'float',
+        'accepted_at' => 'datetime',
     ];
 
     public function fromBranch()
@@ -43,5 +47,10 @@ class BranchStockTransfer extends Model
     public function creator()
     {
         return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function accepter()
+    {
+        return $this->belongsTo(User::class, 'accepted_by');
     }
 }

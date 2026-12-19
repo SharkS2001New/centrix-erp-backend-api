@@ -461,6 +461,7 @@ class MobileDriverService
         $code = strtoupper(trim((string) ($data['payment_method_code'] ?? 'CASH')));
         $method = PaymentMethod::query()
             ->where('organization_id', $user->organization_id)
+            ->forBranch($sale->branch_id ? (int) $sale->branch_id : null)
             ->where('method_code', $code)
             ->where('is_active', true)
             ->first();

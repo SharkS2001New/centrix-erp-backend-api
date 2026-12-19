@@ -6,6 +6,7 @@ use App\Models\Customer;
 use App\Models\CustomerInvoice;
 use App\Models\CustomerInvoicePayment;
 use App\Models\Organization;
+use App\Models\PaymentMethod;
 use App\Models\User;
 use App\Services\Erp\ErpContext;
 use App\Services\Notifications\CustomerNotificationService;
@@ -63,9 +64,25 @@ class CustomerReceivablePaymentService
             $invoiceId,
         ) {
             $invoices = $this->lockOpenInvoices($organizationId, $customerNum, $invoiceId);
+            $paymentMethod = PaymentMethod::query()
+                ->where('organization_id', $organizationId)
+                ->whereKey($paymentMethodId)
+                ->first();
+            if (! $paymentMethod) {
+                throw ValidationException::withMessages([
+                    'payment_method_id' => ['Payment method is not set up for this organization.'],
+                ]);
+            }
+            $invoices = $invoices->filter(function (CustomerInvoice $invoice) use ($paymentMethod, $user): bool {
+                $branchId = $invoice->branch_id
+                    ? (int) $invoice->branch_id
+                    : ($user->branch_id ? (int) $user->branch_id : null);
+
+                return $paymentMethod->isAvailableAtBranch($branchId);
+            })->values();
             if ($invoices->isEmpty()) {
                 throw ValidationException::withMessages([
-                    'amount_paid' => ['This customer has no unpaid invoices to collect against.'],
+                    'amount_paid' => ['This customer has no unpaid invoices available for the selected payment method.'],
                 ]);
             }
 

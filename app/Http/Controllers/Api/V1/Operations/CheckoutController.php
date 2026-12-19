@@ -801,7 +801,13 @@ class CheckoutController extends Controller
             $orderChange = max(0, round((float) ($input['order_change'] ?? 0), 2));
             $amountTendered = max(0, round((float) ($input['amount_tendered'] ?? 0), 2));
             $tillAmountDue = max(0, round((float) ($input['till_amount_due'] ?? 0), 2));
-            $tillTender = max($payNow, $amountTendered, round($payNow + $orderChange, 2));
+            $splitTender = in_array((string) $cart->channel, ['pos', 'backend'], true)
+                ? round(array_sum(array_column(
+                    $this->normalizeCheckoutPaymentSplits($input['payment_splits'] ?? null),
+                    'amount',
+                )), 2)
+                : 0.0;
+            $tillTender = max($payNow, $amountTendered, round($payNow + $orderChange, 2), $splitTender);
             $allowPartialPayment = filter_var(
                 $input['allow_partial_payment'] ?? false,
                 FILTER_VALIDATE_BOOLEAN,
@@ -1683,6 +1689,7 @@ class CheckoutController extends Controller
                         $method = $this->resolveCheckoutPaymentMethod(
                             (int) $sale->organization_id,
                             $methodCode,
+                            $sale->branch_id ? (int) $sale->branch_id : null,
                         );
                         if (! $method) {
                             throw new InvalidArgumentException("Payment method {$methodCode} is not configured.");
@@ -1701,6 +1708,7 @@ class CheckoutController extends Controller
                     $method = $this->resolveCheckoutPaymentMethod(
                         (int) $sale->organization_id,
                         (string) $sale->payment_method_code,
+                        $sale->branch_id ? (int) $sale->branch_id : null,
                     );
                     if ($method) {
                         SalePayment::create([
@@ -1721,6 +1729,7 @@ class CheckoutController extends Controller
                     $mpesaMethod = $this->resolveCheckoutPaymentMethod(
                         (int) $sale->organization_id,
                         'MPESA',
+                        $sale->branch_id ? (int) $sale->branch_id : null,
                     );
                     if ($mpesaMethod) {
                         SalePayment::create([
@@ -1739,6 +1748,7 @@ class CheckoutController extends Controller
                 $mpesaMethod = $this->resolveCheckoutPaymentMethod(
                     (int) $sale->organization_id,
                     'MPESA',
+                    $sale->branch_id ? (int) $sale->branch_id : null,
                 );
                 if ($mpesaMethod) {
                     SalePayment::create([
@@ -2994,6 +3004,7 @@ class CheckoutController extends Controller
             $method = $this->resolveCheckoutPaymentMethod(
                 (int) $sale->organization_id,
                 (string) $methodCode,
+                $sale->branch_id ? (int) $sale->branch_id : null,
             );
             if (! $method) {
                 continue;
@@ -3150,10 +3161,14 @@ class CheckoutController extends Controller
         // Tender columns rebuilt once via syncSaleTenderColumnsFromPayments.
     }
 
-    protected function resolveCheckoutPaymentMethod(int $organizationId, string $methodCode): ?PaymentMethod
+    protected function resolveCheckoutPaymentMethod(
+        int $organizationId,
+        string $methodCode,
+        ?int $branchId,
+    ): ?PaymentMethod
     {
         return app(OrganizationReferenceDataService::class)
-            ->resolvePaymentMethod($organizationId, $methodCode);
+            ->resolvePaymentMethod($organizationId, $methodCode, $branchId);
     }
 
     /**

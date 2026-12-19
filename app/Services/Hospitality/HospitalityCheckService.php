@@ -735,7 +735,11 @@ class HospitalityCheckService
             }
             if ($code === 'ROOM') {
                 $hasRoomCharge = true;
-            } elseif (! $this->isAllowedHotelPosTender((int) $org->id, $code)) {
+            } elseif (! $this->isAllowedHotelPosTender(
+                (int) $org->id,
+                $code,
+                $check->branch_id ? (int) $check->branch_id : null,
+            )) {
                 throw ValidationException::withMessages([
                     'payments' => ["Payment method {$code} is not enabled for this organization."],
                 ]);
@@ -1386,7 +1390,11 @@ class HospitalityCheckService
      * Hotel POS tenders: Admin → Payment methods (is_active), plus standard POS codes
      * (Cash / M-Pesa / Equity / KCB / Other / Cheque / Card / Bank) used by retail POS.
      */
-    protected function isAllowedHotelPosTender(int $organizationId, string $methodCode): bool
+    protected function isAllowedHotelPosTender(
+        int $organizationId,
+        string $methodCode,
+        ?int $branchId,
+    ): bool
     {
         $wanted = strtoupper(trim($methodCode));
         if ($wanted === '') {
@@ -1398,14 +1406,18 @@ class HospitalityCheckService
             return true;
         }
 
-        return $this->orgPaymentMethodIsActive($organizationId, $wanted);
+        return $this->orgPaymentMethodIsActive($organizationId, $wanted, $branchId);
     }
 
     /**
      * Hotel POS tenders must match Admin → Payment methods (is_active) for the org.
      * BANK / EQUITY / KCB / OTHER / CARD share aliases so a single "Bank" row can unlock banks.
      */
-    protected function orgPaymentMethodIsActive(int $organizationId, string $methodCode): bool
+    protected function orgPaymentMethodIsActive(
+        int $organizationId,
+        string $methodCode,
+        ?int $branchId,
+    ): bool
     {
         $wanted = strtoupper(trim($methodCode));
         if ($wanted === '') {
@@ -1423,6 +1435,7 @@ class HospitalityCheckService
 
         return PaymentMethod::query()
             ->where('organization_id', $organizationId)
+            ->forBranch($branchId)
             ->where('is_active', true)
             ->whereIn('method_code', $aliases)
             ->exists();

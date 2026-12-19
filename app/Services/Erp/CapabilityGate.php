@@ -262,7 +262,7 @@ class CapabilityGate
             return filter_var($salesSettings['service_sales_enabled'], FILTER_VALIDATE_BOOLEAN);
         }
 
-        return $this->enabled('service_sales');
+        return false;
     }
 
     /** @return array<string, bool> */

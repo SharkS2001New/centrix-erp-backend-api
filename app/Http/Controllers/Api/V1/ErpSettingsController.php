@@ -109,7 +109,6 @@ class ErpSettingsController extends Controller
             'allow_sell_from_store',
             'enable_retail_pricing',
             'enable_retail_package_selling',
-            'service_sales_enabled',
             'allow_discounts',
             'allow_edit_line_discount',
             'allow_pos_edit_line_discount',
@@ -700,6 +699,7 @@ class ErpSettingsController extends Controller
             'default_pos_sale_location',
             'default_distribution_sale_location',
             'stock_adjustment_approval_enabled',
+            'branch_transfer_acceptance_enabled',
             'damage_write_off_approval_enabled',
         ];
 
@@ -723,6 +723,7 @@ class ErpSettingsController extends Controller
             'retail_shop_wholesale_store_stock' => 'sometimes|boolean',
             'enable_barcode_scanner' => 'sometimes|boolean',
             'stock_adjustment_approval_enabled' => 'sometimes|boolean',
+            'branch_transfer_acceptance_enabled' => 'sometimes|boolean',
             'damage_write_off_approval_enabled' => 'sometimes|boolean',
             'allow_negative_stock' => 'sometimes|boolean',
             'stock_alert_mode' => 'sometimes|in:per_product,global,both',
@@ -813,6 +814,7 @@ class ErpSettingsController extends Controller
             'enable_retail_package_selling' => (bool) ($sales['enable_retail_package_selling'] ?? false),
             'retail_shop_wholesale_store_stock' => (bool) ($sales['retail_shop_wholesale_store_stock'] ?? false),
             'enable_barcode_scanner' => (bool) ($sales['enable_barcode_scanner'] ?? false),
+            'branch_transfer_acceptance_enabled' => (bool) ($inventory['branch_transfer_acceptance_enabled'] ?? false),
             'allow_negative_stock' => (bool) ($system?->allow_below_stock ?? false),
             'stock_alert_mode' => $system?->stock_alert_mode ?? 'per_product',
             'global_low_stock_threshold' => $system?->global_low_stock_threshold,

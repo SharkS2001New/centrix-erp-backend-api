@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Organization;
+use App\Models\Branch;
 use App\Models\PaymentMethod;
 use App\Models\Permission;
 use App\Models\PlatformSubscription;
@@ -196,8 +197,91 @@ class PaymentMethodAccessTest extends TestCase
 
         $this->deleteJson('/api/v1/payment-methods/'.$cash->id)
             ->assertStatus(422);
+        $this->patchJson('/api/v1/payment-methods/'.$cash->id, [
+            'branch_id' => $admin->branch_id,
+        ])->assertStatus(422)->assertJsonValidationErrors(['branch_id']);
 
         $this->assertDatabaseHas('payment_methods', ['id' => $cash->id, 'method_code' => 'CASH']);
+    }
+
+    public function test_custom_payment_methods_are_visible_only_in_their_branch_or_organization_wide(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureOrgSubscription($admin);
+        $branchOne = (int) $admin->branch_id;
+        $branchTwo = Branch::create([
+            'organization_id' => $admin->organization_id,
+            'branch_code' => 'PAYMENT-BRANCH-'.uniqid(),
+            'branch_name' => 'Payment Branch Two',
+            'is_active' => true,
+        ]);
+        $organizationWide = PaymentMethod::create([
+            'organization_id' => $admin->organization_id,
+            'method_name' => 'Organization NCBA',
+            'method_code' => 'ORGNCBA'.substr(uniqid(), -10),
+            'requires_reference' => true,
+            'is_active' => true,
+        ]);
+        $branchOneMethod = PaymentMethod::create([
+            'organization_id' => $admin->organization_id,
+            'method_name' => 'Branch One NCBA',
+            'method_code' => 'BR1NCBA'.substr(uniqid(), -10),
+            'requires_reference' => true,
+            'is_active' => true,
+            'branch_id' => $branchOne,
+        ]);
+        $branchTwoMethod = PaymentMethod::create([
+            'organization_id' => $admin->organization_id,
+            'method_name' => 'Branch Two NCBA',
+            'method_code' => 'BR2NCBA'.substr(uniqid(), -10),
+            'requires_reference' => true,
+            'is_active' => true,
+            'branch_id' => $branchTwo->id,
+        ]);
+
+        $role = Role::query()->create([
+            'role_name' => 'Branch Payment Picker '.uniqid(),
+            'scope' => 'branch',
+            'is_active' => true,
+        ]);
+        $this->grantRolePermissions($role->id, [
+            'payments.sale_payments.view',
+            'payments.sale_payments.create',
+        ]);
+        $cashier = User::create([
+            'organization_id' => $admin->organization_id,
+            'branch_id' => $branchOne,
+            'role_id' => $role->id,
+            'username' => 'branch_payment_picker_'.uniqid(),
+            'password' => Hash::make('password'),
+            'full_name' => 'Branch Payment Picker',
+            'access_scope' => 'branch',
+            'login_channels' => ['backoffice', 'pos'],
+            'is_active' => true,
+        ]);
+
+        Sanctum::actingAs($cashier);
+        $branchOneMethods = collect(
+            $this->getJson('/api/v1/payment-methods?per_page=200&filter%5Bis_active%5D=1')
+                ->assertOk()
+                ->json('data'),
+        )->pluck('id')->map(fn ($id) => (int) $id);
+        $this->assertTrue($branchOneMethods->contains((int) $organizationWide->id));
+        $this->assertTrue($branchOneMethods->contains((int) $branchOneMethod->id));
+        $this->assertFalse($branchOneMethods->contains((int) $branchTwoMethod->id));
+
+        $this->getJson('/api/v1/payment-methods?branch_id='.$branchTwo->id)
+            ->assertForbidden();
+
+        Sanctum::actingAs($admin);
+        $branchTwoMethods = collect(
+            $this->getJson('/api/v1/payment-methods?per_page=200&branch_id='.$branchTwo->id)
+                ->assertOk()
+                ->json('data'),
+        )->pluck('id')->map(fn ($id) => (int) $id);
+        $this->assertTrue($branchTwoMethods->contains((int) $organizationWide->id));
+        $this->assertTrue($branchTwoMethods->contains((int) $branchTwoMethod->id));
+        $this->assertFalse($branchTwoMethods->contains((int) $branchOneMethod->id));
     }
 
     public function test_recording_payments_filter_follows_org_sales_toggles(): void

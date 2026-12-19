@@ -68,6 +68,8 @@ class OrganizationPlatformConfigServiceTest extends TestCase
         $service = app(OrganizationPlatformConfigService::class);
 
         $wholesale = $service->defaultSalesPlatformConfig('wholesale_retail');
+        $this->assertFalse($wholesale['service_sales_enabled']);
+        $this->assertContains('service_sales_enabled', $service->platformControlledSalesKeys());
         $this->assertFalse($wholesale['as_mobile_new_order_pending']);
         $this->assertContains('as_mobile_new_order_pending', $service->platformControlledSalesKeys());
         $this->assertSame(14, $wholesale['orders_list_default_days']);
@@ -99,6 +101,28 @@ class OrganizationPlatformConfigServiceTest extends TestCase
             ['booked', 'pending', 'unpaid', 'pending_payment', 'paid', 'processed', 'delivered', 'completed'],
             array_column($distribution['order_workflow']['steps'], 'status'),
         );
+    }
+
+    public function test_sales_platform_config_reads_service_sales_from_organization_capability(): void
+    {
+        $org = new Organization([
+            'enabled_modules' => ['sales.pos' => true],
+            'module_settings' => [
+                'sales' => ['service_sales_enabled' => true],
+            ],
+        ]);
+
+        $config = app(OrganizationPlatformConfigService::class)->salesPlatformConfigForOrganization($org);
+
+        $this->assertTrue($config['service_sales_enabled']);
+    }
+
+    public function test_org_manager_sales_payload_cannot_change_service_sales(): void
+    {
+        $filtered = app(OrganizationPlatformConfigService::class)
+            ->filterOrgManagerSalesPayload(['service_sales_enabled' => true]);
+
+        $this->assertArrayNotHasKey('service_sales_enabled', $filtered);
     }
 
     public function test_setup_profile_sales_defaults_override_provisioning_configuration(): void

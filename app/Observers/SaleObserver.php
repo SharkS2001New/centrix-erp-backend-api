@@ -3,20 +3,25 @@
 namespace App\Observers;
 
 use App\Models\Sale;
+use App\Models\SalePayment;
 use App\Models\User;
 use App\Services\Accounting\CustomerInvoiceService;
 use App\Services\Cache\CompletedSalesCacheService;
 use App\Services\Erp\ErpContext;
+use App\Services\Organization\OrganizationReferenceDataService;
 use App\Services\Sales\MobileSalesService;
 use App\Services\Sales\SaleRouteResolver;
 use App\Support\EffectiveSaleDate;
 use App\Support\SalePaymentStatus;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Schema;
 
 class SaleObserver
 {
     public function saving(Sale $sale): void
     {
+        $this->syncCustomMethodAmountPaid($sale);
+
         // payment_status is a denormalized cache — always rewrite from amounts so
         // badges, reminders, and any leftover label readers stay truthful.
         SalePaymentStatus::syncModel($sale);
@@ -46,6 +51,30 @@ class SaleObserver
 
         if ($routeId) {
             $sale->route_id = $routeId;
+        }
+    }
+
+    private function syncCustomMethodAmountPaid(Sale $sale): void
+    {
+        if (
+            ! $sale->exists
+            || ! $sale->getKey()
+            || in_array((string) $sale->status, ['cancelled', 'expired'], true)
+            || (float) ($sale->amount_paid ?? 0) + SalePaymentStatus::EPSILON >= (float) ($sale->order_total ?? 0)
+            || blank($sale->payment_method_code)
+            || app(OrganizationReferenceDataService::class)
+                ->isSystemMethodCode((string) $sale->payment_method_code)
+            || ! Schema::hasTable('sale_payments')
+        ) {
+            return;
+        }
+
+        $recordedPayments = (float) SalePayment::query()
+            ->where('sale_id', $sale->getKey())
+            ->sum('amount');
+
+        if ($recordedPayments > (float) ($sale->amount_paid ?? 0) + SalePaymentStatus::EPSILON) {
+            $sale->amount_paid = $recordedPayments;
         }
     }
 

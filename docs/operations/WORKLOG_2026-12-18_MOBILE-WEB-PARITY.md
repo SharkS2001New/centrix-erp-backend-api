@@ -277,3 +277,41 @@ counts alone.
 - Expiry stock restoration passed (8 tests, 31 assertions). No production data
   was changed. No commit or push was made; oracle validation remains
   unavailable.
+
+## Follow-up — conditional service sale expenses (in progress)
+
+- User confirmed the product setting and expense prompt should apply to
+  Backoffice Web and Mobile, existing service products should remain enabled to
+  preserve current Mobile behavior, and expense entries should be optional.
+- Existing backend cart/sale-line storage and expense ledger support are
+  present. Mobile currently displays expense inputs for every service;
+  Backoffice POS has no service expense input, and products have no
+  `uses_expenses` flag.
+- Implementing an additive product flag with existing-service backfill, then
+  gating optional per-sale expense entry in both POS clients. Validation
+  results are pending.
+
+### Implementation and validation — 2026-12-19
+
+- Added the additive `products.uses_expenses` boolean with a safe `false`
+  default and migration backfill enabling it for existing service products.
+  New services default to disabled. The API validates, persists, and includes
+  the property in lean product catalog responses; the SQL schema snapshot is
+  updated.
+- Added the setting to the Web and Mobile product forms. Both POS clients now
+  show optional service expense entry only for flagged services, keep material
+  usage available independently, validate entered expenses, and submit or
+  preserve line expense data through cart edits and offline/local cart flows.
+- Verification:
+  - Direct PHPUnit: service expense setting round-trip passed (1 test, 12
+    assertions).
+  - Web Vitest: product-form and cart-merge tests passed (86 tests); ESLint
+    reported zero errors and 32 existing hook-dependency warnings in the large
+    POS screen.
+  - Flutter catalog test passed (19 tests). Dart analysis found no errors; its
+    four warnings are in the unrelated existing sales-report fallback in
+    `erp_api.dart`.
+  - The full `ProductSellByAmountTest` run still has unrelated existing
+    failures: a `discount_value` representation assertion and missing
+    `payment_methods.branch_id` in checkout-related test setup.
+- The oracle validation tool was not available. No commit or push was made.

@@ -176,7 +176,12 @@ class HospitalityFolioService
             }
         }
 
-        if (! $isInternalDeposit && ! $isRefund && ! $this->orgPaymentMethodIsActive((int) $folio->organization_id, $code)) {
+        $branchId = $folio->branch_id ? (int) $folio->branch_id : null;
+        if (
+            ! $isInternalDeposit
+            && ! $isRefund
+            && ! $this->orgPaymentMethodIsActive((int) $folio->organization_id, $code, $branchId)
+        ) {
             throw ValidationException::withMessages([
                 'method_code' => ["Payment method {$code} is not active for this organization. Enable it under Admin → Payment methods."],
             ]);
@@ -186,6 +191,7 @@ class HospitalityFolioService
         if (! $isInternalDeposit && ! $isRefund) {
             $paymentMethodId = PaymentMethod::query()
                 ->where('organization_id', $folio->organization_id)
+                ->forBranch($branchId)
                 ->where('is_active', true)
                 ->whereIn('method_code', $this->methodCodeAliases($code))
                 ->value('id');
@@ -207,10 +213,15 @@ class HospitalityFolioService
     /**
      * Folio tenders must match Admin → Payment methods (is_active) for the org.
      */
-    protected function orgPaymentMethodIsActive(int $organizationId, string $methodCode): bool
+    protected function orgPaymentMethodIsActive(
+        int $organizationId,
+        string $methodCode,
+        ?int $branchId,
+    ): bool
     {
         return PaymentMethod::query()
             ->where('organization_id', $organizationId)
+            ->forBranch($branchId)
             ->where('is_active', true)
             ->whereIn('method_code', $this->methodCodeAliases($methodCode))
             ->exists();

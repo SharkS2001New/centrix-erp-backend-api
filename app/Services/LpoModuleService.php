@@ -417,7 +417,7 @@ class LpoModuleService
                 ->sum('total_amount')
             : 0.0;
         $netAmount = (float) ($lpo->net_amount ?? $lpo->total_amount ?? 0);
-        $payableBalance = max(0, $receivedPayable - $paymentsTotal - $supplierCreditTotal);
+        $payableBalance = max(0, $netAmount - $paymentsTotal - $supplierCreditTotal);
 
         $itemsFullyReturned = $lineRows->isNotEmpty()
             && $lineRows->every(fn (array $line) => ($line['receive_status'] ?? '') === 'fully_returned');

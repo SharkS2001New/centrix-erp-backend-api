@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Customer;
 use App\Models\CustomerInvoice;
+use App\Models\PaymentMethod;
 use App\Models\Product;
 use App\Models\User;
 use Laravel\Sanctum\Sanctum;
@@ -13,6 +14,102 @@ use Tests\TestCase;
 class CustomerInvoiceFromCheckoutTest extends TestCase
 {
     use RefreshesErpDatabase;
+
+    public function test_custom_payment_method_marks_fully_paid_pos_checkout_as_paid(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+        $product = Product::query()->whereNull('deleted_at')->firstOrFail();
+        $method = PaymentMethod::query()->create([
+            'method_name' => 'NCBA',
+            'method_code' => 'NCBA',
+            'requires_reference' => false,
+            'is_active' => true,
+            'organization_id' => $admin->organization_id,
+        ]);
+
+        $cartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $admin->branch_id,
+        ])->assertCreated()->json('id');
+
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => $product->product_code,
+            'quantity' => 1,
+        ])->assertCreated();
+
+        $total = (float) $this->getJson("/api/v1/sales/carts/{$cartId}")
+            ->json('lines.0.amount');
+        $response = $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'payment_method_code' => 'NCBA',
+            'payment_splits' => [[
+                'method_code' => 'NCBA',
+                'amount' => $total,
+            ]],
+            'pay_now' => $total,
+            'amount_tendered' => $total,
+            'is_credit_sale' => false,
+        ])->assertCreated()
+            ->assertJsonPath('payment_status', 'paid')
+            ->assertJsonPath('status', 'completed');
+
+        $saleId = (int) $response->json('id');
+        $this->assertEqualsWithDelta($total, (float) $response->json('amount_paid'), 0.01);
+        $this->assertDatabaseHas('sale_payments', [
+            'sale_id' => $saleId,
+            'payment_method_id' => $method->id,
+            'amount' => $total,
+        ]);
+    }
+
+    public function test_custom_payment_split_settles_order_with_stale_credit_flag(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+        $product = Product::query()->whereNull('deleted_at')->firstOrFail();
+        $method = PaymentMethod::query()->create([
+            'method_name' => 'NCBA',
+            'method_code' => 'NCBA',
+            'requires_reference' => false,
+            'is_active' => true,
+            'organization_id' => $admin->organization_id,
+        ]);
+
+        $cartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $admin->branch_id,
+        ])->assertCreated()->json('id');
+
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => $product->product_code,
+            'quantity' => 1,
+        ])->assertCreated();
+
+        $total = (float) $this->getJson("/api/v1/sales/carts/{$cartId}")
+            ->json('lines.0.amount');
+        $response = $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'payment_method_code' => 'NCBA',
+            'payment_splits' => [[
+                'method_code' => 'NCBA',
+                'amount' => $total,
+            ]],
+            'pay_now' => 0,
+            'is_credit_sale' => true,
+        ])->assertCreated()
+            ->assertJsonPath('payment_status', 'paid')
+            ->assertJsonPath('status', 'completed');
+
+        $this->assertDatabaseHas('sales', [
+            'id' => (int) $response->json('id'),
+            'amount_paid' => $total,
+            'is_credit_sale' => 0,
+        ]);
+        $this->assertDatabaseHas('sale_payments', [
+            'sale_id' => (int) $response->json('id'),
+            'payment_method_id' => $method->id,
+            'amount' => $total,
+        ]);
+    }
 
     public function test_checkout_creates_customer_invoice_for_registered_customer_even_when_fully_paid(): void
     {
