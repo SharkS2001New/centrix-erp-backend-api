@@ -86,8 +86,12 @@ class ProductController extends BaseResourceController
                 ? $product->branch?->branch_name
                 : null,
         ]);
-        $data['extra_attributes'] = $this->productAttributes->visibleProductValues($product, $request);
-        $data['extra_attribute_labels'] = $this->productAttributes->visibleLabels($product, $request);
+        if ($this->productAttributes->clientSupportsProductAttributes($request)) {
+            $data['extra_attributes'] = $this->productAttributes->visibleProductValues($product, $request);
+            $data['extra_attribute_labels'] = $this->productAttributes->visibleLabels($product, $request);
+        } else {
+            unset($data['extra_attributes'], $data['extra_attribute_labels']);
+        }
         if ($product->is_service) {
             $product->loadMissing('serviceComponents.component');
             $components = $product->serviceComponents;
@@ -1076,7 +1080,14 @@ class ProductController extends BaseResourceController
             $data['created_by'] = $request->user()->id;
             $data = $this->catalogScope->normalizeWriteData($request->user(), $data, request: $request);
         }
-        if (array_key_exists('extra_attributes', $data) || ! empty($data['branch_id'])) {
+        if (array_key_exists('extra_attributes', $data)
+            && ! $this->productAttributes->clientSupportsProductAttributes($request)) {
+            throw ValidationException::withMessages([
+                'extra_attributes' => ['Custom product fields can only be managed in Centrix web and the Centrix AS app.'],
+            ]);
+        }
+        if ($this->productAttributes->clientSupportsProductAttributes($request)
+            && (array_key_exists('extra_attributes', $data) || ! empty($data['branch_id']))) {
             $data['extra_attributes'] = $this->productAttributes->mergeProductValues(
                 (int) $data['organization_id'],
                 (int) $data['branch_id'],
@@ -1273,6 +1284,12 @@ class ProductController extends BaseResourceController
         if ($request->user()) {
             $data['updated_by'] = $request->user()->id;
             $data = $this->catalogScope->normalizeWriteData($request->user(), $data, $model, $request);
+        }
+        if (array_key_exists('extra_attributes', $data)
+            && ! $this->productAttributes->clientSupportsProductAttributes($request)) {
+            throw ValidationException::withMessages([
+                'extra_attributes' => ['Custom product fields can only be managed in Centrix web and the Centrix AS app.'],
+            ]);
         }
         if (array_key_exists('extra_attributes', $data)) {
             $data['extra_attributes'] = $this->productAttributes->mergeProductValues(

@@ -236,3 +236,23 @@ counts alone.
   (including missing `personal_access_tokens` and an already-existing
   `failed_jobs` table). Six tests completed. No destructive reset was attempted.
 - No commit or push was made.
+
+## Follow-up — custom columns route and mobile available stock
+
+- The Web product list requests `/api/v1/product-attributes` with the effective
+  branch ID; the API controller returns enabled definitions for the resolved
+  organization and branch. The route is registered in the local backend
+  (`php artisan route:list --path=product-attributes` lists the index and
+  settings routes). The screenshot's route-not-found response therefore points
+  to the API deployment or configured API host, not to the Web request path.
+  The backend containing this route/controller and the custom-field migration
+  must be deployed to the same API host used by Web.
+- The Web product list prefers branch `shop_quantity` / `store_quantity`
+  (on-hand balances). Mobile sale validation uses `stock_available_shop` /
+  `stock_available_store`, which subtract active reservations. The mobile
+  screenshot's 270-piece request is therefore rejected when the selected
+  branch/location reports zero available. The screenshots do not establish
+  whether stock is reserved or Mobile is scoped to a different branch; verify
+  both before changing stock or reservations.
+- No production database, stock, or reservation records were changed. No
+  source code change, commit, or push was made for this diagnosis.

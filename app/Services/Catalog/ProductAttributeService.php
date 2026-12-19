@@ -10,6 +10,13 @@ use Illuminate\Validation\ValidationException;
 
 class ProductAttributeService
 {
+    public function clientSupportsProductAttributes(?Request $request): bool
+    {
+        $client = strtolower(trim((string) $request?->header('X-Centrix-Client')));
+
+        return in_array($client, ['centrix-erp-web', 'centrixerpasmobileapp'], true);
+    }
+
     /**
      * @return \Illuminate\Database\Eloquent\Collection<int, ProductAttributeDefinition>
      */

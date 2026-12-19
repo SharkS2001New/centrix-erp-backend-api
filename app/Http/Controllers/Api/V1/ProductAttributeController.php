@@ -22,6 +22,10 @@ class ProductAttributeController extends Controller
 
     public function index(Request $request)
     {
+        if (! $this->attributes->clientSupportsProductAttributes($request)) {
+            return response()->json(['data' => []]);
+        }
+
         $organization = $this->erp->resolveOrganization($request);
         $branchId = $this->resolveBranchId($request, false);
         $definitions = $this->attributes->definitions(
@@ -44,6 +48,8 @@ class ProductAttributeController extends Controller
 
     public function settings(Request $request)
     {
+        abort_unless($this->attributes->clientSupportsProductAttributes($request), 403);
+
         $organization = $this->erp->resolveOrganization($request);
         $branchId = $this->resolveBranchId($request, true);
 
@@ -57,6 +63,8 @@ class ProductAttributeController extends Controller
 
     public function updateSettings(Request $request)
     {
+        abort_unless($this->attributes->clientSupportsProductAttributes($request), 403);
+
         $organization = $this->erp->resolveOrganization($request);
         $branchId = $this->resolveBranchId($request, true);
         $data = $request->validate([
