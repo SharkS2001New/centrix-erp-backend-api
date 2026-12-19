@@ -12,9 +12,10 @@ use App\Models\CurrentStock;
 use App\Models\Product;
 use App\Models\StockReservation;
 use App\Models\User;
-use App\Services\Auth\UserAccessService;
 use App\Services\Audit\OperationalAuditService;
+use App\Services\Auth\UserAccessService;
 use App\Services\Inventory\BranchStockTransferAcceptanceService;
+use App\Services\Inventory\StockValuationService;
 use App\Services\Notifications\AdminNotificationService;
 use App\Services\Notifications\InAppNotificationEvents;
 use Illuminate\Http\Request;
@@ -525,7 +526,7 @@ class BranchStockTransferController extends Controller
         }
 
         $allowBelowStock = $this->organizationAllowsBelowStock((int) $user->organization_id);
-        $unitCost = app(\App\Services\Inventory\StockValuationService::class)
+        $unitCost = app(StockValuationService::class)
             ->effectiveUnitCostForProduct((int) $user->organization_id, $productCode);
 
         return DB::transaction(function () use (
@@ -539,6 +540,7 @@ class BranchStockTransferController extends Controller
             $notes,
             $allowBelowStock,
             $unitCost,
+            $pendingAcceptance,
         ) {
             $record = BranchStockTransfer::create([
                 'organization_id' => (int) $user->organization_id,

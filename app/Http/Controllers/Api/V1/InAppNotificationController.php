@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\ActionRequest;
 use App\Models\InAppNotification;
+use App\Models\Sale;
 use App\Services\Notifications\ActionRequestService;
 use App\Services\Notifications\InAppNotificationService;
 use Illuminate\Http\Request;
@@ -47,6 +48,56 @@ class InAppNotificationController extends Controller
 
         return response()->json([
             'data' => $page->items(),
+            'meta' => [
+                'current_page' => $page->currentPage(),
+                'last_page' => $page->lastPage(),
+                'per_page' => $page->perPage(),
+                'total' => $page->total(),
+            ],
+        ]);
+    }
+
+    public function myDiscountApprovals(Request $request)
+    {
+        $user = $request->user();
+        $perPage = min(max((int) $request->input('per_page', 50), 1), 100);
+        $page = ActionRequest::query()
+            ->where('organization_id', $user->organization_id)
+            ->where('requested_by', $user->id)
+            ->where('type', 'discount')
+            ->where('reference_type', 'sale')
+            ->where('status', 'pending')
+            ->orderByDesc('id')
+            ->paginate($perPage);
+
+        $sales = Sale::query()
+            ->where('organization_id', $user->organization_id)
+            ->where('status', 'pending_approval')
+            ->whereIn('id', $page->getCollection()->pluck('reference_id'))
+            ->get(['id', 'order_num', 'order_total', 'status', 'created_at'])
+            ->keyBy('id');
+
+        return response()->json([
+            'data' => $page->getCollection()
+                ->map(function (ActionRequest $actionRequest) use ($sales, $user) {
+                    $sale = $sales->get((int) $actionRequest->reference_id);
+                    if ($sale === null) {
+                        return null;
+                    }
+
+                    return [
+                        'sale' => [
+                            'id' => (int) $sale->id,
+                            'order_num' => (int) $sale->order_num,
+                            'order_total' => round((float) $sale->order_total, 2),
+                            'status' => (string) $sale->status,
+                            'created_at' => $sale->created_at?->toIso8601String(),
+                        ],
+                        'action_request' => $this->actionRequests->presentForViewer($actionRequest, $user),
+                    ];
+                })
+                ->filter()
+                ->values(),
             'meta' => [
                 'current_page' => $page->currentPage(),
                 'last_page' => $page->lastPage(),

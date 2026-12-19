@@ -127,8 +127,7 @@ class BranchStockTransferAcceptanceService
 
             if (
                 $transfers->count() !== count($transferIds)
-                || $transfers->contains(fn (BranchStockTransfer $transfer) =>
-                    $transfer->status !== 'pending'
+                || $transfers->contains(fn (BranchStockTransfer $transfer) => $transfer->status !== 'pending'
                     || (int) $transfer->to_branch_id !== $toBranchId
                     || (int) $transfer->from_branch_id !== (int) ($request->payload['from_branch_id'] ?? 0)
                 )

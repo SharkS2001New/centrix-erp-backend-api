@@ -849,6 +849,7 @@ Route::prefix('v1')->group(function () {
         Route::post('notifications/clear-all', [InAppNotificationController::class, 'clearAll']);
         Route::post('notifications/{id}/read', [InAppNotificationController::class, 'markRead']);
         Route::post('notifications/{id}/dismiss', [InAppNotificationController::class, 'dismiss']);
+        Route::get('action-requests/my-discount-approvals', [InAppNotificationController::class, 'myDiscountApprovals']);
         Route::post('action-requests/{id}/approve', [InAppNotificationController::class, 'approveActionRequest']);
         Route::post('action-requests/{id}/reject', [InAppNotificationController::class, 'rejectActionRequest']);
         Route::post('action-requests/{id}/remind', [InAppNotificationController::class, 'remindActionRequest']);

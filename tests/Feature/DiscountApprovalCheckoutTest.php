@@ -235,6 +235,11 @@ class DiscountApprovalCheckoutTest extends TestCase
             'product_code' => $product->product_code,
             'discount_given' => 10,
         ]);
+
+        $this->getJson('/api/v1/action-requests/my-discount-approvals')
+            ->assertOk()
+            ->assertJsonPath('data.0.sale.id', $sale['id'])
+            ->assertJsonPath('data.0.action_request.status', 'pending');
     }
 
     public function test_checkout_with_cart_discount_forces_pending_approval_without_action_request(): void

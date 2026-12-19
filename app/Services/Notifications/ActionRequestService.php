@@ -4,7 +4,6 @@ namespace App\Services\Notifications;
 
 use App\Models\ActionRequest;
 use App\Models\ApprovalAction;
-use App\Models\InAppNotification;
 use App\Models\Organization;
 use App\Models\Sale;
 use App\Models\TemporaryCart;
@@ -13,15 +12,15 @@ use App\Services\Audit\AuditLogger;
 use App\Services\Auth\UserAccessService;
 use App\Services\Auth\UserPermissionService;
 use App\Services\Notifications\Contracts\ActionRequestHandler;
-use App\Services\Sales\SaleOrderPresentationService;
-use App\Services\Notifications\Handlers\CustomerReturnActionRequestHandler;
+use App\Services\Notifications\Handlers\BranchStockTransferAcceptanceActionRequestHandler;
 use App\Services\Notifications\Handlers\CashAdvanceActionRequestHandler;
+use App\Services\Notifications\Handlers\CustomerReturnActionRequestHandler;
 use App\Services\Notifications\Handlers\DamageWriteOffActionRequestHandler;
 use App\Services\Notifications\Handlers\DiscountApprovalActionRequestHandler;
 use App\Services\Notifications\Handlers\ExpenseActionRequestHandler;
 use App\Services\Notifications\Handlers\JournalEntryActionRequestHandler;
-use App\Services\Notifications\Handlers\LeaveActionRequestHandler;
 use App\Services\Notifications\Handlers\LatenessWaiverActionRequestHandler;
+use App\Services\Notifications\Handlers\LeaveActionRequestHandler;
 use App\Services\Notifications\Handlers\LpoApprovalActionRequestHandler;
 use App\Services\Notifications\Handlers\OrderCancellationActionRequestHandler;
 use App\Services\Notifications\Handlers\PayrollRunActionRequestHandler;
@@ -29,9 +28,11 @@ use App\Services\Notifications\Handlers\PendingOvertimeActionRequestHandler;
 use App\Services\Notifications\Handlers\StockAdjustmentActionRequestHandler;
 use App\Services\Notifications\Handlers\StockTakeCompletionActionRequestHandler;
 use App\Services\Notifications\Handlers\StockTransferActionRequestHandler;
-use App\Services\Notifications\Handlers\BranchStockTransferAcceptanceActionRequestHandler;
 use App\Services\Notifications\Handlers\SupplierReturnActionRequestHandler;
+use App\Services\Sales\DiscountApprovalService;
+use App\Services\Sales\SaleOrderPresentationService;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -241,10 +242,10 @@ class ActionRequestService
         }
 
         $lockKey = 'cash_advance_orphan_sweep:'.$orgId;
-        if (\Illuminate\Support\Facades\Cache::has($lockKey)) {
+        if (Cache::has($lockKey)) {
             return;
         }
-        \Illuminate\Support\Facades\Cache::put($lockKey, 1, 300);
+        Cache::put($lockKey, 1, 300);
         $this->cancelOrphanedCashAdvanceApprovals($user);
     }
 
@@ -723,7 +724,7 @@ class ActionRequestService
             'action_url' => $approved
                 ? ($request->payload['action_url'] ?? null)
                 : ($request->type === 'discount' && $request->reference_type === 'sale' && ! $cancelled
-                    ? app(\App\Services\Sales\DiscountApprovalService::class)->saleEditableActionUrl(
+                    ? app(DiscountApprovalService::class)->saleEditableActionUrl(
                         Sale::query()->findOrFail((int) $request->reference_id),
                     )
                     : ($request->payload['action_url'] ?? null)),
