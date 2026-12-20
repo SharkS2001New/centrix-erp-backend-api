@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Http\Controllers\Api\V1\LpoMstController;
 use App\Http\Middleware\EnsureOrganizationLicenseActive;
 use App\Models\LpoMst;
+use App\Models\Organization;
 use App\Models\Product;
 use App\Models\Supplier;
 use App\Models\User;
@@ -55,6 +56,8 @@ class LpoMstStoreFullTest extends TestCase
     public function test_lpo_totals_treat_cost_as_vat_inclusive(): void
     {
         $product = Product::with('vat')->firstOrFail();
+        $organizationId = User::where('username', 'admin')->value('organization_id');
+        $organization = Organization::query()->findOrFail($organizationId);
         $controller = app(LpoMstController::class);
         $method = new ReflectionMethod(LpoMstController::class, 'computeTotals');
         $method->setAccessible(true);
@@ -65,7 +68,7 @@ class LpoMstStoreFullTest extends TestCase
                 'ordered_qty' => 2,
                 'cost_price' => 116,
             ],
-        ]);
+        ], $organization, true);
 
         $gross = 232.0;
         $rate = SalesVatCalculator::vatRateFromProduct($product);
@@ -78,6 +81,94 @@ class LpoMstStoreFullTest extends TestCase
         if ($rate > 0) {
             $this->assertLessThan($gross * (1 + $rate / 100) - 0.5, $totals['total']);
         }
+    }
+
+    public function test_lpo_totals_add_vat_to_exclusive_cost(): void
+    {
+        $product = Product::with('vat')->firstOrFail();
+        $organizationId = User::where('username', 'admin')->value('organization_id');
+        $organization = Organization::query()->findOrFail($organizationId);
+        $controller = app(LpoMstController::class);
+        $method = new ReflectionMethod(LpoMstController::class, 'computeTotals');
+        $method->setAccessible(true);
+
+        $totals = $method->invoke($controller, [[
+            'product_code' => $product->product_code,
+            'ordered_qty' => 1,
+            'cost_price' => 100,
+        ]], $organization, false);
+
+        $rate = SalesVatCalculator::vatRateFromProduct($product);
+        $expectedVat = round(100 * $rate / 100, 2);
+        $this->assertEqualsWithDelta(100, $totals['subtotal'], 0.01);
+        $this->assertEqualsWithDelta($expectedVat, $totals['vat'], 0.01);
+        $this->assertEqualsWithDelta(100 + $expectedVat, $totals['total'], 0.01);
+    }
+
+    public function test_lpo_totals_round_exclusive_vat_once_per_rate(): void
+    {
+        $product = Product::with('vat')->firstOrFail();
+        $organizationId = User::where('username', 'admin')->value('organization_id');
+        $organization = Organization::query()->findOrFail($organizationId);
+        $controller = app(LpoMstController::class);
+        $method = new ReflectionMethod(LpoMstController::class, 'computeTotals');
+        $method->setAccessible(true);
+
+        $totals = $method->invoke($controller, [
+            [
+                'product_code' => $product->product_code,
+                'ordered_qty' => 1,
+                'cost_price' => 0.04,
+            ],
+            [
+                'product_code' => $product->product_code,
+                'ordered_qty' => 1,
+                'cost_price' => 0.04,
+            ],
+        ], $organization, false);
+
+        $rate = SalesVatCalculator::vatRateFromProduct($product);
+        $expectedVat = round(0.08 * $rate / 100, 2);
+        $this->assertEqualsWithDelta(0.08, $totals['subtotal'], 0.001);
+        $this->assertEqualsWithDelta($expectedVat, $totals['vat'], 0.001);
+        $this->assertEqualsWithDelta(0.08 + $expectedVat, $totals['total'], 0.001);
+    }
+
+    public function test_store_full_uses_and_persists_the_organization_lpo_price_mode(): void
+    {
+        $this->withoutMiddleware([EnsureOrganizationLicenseActive::class]);
+        $this->seedLpoStatuses();
+
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::query()->findOrFail($admin->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['procurement'] = array_merge(
+            $settings['procurement'] ?? [],
+            ['lpo_cost_price_includes_vat' => false],
+        );
+        $organization->module_settings = $settings;
+        $organization->save();
+        Sanctum::actingAs($admin);
+
+        $supplier = Supplier::where('supplier_code', 'SUP-001')->firstOrFail();
+        $product = Product::with('vat')->firstOrFail();
+        $rate = SalesVatCalculator::vatRateFromProduct($product);
+        $created = $this->postJson('/api/v1/lpo-mst/full', [
+            'supplier_id' => $supplier->id,
+            'lines' => [[
+                'product_code' => $product->product_code,
+                'ordered_qty' => 1,
+                'cost_price' => 100,
+            ]],
+        ])->assertCreated()->json();
+
+        $lpo = LpoMst::query()->findOrFail($created['lpo_no']);
+        $expectedVat = round(100 * $rate / 100, 2);
+        $this->assertFalse((bool) $lpo->cost_price_includes_vat);
+        $this->assertEqualsWithDelta(100 + $expectedVat, (float) $lpo->net_amount, 0.01);
+        $this->assertEqualsWithDelta($expectedVat, (float) $lpo->vat_amount, 0.01);
+        $storedVatRate = DB::table('lpo_txn')->where('lpo_no', $lpo->lpo_no)->value('vat_rate');
+        $this->assertEqualsWithDelta($rate, (float) $storedVatRate, 0.0001);
     }
 
     public function test_branch_limited_user_cannot_raise_lpo_for_another_branch(): void

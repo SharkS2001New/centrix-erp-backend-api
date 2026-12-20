@@ -15,6 +15,7 @@ use App\Models\SupplierReturn;
 use App\Models\SupplierReturnDocument;
 use App\Models\Uom;
 use App\Models\User;
+use App\Services\Kra\SalesVatCalculator;
 use App\Services\Notifications\ActionRequestService;
 use App\Services\Purchasing\LpoWorkflowService;
 use App\Services\Purchasing\SupplierReturnDocumentService;
@@ -402,12 +403,14 @@ class LpoModuleService
             ->get()
             ->keyBy('product_code');
 
+        $costPriceIncludesVat = (bool) ($lpo->cost_price_includes_vat ?? true);
         $returnedByProduct = $this->returnedQtyByProduct($lpoNo, (int) $lpo->supplier_id, $lines);
         $lineRows = $lines->map(fn (LpoTxn $txn) => $this->mapLine($txn, $products, $returnedByProduct, $defaultReceiveLocation));
+        $lineRows = $this->allocateLpoLineVatAmounts($lineRows, $costPriceIncludesVat);
 
         $paymentsTotal = $this->paymentsTotal($lpoNo);
-        $receivedPayable = $this->receivedPayableTotal($lineRows);
-        $returnCredit = $this->returnCreditTotal($lineRows);
+        $receivedPayable = $this->receivedPayableTotal($lineRows, $costPriceIncludesVat);
+        $returnCredit = $this->returnCreditTotal($lineRows, $costPriceIncludesVat);
         $supplierCreditTotal = Schema::hasTable('supplier_credit_notes')
             ? (float) DB::table('supplier_credit_notes')
                 ->where('organization_id', $lpo->organization_id)
@@ -460,6 +463,7 @@ class LpoModuleService
             'cleared_flag' => (int) ($lpo->cleared_flag ?? 0),
             'total_amount' => (float) ($lpo->total_amount ?? 0),
             'vat_amount' => (float) ($lpo->vat_amount ?? 0),
+            'cost_price_includes_vat' => $costPriceIncludesVat,
             'net_amount' => $netAmount,
             'subtotal' => max(0, $netAmount - (float) ($lpo->vat_amount ?? 0)),
             'order_date' => $lpo->created_at ?? $lpo->sent_at,
@@ -647,7 +651,7 @@ class LpoModuleService
             'package_name' => $this->packageNameFromUom($uom),
             'measure_unit' => $this->measureUnitFromUom($uom),
             'conversion_factor' => (float) ($uom?->conversion_factor ?? 1),
-            'vat_rate' => (float) ($product?->vat?->vat_percentage ?? 0),
+            'vat_rate' => (float) ($txn->vat_rate ?? $product?->vat?->vat_percentage ?? 0),
             'receive_status' => $this->lineReceiveStatus($ordered, $received, $returned),
             'received_qty_by_location' => [
                 'shop' => $defaultReceiveLocation === 'shop' ? $received : 0,
@@ -657,6 +661,69 @@ class LpoModuleService
             'received_stock_location' => $received > 0 ? $defaultReceiveLocation : null,
             'default_receive_location' => $defaultReceiveLocation,
         ];
+    }
+
+    /**
+     * Allocate VAT across lines so the displayed line amounts sum to the LPO VAT total.
+     */
+    protected function allocateLpoLineVatAmounts(Collection $lineRows, bool $costPriceIncludesVat): Collection
+    {
+        $vatByIndex = [];
+        $groups = [];
+
+        foreach ($lineRows as $index => $line) {
+            $amount = round((float) ($line['line_total'] ?? 0), 2);
+            $rate = max(0, (float) ($line['vat_rate'] ?? 0));
+            if ($costPriceIncludesVat) {
+                $vatByIndex[$index] = $rate > 0
+                    ? SalesVatCalculator::vatFromInclusiveGross($amount, $rate)
+                    : 0.0;
+
+                continue;
+            }
+
+            $key = number_format($rate, 4, '.', '');
+            $lineVat = $rate > 0 ? round($amount * $rate / 100, 2) : 0.0;
+            $vatByIndex[$index] = $lineVat;
+            $groups[$key]['rate'] = $rate;
+            $groups[$key]['subtotal'] = ($groups[$key]['subtotal'] ?? 0.0) + $amount;
+            $groups[$key]['line_vat'] = ($groups[$key]['line_vat'] ?? 0.0) + $lineVat;
+            $groups[$key]['indices'][] = $index;
+        }
+
+        if (! $costPriceIncludesVat) {
+            foreach ($groups as $group) {
+                $remainingCents = (int) round(
+                    (round($group['subtotal'] * $group['rate'] / 100, 2) - $group['line_vat']) * 100,
+                );
+                while ($remainingCents !== 0) {
+                    $changed = false;
+                    foreach ($group['indices'] as $index) {
+                        if ($remainingCents > 0) {
+                            $vatByIndex[$index] = round($vatByIndex[$index] + 0.01, 2);
+                            $remainingCents--;
+                            $changed = true;
+                        } elseif ($vatByIndex[$index] >= 0.01) {
+                            $vatByIndex[$index] = round($vatByIndex[$index] - 0.01, 2);
+                            $remainingCents++;
+                            $changed = true;
+                        }
+                        if ($remainingCents === 0) {
+                            break;
+                        }
+                    }
+                    if (! $changed) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        return $lineRows->map(
+            fn (array $line, int $index) => array_merge($line, [
+                'vat_amount' => (float) ($vatByIndex[$index] ?? 0),
+            ]),
+        );
     }
 
     protected function lineReceiveStatus(float $ordered, float $received, float $returned): string
@@ -807,26 +874,48 @@ class LpoModuleService
             ->sum('amount_paid');
     }
 
-    protected function receivedPayableTotal(Collection $lineRows): float
+    protected function receivedPayableTotal(Collection $lineRows, bool $costPriceIncludesVat = true): float
     {
-        return $lineRows->sum(function (array $line) {
+        $amountForLine = static function (array $line): float {
             $received = (float) ($line['received_qty'] ?? 0);
             $offer = (float) ($line['offer_qty'] ?? 0);
             $cost = (float) ($line['cost_price'] ?? 0);
-            $payableQty = max(0, $received - $offer);
+            return max(0, $received - $offer) * $cost;
+        };
 
-            return $payableQty * $cost;
-        });
+        return $costPriceIncludesVat
+            ? $lineRows->sum($amountForLine)
+            : $this->totalWithVatByRate($lineRows, $amountForLine);
     }
 
-    protected function returnCreditTotal(Collection $lineRows): float
+    protected function returnCreditTotal(Collection $lineRows, bool $costPriceIncludesVat = true): float
     {
-        return $lineRows->sum(function (array $line) {
-            $returned = (float) ($line['returned_qty'] ?? 0);
-            $cost = (float) ($line['cost_price'] ?? 0);
+        $amountForLine = static fn (array $line): float =>
+            (float) ($line['returned_qty'] ?? 0) * (float) ($line['cost_price'] ?? 0);
 
-            return $returned * $cost;
-        });
+        return $costPriceIncludesVat
+            ? $lineRows->sum($amountForLine)
+            : $this->totalWithVatByRate($lineRows, $amountForLine);
+    }
+
+    protected function totalWithVatByRate(Collection $lineRows, callable $amountForLine): float
+    {
+        $subtotal = 0.0;
+        $taxableSubtotals = [];
+        foreach ($lineRows as $line) {
+            $amount = round(max(0, (float) $amountForLine($line)), 2);
+            $subtotal += $amount;
+            $rate = max(0, (float) ($line['vat_rate'] ?? 0));
+            $rateKey = number_format($rate, 4, '.', '');
+            $taxableSubtotals[$rateKey] = ($taxableSubtotals[$rateKey] ?? 0.0) + $amount;
+        }
+
+        $vat = 0.0;
+        foreach ($taxableSubtotals as $rate => $taxableSubtotal) {
+            $vat += round($taxableSubtotal * (float) $rate / 100, 2);
+        }
+
+        return round($subtotal + $vat, 2);
     }
 
     protected function paymentStatus(float $paid, float $payable): string

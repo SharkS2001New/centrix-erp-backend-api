@@ -9,6 +9,7 @@ use App\Services\Erp\AdvancedDataImportPageRegistry;
 use App\Services\Erp\CapabilityGate;
 use App\Services\Erp\IndustryRegistry;
 use App\Services\Erp\OrderWorkflowService;
+use App\Services\Purchasing\ProcurementSettingsResolver;
 use App\Services\Sales\ClassicPosThemeSettings;
 use App\Services\Sales\PosCashRoundingSettings;
 use Illuminate\Validation\ValidationException;
@@ -190,6 +191,9 @@ class OrganizationPlatformConfigService
 
         foreach ($this->platformControlledSalesKeys() as $key) {
             if (array_key_exists($key, $salesPlatform)) {
+                if ($key === 'lpo_cost_price_includes_vat') {
+                    continue;
+                }
                 $nextSales[$key] = $salesPlatform[$key];
             }
         }
@@ -418,6 +422,16 @@ class OrganizationPlatformConfigService
 
         $moduleSettings = $org->module_settings ?? [];
         $moduleSettings['sales'] = $nextSales;
+        if (array_key_exists('lpo_cost_price_includes_vat', $salesPlatform)) {
+            $procurement = is_array($moduleSettings['procurement'] ?? null)
+                ? $moduleSettings['procurement']
+                : [];
+            $procurement['lpo_cost_price_includes_vat'] = filter_var(
+                $salesPlatform['lpo_cost_price_includes_vat'],
+                FILTER_VALIDATE_BOOLEAN,
+            );
+            $moduleSettings['procurement'] = $procurement;
+        }
 
         if (array_key_exists('hotel_pos_grid_columns', $salesPlatform)) {
             $currentHospitality = is_array($moduleSettings['hospitality'] ?? null)
@@ -808,6 +822,9 @@ class OrganizationPlatformConfigService
         $defaults = [
             'service_sales_enabled' => false,
             'casual_earnings_enabled' => false,
+            'lpo_cost_price_includes_vat' => (bool) (
+                config('erp.module_settings_defaults.procurement.lpo_cost_price_includes_vat') ?? true
+            ),
             'show_checkout_on_create_order' => true,
             'as_mobile_new_order_pending' => false,
             'enable_mobile_orders' => ! in_array($deploymentProfile, ['small_shop', 'supermarket'], true),
@@ -818,6 +835,7 @@ class OrganizationPlatformConfigService
             'serialized_inventory_enabled' => false,
             'show_product_code_on_receipt' => false,
             'enable_centrix_as_mobile' => true,
+            'as_mobile_approvals_enabled' => false,
             'as_mobile_allow_org_switch' => false,
             'as_mobile_home_cards' => config('erp.module_settings_defaults.sales.as_mobile_home_cards', []),
             'as_mobile_auto_generate_product_code' => true,
@@ -943,6 +961,7 @@ class OrganizationPlatformConfigService
     {
         $gate = app(CapabilityGate::class)->forOrganization($org);
         $sales = $gate->moduleSettings('sales');
+        $procurement = ProcurementSettingsResolver::forOrganization($org);
         $customSales = is_array($org->module_settings['sales'] ?? null)
             ? $org->module_settings['sales']
             : [];
@@ -961,6 +980,7 @@ class OrganizationPlatformConfigService
         return [
             'service_sales_enabled' => $gate->serviceSalesEnabled(),
             'casual_earnings_enabled' => $gate->casualEarningsEnabled(),
+            'lpo_cost_price_includes_vat' => (bool) ($procurement['lpo_cost_price_includes_vat'] ?? true),
             'show_checkout_on_create_order' => (bool) ($sales['show_checkout_on_create_order'] ?? true),
             'as_mobile_new_order_pending' => filter_var(
                 $sales['as_mobile_new_order_pending'] ?? false,
@@ -983,6 +1003,7 @@ class OrganizationPlatformConfigService
             'serialized_inventory_enabled' => $gate->serializedInventoryEnabled(),
             'show_product_code_on_receipt' => (bool) ($sales['show_product_code_on_receipt'] ?? false),
             'enable_centrix_as_mobile' => (bool) ($sales['enable_centrix_as_mobile'] ?? true),
+            'as_mobile_approvals_enabled' => (bool) ($sales['as_mobile_approvals_enabled'] ?? false),
             'as_mobile_allow_org_switch' => (bool) ($sales['as_mobile_allow_org_switch'] ?? false),
             'as_mobile_home_cards' => $this->normalizeAsMobileHomeCards($sales['as_mobile_home_cards'] ?? null),
             'as_mobile_auto_generate_product_code' => (bool) ($sales['as_mobile_auto_generate_product_code'] ?? true),

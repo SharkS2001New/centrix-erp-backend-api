@@ -9,6 +9,22 @@ use Tests\TestCase;
 
 class OrganizationPlatformConfigServiceTest extends TestCase
 {
+    public function test_lpo_price_mode_is_available_in_platform_settings_and_defaults_to_inclusive(): void
+    {
+        $service = app(OrganizationPlatformConfigService::class);
+        $this->assertTrue($service->defaultSalesPlatformConfig()['lpo_cost_price_includes_vat']);
+        $this->assertContains('lpo_cost_price_includes_vat', $service->platformControlledSalesKeys());
+
+        $org = new Organization([
+            'module_settings' => [
+                'procurement' => ['lpo_cost_price_includes_vat' => false],
+            ],
+        ]);
+        $this->assertFalse(
+            $service->salesPlatformConfigForOrganization($org)['lpo_cost_price_includes_vat'],
+        );
+    }
+
     public function test_sales_platform_config_returns_stock_deduct_on_as_channel_map(): void
     {
         $org = new Organization([
@@ -70,6 +86,8 @@ class OrganizationPlatformConfigServiceTest extends TestCase
         $wholesale = $service->defaultSalesPlatformConfig('wholesale_retail');
         $this->assertFalse($wholesale['service_sales_enabled']);
         $this->assertFalse($wholesale['casual_earnings_enabled']);
+        $this->assertFalse($wholesale['as_mobile_approvals_enabled']);
+        $this->assertContains('as_mobile_approvals_enabled', $service->platformControlledSalesKeys());
         $this->assertContains('service_sales_enabled', $service->platformControlledSalesKeys());
         $this->assertContains('casual_earnings_enabled', $service->platformControlledSalesKeys());
         $this->assertFalse($wholesale['as_mobile_new_order_pending']);

@@ -11,7 +11,7 @@ class LpoTxn extends Model
     protected $table = 'lpo_txn';
     public $timestamps = false;
     protected $fillable = [
-        'lpo_no', 'product_code', 'ordered_qty', 'uom', 'cost_price',
+        'lpo_no', 'product_code', 'ordered_qty', 'uom', 'cost_price', 'vat_rate',
         'received_qty', 'offer_qty', 'markup_amount', 'markup_percent',
     ];
 

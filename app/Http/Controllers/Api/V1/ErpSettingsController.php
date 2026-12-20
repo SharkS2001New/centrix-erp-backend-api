@@ -1405,6 +1405,7 @@ class ErpSettingsController extends Controller
         $procurementKeys = [
             'default_payment_terms_days',
             'require_lpo_approval',
+            'lpo_cost_price_includes_vat',
             'default_receive_location',
             'auto_email_supplier_on_lpo',
             'lpo_print_delivery_notes',

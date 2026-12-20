@@ -165,6 +165,8 @@ class SupplierPaymentTest extends TestCase
 
         $purchase = collect($summary['purchases'])->firstWhere('lpo_no', $lpo->lpo_no);
         $this->assertEquals(600.0, (float) ($purchase['balance_due'] ?? -1));
+        $this->assertArrayHasKey('lpo_status_code', $purchase);
+        $this->assertArrayHasKey('vat_amount', $purchase);
     }
 
     public function test_full_lpo_payment_marks_lpo_cleared(): void

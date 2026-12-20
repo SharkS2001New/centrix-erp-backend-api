@@ -148,6 +148,7 @@ class LpoDocumentPdfService
         $subtotal = (float) ($lpo['subtotal'] ?? max(0, (float) ($lpo['net_amount'] ?? 0) - (float) ($lpo['vat_amount'] ?? 0)));
         $vat = (float) ($lpo['vat_amount'] ?? 0);
         $total = (float) ($lpo['net_amount'] ?? $lpo['total_amount'] ?? ($subtotal + $vat));
+        $costPriceIncludesVat = (bool) ($lpo['cost_price_includes_vat'] ?? true);
 
         $validityDays = $this->validityDays($lpo, $procurement);
         $deliveryNotes = $this->multilineLines((string) ($lpo['instructions'] ?? ''));
@@ -207,10 +208,17 @@ class LpoDocumentPdfService
         foreach ($lines as $i => $line) {
             $qty = (float) ($line['ordered_qty'] ?? 0);
             $unit = (float) ($line['cost_price'] ?? 0);
-            $lineNet = (float) ($line['line_total'] ?? ($qty * $unit));
+            $lineAmount = (float) ($line['line_total'] ?? ($qty * $unit));
             $rate = (float) ($line['vat_rate'] ?? 0);
-            $lineVat = $rate > 0 ? round($lineNet * ($rate / 100), 2) : 0.0;
-            $lineGross = round($lineNet + $lineVat, 2);
+            if ($costPriceIncludesVat) {
+                $lineGross = $lineAmount;
+                $lineVat = (float) ($line['vat_amount'] ?? ($rate > 0 ? round($lineGross - ($lineGross / (1 + $rate / 100)), 2) : 0.0));
+                $displayAmount = $lineGross;
+            } else {
+                $lineVat = (float) ($line['vat_amount'] ?? ($rate > 0 ? round($lineAmount * ($rate / 100), 2) : 0.0));
+                $lineGross = round($lineAmount + $lineVat, 2);
+                $displayAmount = $lineAmount;
+            }
             $pkg = strtolower((string) ($line['packaging_label'] ?? $line['package_name'] ?? $line['uom'] ?? '—'));
             $productName = (string) ($line['product_name'] ?? $line['product_code'] ?? '—');
             $sizeLabel = trim((string) ($line['size_label'] ?? ''));
@@ -224,7 +232,7 @@ class LpoDocumentPdfService
                 .'<td class="r">'.$money($qty).'</td>'
                 .'<td class="r">'.$money($unit).'</td>'
                 .'<td class="r">'.$money($lineVat).'</td>'
-                .'<td class="r">'.$money($lineGross).'</td>'
+                .'<td class="r">'.$money($displayAmount).'</td>'
                 .'</tr>';
         }
         if ($rows === '') {
@@ -334,7 +342,7 @@ class LpoDocumentPdfService
                     <th style="width:28%;">Item Description</th>
                     <th style="width:14%;">Specification</th>
                     <th class="r" style="width:10%;">Qty.</th>
-                    <th class="r" style="width:12%;">Unit Price</th>
+                    <th class="r" style="width:12%;">'.($costPriceIncludesVat ? 'Unit Price' : 'Unit Price (ex-VAT)').'</th>
                     <th class="r" style="width:12%;">V.A.T</th>
                     <th class="r" style="width:14%;">Amount KSh</th>
                 </tr></thead>

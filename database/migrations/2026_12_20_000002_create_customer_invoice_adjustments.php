@@ -20,7 +20,7 @@ return new class extends Migration
 
         Schema::create('customer_invoice_adjustments', function (Blueprint $table) {
             $table->id();
-            $table->unsignedBigInteger('customer_invoice_id');
+            $table->bigInteger('customer_invoice_id');
             $table->integer('organization_id');
             $table->integer('customer_num');
             $table->integer('branch_id')->nullable();

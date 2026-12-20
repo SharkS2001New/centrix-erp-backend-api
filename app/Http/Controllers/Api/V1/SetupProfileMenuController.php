@@ -57,6 +57,7 @@ class SetupProfileMenuController extends Controller
             'sales_platform.enable_mobile_orders_payments_card' => 'sometimes|boolean',
             'sales_platform.enable_mobile_orders_expenses_card' => 'sometimes|boolean',
             'sales_platform.enable_centrix_as_mobile' => 'sometimes|boolean',
+            'sales_platform.as_mobile_approvals_enabled' => 'sometimes|boolean',
             'sales_platform.as_mobile_allow_org_switch' => 'sometimes|boolean',
             'sales_platform.as_mobile_home_cards' => 'sometimes|array',
             'sales_platform.as_mobile_home_cards.*' => 'sometimes|boolean',

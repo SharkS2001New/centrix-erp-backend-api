@@ -154,6 +154,7 @@ class PlatformOrganizationSettingsTest extends TestCase
             ->assertJsonPath('sales_platform.show_product_code_on_receipt', false)
             ->assertJsonPath('sales_platform.sales_rep_stock_only_assigned_products', false)
             ->assertJsonPath('sales_platform.as_mobile_allow_price_update', false)
+            ->assertJsonPath('sales_platform.as_mobile_approvals_enabled', false)
             ->assertJsonPath('sales_platform.auto_approve_expenses', false)
             ->assertJsonPath('sales_platform.sales_rep_stock_on_behalf_enabled', null);
 
@@ -163,6 +164,7 @@ class PlatformOrganizationSettingsTest extends TestCase
                 'sales_rep_stock_only_assigned_products' => true,
                 'show_product_code_on_receipt' => true,
                 'as_mobile_allow_price_update' => true,
+                'as_mobile_approvals_enabled' => true,
                 'auto_approve_expenses' => true,
                 'service_sales_enabled' => true,
             ],
@@ -170,13 +172,15 @@ class PlatformOrganizationSettingsTest extends TestCase
             ->assertJsonPath('sales_platform.show_product_code_on_receipt', true)
             ->assertJsonPath('sales_platform.sales_rep_stock_enabled', true)
             ->assertJsonPath('sales_platform.as_mobile_allow_price_update', true)
+            ->assertJsonPath('sales_platform.as_mobile_approvals_enabled', true)
             ->assertJsonPath('sales_platform.auto_approve_expenses', true)
             ->assertJsonPath('sales_platform.sales_rep_stock_only_assigned_products', true)
             ->assertJsonPath('sales_platform.service_sales_enabled', true);
 
         $this->getJson("/api/v1/admin/organizations/{$orgId}")
             ->assertOk()
-            ->assertJsonPath('sales_platform.service_sales_enabled', true);
+            ->assertJsonPath('sales_platform.service_sales_enabled', true)
+            ->assertJsonPath('sales_platform.as_mobile_approvals_enabled', true);
 
         $this->patchJson("/api/v1/admin/organizations/{$orgId}", [
             'sales_platform' => [

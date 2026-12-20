@@ -287,9 +287,7 @@ class PackageFeatureCatalog
         if ($org && ($salesSettings['enable_centrix_as_mobile'] ?? true) !== false) {
             $industry = IndustryRegistry::industryForProfile((string) ($org->deployment_profile ?? ''));
             foreach ($this->featureIdsForApplication('centrix_as_mobile', $industry) as $featureId) {
-                if (str_starts_with($featureId, 'centrix_as_mobile.')) {
-                    $allowed[$featureId] = true;
-                }
+                $allowed[$featureId] = true;
             }
         }
 

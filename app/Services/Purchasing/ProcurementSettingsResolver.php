@@ -117,6 +117,7 @@ class ProcurementSettingsResolver
 
         $out['default_payment_terms_days'] = max(0, min(365, (int) ($out['default_payment_terms_days'] ?? 30)));
         $out['require_lpo_approval'] = (bool) ($out['require_lpo_approval'] ?? true);
+        $out['lpo_cost_price_includes_vat'] = (bool) ($out['lpo_cost_price_includes_vat'] ?? true);
         $out['default_receive_location'] = in_array($out['default_receive_location'] ?? '', ['shop', 'store'], true)
             ? $out['default_receive_location']
             : 'store';

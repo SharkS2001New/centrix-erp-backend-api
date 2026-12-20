@@ -295,6 +295,7 @@ return [
         'sales' => [
             'service_sales_enabled',
             'casual_earnings_enabled',
+            'lpo_cost_price_includes_vat',
             'show_checkout_on_create_order',
             'as_mobile_new_order_pending',
             'enable_mobile_orders',
@@ -303,6 +304,7 @@ return [
             'enable_mobile_orders_payments_card',
             'enable_mobile_orders_expenses_card',
             'enable_centrix_as_mobile',
+            'as_mobile_approvals_enabled',
             'auto_approve_expenses',
             'as_mobile_allow_org_switch',
             'sales_rep_stock_enabled',
@@ -653,6 +655,7 @@ return [
             'sales_rep_stock_only_assigned_products' => false,
             'sales_rep_stock_on_behalf_enabled' => null,
             'enable_centrix_as_mobile' => true,
+            'as_mobile_approvals_enabled' => false,
             'as_mobile_allow_org_switch' => false,
             'as_mobile_home_cards' => [
                 'products' => true,
@@ -1305,6 +1308,7 @@ return [
         'procurement' => [
             'default_payment_terms_days' => 30,
             'require_lpo_approval' => true,
+            'lpo_cost_price_includes_vat' => true,
             'default_receive_location' => 'store',
             'auto_email_supplier_on_lpo' => false,
             'lpo_print_delivery_notes' => "Order valid until the date shown above.\nNo goods shall be received without an invoice or delivery note.\nPlease quote LPO number on all delivery notes and invoices.\nKindly attach a copy of this LPO to invoices and delivery notes.\nNo oversupply will be accepted.\nEnsure KRA PIN is captured on all supplier invoices.\nGoods must comply with applicable KEBS standards.",

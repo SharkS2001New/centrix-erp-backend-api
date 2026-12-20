@@ -8,6 +8,16 @@ use Tests\TestCase;
 
 class ProcurementSettingsResolverTest extends TestCase
 {
+    public function test_lpo_price_mode_defaults_to_inclusive_and_can_be_disabled(): void
+    {
+        $this->assertTrue(
+            ProcurementSettingsResolver::normalize([])['lpo_cost_price_includes_vat'],
+        );
+        $this->assertFalse(
+            ProcurementSettingsResolver::normalize(['lpo_cost_price_includes_vat' => false])['lpo_cost_price_includes_vat'],
+        );
+    }
+
     public function test_small_shop_can_receive_to_store_after_explicit_store_stock_opt_in(): void
     {
         $organization = new Organization;

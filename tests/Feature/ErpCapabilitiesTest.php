@@ -62,6 +62,28 @@ class ErpCapabilitiesTest extends TestCase
         );
     }
 
+    public function test_capabilities_expose_platform_approval_module_visibility_off_by_default(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+
+        $org = Organization::findOrFail($user->organization_id);
+        $this->getJson('/api/v1/erp/capabilities')
+            ->assertOk()
+            ->assertJsonPath('as_mobile_approvals_enabled', false);
+
+        $settings = $org->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'as_mobile_approvals_enabled' => true,
+        ]);
+        $org->update(['module_settings' => $settings]);
+        OrganizationCache::invalidateCapabilities((int) $org->id);
+
+        $this->getJson('/api/v1/erp/capabilities')
+            ->assertOk()
+            ->assertJsonPath('as_mobile_approvals_enabled', true);
+    }
+
     public function test_capabilities_include_the_signed_in_users_role_name(): void
     {
         $user = User::where('username', 'admin')->firstOrFail();

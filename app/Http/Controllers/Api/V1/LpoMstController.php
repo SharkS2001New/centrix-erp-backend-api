@@ -15,6 +15,7 @@ use App\Services\Purchasing\LpoNumberAllocator;
 use App\Services\Purchasing\LpoWorkflowService;
 use App\Services\Purchasing\ProcurementSettingsResolver;
 use App\Services\Kra\SalesVatCalculator;
+use App\Services\Sales\SalesVatSettings;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -174,7 +175,8 @@ class LpoMstController extends BaseResourceController
                 ->where('organization_id', $org->id)
                 ->firstOrFail();
 
-            $totals = $this->computeTotals($payload['lines'], $org);
+            $costPriceIncludesVat = (bool) ($settings['lpo_cost_price_includes_vat'] ?? true);
+            $totals = $this->computeTotals($payload['lines'], $org, $costPriceIncludesVat);
             $dueDate = $payload['due_date']
                 ?? now()->addDays($settings['default_payment_terms_days'])->toDateString();
 
@@ -191,17 +193,19 @@ class LpoMstController extends BaseResourceController
                 'lpo_status_code' => $payload['lpo_status_code'] ?? LpoWorkflowService::STATUS_AWAITING_CHECK,
                 'total_amount' => $totals['total'],
                 'vat_amount' => $totals['vat'],
+                'cost_price_includes_vat' => $costPriceIncludesVat,
                 'net_amount' => $totals['total'],
                 'created_by' => $user->id,
                 'created_at' => now(),
             ]);
 
-            foreach ($payload['lines'] as $line) {
+            foreach ($payload['lines'] as $index => $line) {
                 LpoTxn::create([
                     'lpo_no' => $lpo->lpo_no,
                     'product_code' => $line['product_code'],
                     'ordered_qty' => $line['ordered_qty'],
                     'cost_price' => $line['cost_price'],
+                    'vat_rate' => $totals['line_vat_rates'][$index],
                     'uom' => $line['uom'] ?? null,
                     'received_qty' => 0,
                     'offer_qty' => 0,
@@ -235,7 +239,8 @@ class LpoMstController extends BaseResourceController
 
         DB::transaction(function () use ($lpo, $payload) {
             $org = Organization::findOrFail($lpo->organization_id);
-            $totals = $this->computeTotals($payload['lines'], $org);
+            $costPriceIncludesVat = (bool) ($lpo->cost_price_includes_vat ?? true);
+            $totals = $this->computeTotals($payload['lines'], $org, $costPriceIncludesVat);
 
             $lpo->update([
                 'branch_id' => $payload['branch_id'] ?? $lpo->branch_id,
@@ -248,16 +253,18 @@ class LpoMstController extends BaseResourceController
                 'lpo_status_code' => $payload['lpo_status_code'] ?? $lpo->lpo_status_code,
                 'total_amount' => $totals['total'],
                 'vat_amount' => $totals['vat'],
+                'cost_price_includes_vat' => $costPriceIncludesVat,
                 'net_amount' => $totals['total'],
             ]);
 
             LpoTxn::query()->where('lpo_no', $lpo->lpo_no)->delete();
-            foreach ($payload['lines'] as $line) {
+            foreach ($payload['lines'] as $index => $line) {
                 LpoTxn::create([
                     'lpo_no' => $lpo->lpo_no,
                     'product_code' => $line['product_code'],
                     'ordered_qty' => $line['ordered_qty'],
                     'cost_price' => $line['cost_price'],
+                    'vat_rate' => $totals['line_vat_rates'][$index],
                     'uom' => $line['uom'] ?? null,
                     'received_qty' => 0,
                     'offer_qty' => 0,
@@ -337,34 +344,54 @@ class LpoMstController extends BaseResourceController
     }
 
     /** @param  array<int, array<string, mixed>>  $lines
-     * @return array{subtotal: float, vat: float, total: float}
+     * @return array{subtotal: float, vat: float, total: float, line_vat_rates: array<int, float>}
      */
-    protected function computeTotals(array $lines, Organization $organization): array
+    protected function computeTotals(array $lines, Organization $organization, bool $costPriceIncludesVat = true): array
     {
         $subtotal = 0.0;
         $vat = 0.0;
         $total = 0.0;
+        $lineVatRates = [];
+        $taxableSubtotals = [];
         $salesSettings = array_merge(
             config('erp.module_settings_defaults.sales', []),
             is_array($organization->module_settings['sales'] ?? null) ? $organization->module_settings['sales'] : [],
         );
+        $vatEnabled = SalesVatSettings::enabled($salesSettings);
 
-        foreach ($lines as $line) {
+        foreach ($lines as $index => $line) {
             $product = Product::with('vat')->where('product_code', $line['product_code'])->first();
             $qty = (float) $line['ordered_qty'];
             $cost = (float) $line['cost_price'];
-            // Cost price is VAT-inclusive — extract VAT; do not add it again.
-            $gross = round($qty * $cost, 2);
-            $lineVat = SalesVatCalculator::lineVatForProduct($gross, $product, $salesSettings);
-            $total += $gross;
-            $vat += $lineVat;
-            $subtotal += round($gross - $lineVat, 2);
+            $lineAmount = round($qty * $cost, 2);
+            $vatRate = SalesVatCalculator::vatRateFromProduct($product, $vatEnabled);
+            $lineVatRates[$index] = $vatRate;
+            if ($costPriceIncludesVat) {
+                $gross = $lineAmount;
+                $lineVat = SalesVatCalculator::vatFromInclusiveGross($gross, $vatRate, $vatEnabled);
+                $lineNet = round($gross - $lineVat, 2);
+                $total += $gross;
+                $vat += $lineVat;
+            } else {
+                $lineNet = $lineAmount;
+                $rateKey = number_format($vatRate, 4, '.', '');
+                $taxableSubtotals[$rateKey] = ($taxableSubtotals[$rateKey] ?? 0.0) + $lineNet;
+            }
+            $subtotal += $lineNet;
+        }
+
+        if (! $costPriceIncludesVat) {
+            foreach ($taxableSubtotals as $rate => $taxableSubtotal) {
+                $vat += round($taxableSubtotal * (float) $rate / 100, 2);
+            }
+            $total = $subtotal + $vat;
         }
 
         return [
             'subtotal' => round($subtotal, 2),
             'vat' => round($vat, 2),
             'total' => round($total, 2),
+            'line_vat_rates' => $lineVatRates,
         ];
     }
 }
