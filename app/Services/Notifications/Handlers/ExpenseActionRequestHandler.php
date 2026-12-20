@@ -4,6 +4,7 @@ namespace App\Services\Notifications\Handlers;
 
 use App\Models\ActionRequest;
 use App\Models\ServiceLaborerPayout;
+use App\Models\ServiceLaborerWeeklyPayoutGroup;
 use App\Models\User;
 use App\Services\Accounting\ExpenseApprovalService;
 use App\Services\Notifications\Contracts\ActionRequestHandler;
@@ -26,6 +27,26 @@ class ExpenseActionRequestHandler implements ActionRequestHandler
     {
         $expense = $this->expenses->apply($request, $user);
         if ($expense !== null) {
+            $weeklyGroup = ServiceLaborerWeeklyPayoutGroup::query()
+                ->where('action_request_id', $request->id)
+                ->where('status', 'pending')
+                ->first();
+            if ($weeklyGroup !== null) {
+                $weeklyGroup->update([
+                    'expense_id' => $expense->id,
+                    'status' => 'paid',
+                ]);
+                ServiceLaborerPayout::query()
+                    ->where('weekly_payout_group_id', $weeklyGroup->id)
+                    ->where('status', 'pending')
+                    ->update([
+                        'status' => 'paid',
+                        'updated_at' => now(),
+                    ]);
+
+                return;
+            }
+
             ServiceLaborerPayout::query()
                 ->where('action_request_id', $request->id)
                 ->where('status', 'pending')
@@ -39,6 +60,23 @@ class ExpenseActionRequestHandler implements ActionRequestHandler
 
     public function reject(ActionRequest $request, User $user, ?string $reason, array $options = []): void
     {
+        $weeklyGroup = ServiceLaborerWeeklyPayoutGroup::query()
+            ->where('action_request_id', $request->id)
+            ->where('status', 'pending')
+            ->first();
+        if ($weeklyGroup !== null) {
+            $weeklyGroup->update(['status' => 'rejected']);
+            ServiceLaborerPayout::query()
+                ->where('weekly_payout_group_id', $weeklyGroup->id)
+                ->where('status', 'pending')
+                ->update([
+                    'status' => 'rejected',
+                    'updated_at' => now(),
+                ]);
+
+            return;
+        }
+
         ServiceLaborerPayout::query()
             ->where('action_request_id', $request->id)
             ->where('status', 'pending')

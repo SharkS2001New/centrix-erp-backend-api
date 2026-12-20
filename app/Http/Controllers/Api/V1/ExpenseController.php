@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Models\Expense;
 use App\Models\ExpenseGroup;
 use App\Models\ServiceLaborerPayout;
+use App\Models\ServiceLaborerWeeklyPayoutGroup;
 use App\Services\Accounting\ExpenseApprovalService;
 use App\Services\Accounting\ExpenseJournalService;
 use App\Services\Accounting\ReferenceJournalReversalService;
@@ -169,7 +170,9 @@ class ExpenseController extends BaseResourceController
         $expense = $this->findScopedModel($request, $id);
         $user = $request->user();
         abort_unless($user, 401);
-        if (ServiceLaborerPayout::query()->where('expense_id', $expense->id)->exists()) {
+        if (ServiceLaborerPayout::query()->where('expense_id', $expense->id)->exists()
+            || ServiceLaborerWeeklyPayoutGroup::query()->where('expense_id', $expense->id)->exists()
+        ) {
             throw ValidationException::withMessages([
                 'expense' => ['This expense is linked to a labourer payout and cannot be deleted here.'],
             ]);
@@ -225,7 +228,9 @@ class ExpenseController extends BaseResourceController
     public function update(Request $request, string $id)
     {
         $expense = $this->findScopedModel($request, $id);
-        if (ServiceLaborerPayout::query()->where('expense_id', $expense->id)->exists()) {
+        if (ServiceLaborerPayout::query()->where('expense_id', $expense->id)->exists()
+            || ServiceLaborerWeeklyPayoutGroup::query()->where('expense_id', $expense->id)->exists()
+        ) {
             throw ValidationException::withMessages([
                 'expense' => ['This expense is linked to a labourer payout and cannot be edited here.'],
             ]);

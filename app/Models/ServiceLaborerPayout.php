@@ -17,6 +17,7 @@ class ServiceLaborerPayout extends Model
         'amount',
         'expense_group_id',
         'payment_method_id',
+        'weekly_payout_group_id',
         'payment_method_name',
         'expense_id',
         'action_request_id',

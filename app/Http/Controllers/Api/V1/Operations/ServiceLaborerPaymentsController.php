@@ -10,6 +10,7 @@ use App\Models\PaymentMethod;
 use App\Models\ServiceLaborer;
 use App\Models\ServiceLaborerEarning;
 use App\Models\ServiceLaborerPayout;
+use App\Models\ServiceLaborerWeeklyPayoutGroup;
 use App\Services\Accounting\ExpenseApprovalService;
 use App\Services\Accounting\ExpenseJournalService;
 use App\Services\Auth\UserAccessService;
@@ -263,6 +264,10 @@ class ServiceLaborerPaymentsController extends Controller
                 $join->on('branches.id', '=', 'payouts.branch_id')
                     ->where('branches.organization_id', '=', $organizationId);
             })
+            ->leftJoin('service_laborer_weekly_payout_groups as weekly_groups', function ($join) use ($organizationId): void {
+                $join->on('weekly_groups.id', '=', 'payouts.weekly_payout_group_id')
+                    ->where('weekly_groups.organization_id', '=', $organizationId);
+            })
             ->leftJoin('expense_groups as groups', function ($join) use ($organizationId): void {
                 $join->on('groups.id', '=', 'payouts.expense_group_id')
                     ->where('groups.organization_id', '=', $organizationId);
@@ -285,7 +290,7 @@ class ServiceLaborerPaymentsController extends Controller
                 'payouts.paid_on',
                 'payouts.amount',
                 'payouts.status',
-                'payouts.expense_id',
+                DB::raw('COALESCE(payouts.expense_id, weekly_groups.expense_id) as expense_id'),
                 'payouts.payment_method_id',
                 'payouts.payment_method_name',
                 'groups.group_name as expense_group_name',
@@ -506,6 +511,7 @@ class ServiceLaborerPaymentsController extends Controller
             'scope' => ['sometimes', 'in:branch,organization'],
             'branch_id' => ['nullable', 'integer', 'min:1', 'prohibited_if:scope,organization'],
             'week_start' => ['required', 'date_format:Y-m-d'],
+            'week_number' => ['sometimes', 'integer', 'between:1,6'],
             'paid_on' => ['required', 'date_format:Y-m-d'],
             'expense_group_id' => ['required', 'integer', 'min:1'],
             'payment_method_mode' => ['sometimes', 'in:shared,per_branch'],
@@ -515,6 +521,9 @@ class ServiceLaborerPaymentsController extends Controller
             'branch_payment_methods.*.payment_method_id' => ['required', 'integer', 'min:1'],
         ]);
         $weekStart = $this->weekStart($data['week_start']);
+        $weekDescription = isset($data['week_number'])
+            ? sprintf('Casual Payment - Week %d', (int) $data['week_number'])
+            : sprintf('Casual Payment - Week starting %s', $weekStart->toDateString());
         $organizationId = (int) $this->access->organizationId($request->user(), $request);
         $scope = $data['scope'] ?? 'branch';
         $paymentMethodMode = $scope === 'organization'
@@ -620,10 +629,7 @@ class ServiceLaborerPaymentsController extends Controller
             $approval->validateCreateDataForUser($user, [
                 'branch_id' => (int) $branchId,
                 'expense_group_id' => $expenseGroupId,
-                'description' => sprintf(
-                    'Casual labour weekly payment (week starting %s)',
-                    $weekStart->toDateString(),
-                ),
+                'description' => $weekDescription,
                 'expense_amount' => 0.01,
                 'expense_date' => $data['paid_on'],
                 'payment_method_id' => (int) $paymentMethodId,
@@ -650,8 +656,8 @@ class ServiceLaborerPaymentsController extends Controller
             $branchNames,
             $paymentMethodIdsByBranch,
             $paymentMethodNamesByBranch,
-            $scope,
             $weekStart,
+            $weekDescription,
             $requiresApproval,
             $user,
         ) {
@@ -689,7 +695,7 @@ class ServiceLaborerPaymentsController extends Controller
                 ->groupBy(fn ($payout): string => $payout->branch_id.':'.$payout->service_laborer_id)
                 ->map(fn ($payouts): float => (float) $payouts->sum('amount'));
 
-            $createdPayouts = collect();
+            $unpaidRows = collect();
             foreach ($earnedRows as $earnedRow) {
                 $branchId = (int) $earnedRow->branch_id;
                 $laborerId = (int) $earnedRow->service_laborer_id;
@@ -717,22 +723,29 @@ class ServiceLaborerPaymentsController extends Controller
                     ]);
                 }
 
+                $unpaidRows->push([
+                    'branch_id' => $branchId,
+                    'laborer' => $laborer,
+                    'amount' => $amount,
+                    'payment_method_id' => $paymentMethodId,
+                ]);
+            }
+
+            if ($unpaidRows->isEmpty()) {
+                throw ValidationException::withMessages([
+                    'week_start' => ['There are no unpaid casual wages for this week.'],
+                ]);
+            }
+
+            $createdPayouts = collect();
+            foreach ($unpaidRows->groupBy('branch_id') as $branchId => $branchRows) {
+                $branchId = (int) $branchId;
+                $paymentMethodId = (int) $branchRows->first()['payment_method_id'];
                 $expenseData = [
                     'branch_id' => $branchId,
                     'expense_group_id' => $expenseGroupId,
-                    'description' => $scope === 'organization'
-                        ? sprintf(
-                            'Casual labour payment for %s at %s (week starting %s)',
-                            $laborer->full_name,
-                            $branchNames[$branchId],
-                            $weekStart->toDateString(),
-                        )
-                        : sprintf(
-                            'Casual labour payment for %s (week starting %s)',
-                            $laborer->full_name,
-                            $weekStart->toDateString(),
-                        ),
-                    'expense_amount' => $amount,
+                    'description' => $weekDescription,
+                    'expense_amount' => round((float) $branchRows->sum('amount'), 2),
                     'expense_date' => $data['paid_on'],
                     'payment_method_id' => $paymentMethodId,
                     'billable_status' => 1,
@@ -758,13 +771,12 @@ class ServiceLaborerPaymentsController extends Controller
                     $expenseId = (int) $expense->id;
                 }
 
-                $createdPayouts->push(ServiceLaborerPayout::create([
+                $weeklyPayoutGroup = ServiceLaborerWeeklyPayoutGroup::create([
                     'organization_id' => $organizationId,
                     'branch_id' => $branchId,
-                    'service_laborer_id' => $laborer->id,
                     'week_start' => $weekStart->toDateString(),
                     'paid_on' => $data['paid_on'],
-                    'amount' => $amount,
+                    'amount' => $expenseData['expense_amount'],
                     'expense_group_id' => $expenseGroupId,
                     'payment_method_id' => $paymentMethodId,
                     'payment_method_name' => $paymentMethodNamesByBranch[$branchId],
@@ -772,13 +784,27 @@ class ServiceLaborerPaymentsController extends Controller
                     'action_request_id' => $actionRequestId,
                     'status' => $status,
                     'recorded_by' => (int) $user->id,
-                ]));
-            }
-
-            if ($createdPayouts->isEmpty()) {
-                throw ValidationException::withMessages([
-                    'week_start' => ['There are no unpaid casual wages for this week.'],
                 ]);
+
+                foreach ($branchRows as $row) {
+                    $payout = ServiceLaborerPayout::create([
+                        'organization_id' => $organizationId,
+                        'branch_id' => $branchId,
+                        'service_laborer_id' => $row['laborer']->id,
+                        'week_start' => $weekStart->toDateString(),
+                        'paid_on' => $data['paid_on'],
+                        'amount' => $row['amount'],
+                        'expense_group_id' => $expenseGroupId,
+                        'payment_method_id' => $paymentMethodId,
+                        'payment_method_name' => $paymentMethodNamesByBranch[$branchId],
+                        'weekly_payout_group_id' => $weeklyPayoutGroup->id,
+                        'status' => $status,
+                        'recorded_by' => (int) $user->id,
+                    ]);
+                    $payout->setAttribute('expense_id', $expenseId);
+                    $payout->setAttribute('action_request_id', $actionRequestId);
+                    $createdPayouts->push($payout);
+                }
             }
 
             return $createdPayouts;

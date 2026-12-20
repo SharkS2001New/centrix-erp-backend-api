@@ -440,3 +440,104 @@ counts alone.
   local test database because existing `pos_erp_test` lacks the `products`
   table; this is unrelated to the added setting. No production DB operation,
   commit, or push.
+
+## Follow-up — separate casual payments module (2026-12-20)
+
+- Casual wage tracking is now a standalone module rather than being embedded
+  in Labourer management on mobile and web. Labourer management remains focused
+  on worker records and branch assignments.
+- Added a direct “Record daily amount” flow that selects an active labourer,
+  work date, amount, and optional note. Daily totals and weekly payout history
+  remain branch-scoped and use the existing earnings and expense-backed payout
+  endpoints; no backend schema or API changes were needed.
+- Added the Casual Payments home tile in Centrix AS Mobile and a separate Sales
+  navigation route in web. Both respect the existing casual-earnings capability.
+- Validation: focused mobile tests passed (10 tests), targeted Flutter analysis
+  reported no issues, web capability/navigation tests passed (66 tests),
+  targeted ESLint and the production Next.js build passed, and
+  `git diff --check` passed across the affected repositories. No commit or
+  push.
+
+## Follow-up — monthly casual payout report (2026-12-20)
+
+- Casual Payments now selects a month and groups the existing weekly summaries
+  into whole Monday–Sunday periods, including weeks that cross month boundaries.
+  Each week shows earned, paid, pending-approval, and available totals, plus
+  labourer totals and their daily amounts.
+- Added a weekly “Mark as Paid” action on web and mobile. It uses the existing
+  expense-backed weekly payout endpoint with the selected expense category and
+  payment method; approval-required payouts remain pending until approved.
+  Mobile now has the matching weekly payout API wrapper and confirmation form.
+- No backend schema or endpoint change was needed. Month data reuses existing
+  branch-scoped weekly summaries; organization-wide web reports retain the
+  existing admin and branch payment-method handling.
+- Validation: web month-boundary, navigation, and settings tests passed (67
+  tests), targeted ESLint and production build passed. Mobile casual-payment
+  widget tests passed (2 tests), and analysis of the changed screen and test
+  reported no issues. Analyzing `erp_api.dart` also reports four pre-existing
+  warnings in unrelated lines (3893–3915). `git diff --check` passed.
+- No commit or push.
+
+## Follow-up — casual week ordering and status (2026-12-21)
+
+- Casual payment weeks now display newest-first while retaining their
+  chronological Week 1, Week 2, etc. labels. Week headers show Unpaid, Paid,
+  Pending approval, or No payouts based on the weekly summary.
+- Expanding a week shows its labourers and amounts, with the expense-backed
+  “Mark as Paid” action below the list. Expanding a labourer reveals their
+  Monday–Sunday daily amounts. Applied consistently on web and mobile.
+- Validation: web tests passed (68 tests), targeted ESLint and production build
+  passed. Mobile casual-payment widget tests passed (2 tests), Dart analysis
+  reported no issues for the changed screen and test, and diff checks passed.
+- No commit or push.
+
+## Follow-up — casual payments gap audit (2026-12-21)
+
+- Added the Labourers and Casual Payments tiles to the SPA mobile profile and
+  exposed them on the home screen when service sales, casual earnings, home
+  visibility, and permissions allow.
+- Added organization-wide casual-payment summaries and weekly settlement for
+  organization admins on mobile, using the existing API. Organization
+  settlement collects a payment method per branch; daily entry remains
+  branch-scoped. Labourer payment history in organization scope is read-only
+  and identifies each branch.
+- Preserved the API's top-level branch summaries when mapping organization
+  weekly data, so branch-specific payment-method setup receives the required
+  unpaid balances.
+- Validation: web casual-payment/navigation tests passed (16 tests), targeted
+  ESLint passed, mobile industry-profile, labourer-management, branch-
+  assignment, home-tile, and targeted analysis checks passed. The mobile
+  organization payout widget test passes alone; running its entire test file
+  fails after the preceding tests because no organization summary request is
+  observed. This test-order issue remains to be isolated. `git diff --check`
+  passed in all three worktrees.
+- No backend source changes, commit, or push.
+
+## Follow-up — weekly casual expense and accounting entry (2026-12-21)
+
+- Weekly settlement now creates one expense per branch and week, titled
+  “Casual Payment - Week N,” while retaining the individual labourer payout
+  rows in Casual Payments. Organization-wide settlements remain branch-
+  separated so each total uses that branch's payment method and accounting
+  scope.
+- Added an additive weekly payout-group table and nullable payout-group link;
+  existing per-labourer expense and approval references remain intact. Pending
+  weekly groups create one expense approval per branch, and approval updates
+  the group and its labourer payouts together. Linked aggregate expenses remain
+  protected from direct edit/deletion.
+- Mobile and web send the displayed week number so the expense label matches
+  the monthly report, including weeks crossing month boundaries. Older API
+  callers may omit it and receive a week-start date label.
+- Expenses use the existing accounting journal service, so the aggregate
+  amount posts once as an expense when auto-posting/accounting are enabled;
+  approval-required payouts post when approved.
+- Validation: three focused backend feature tests passed (64 assertions),
+  covering branch and organization aggregation, journal posting, expense
+  protection, and approval/rejection. Web casual-payment/navigation tests passed (16)
+  and targeted lint passed. The mobile organization payout widget test passed
+  alone and verifies the week number payload. Its full test file still fails
+  after earlier tests at the existing organization-summary request assertion.
+  Targeted Dart analysis for the changed screen and widget test passed;
+  analyzing `erp_api.dart` also reports four pre-existing warnings in
+  unrelated lines. PHP syntax and all diff checks passed.
+- No commit or push.

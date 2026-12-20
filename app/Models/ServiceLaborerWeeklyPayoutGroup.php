@@ -1,0 +1,31 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class ServiceLaborerWeeklyPayoutGroup extends Model
+{
+    protected $table = 'service_laborer_weekly_payout_groups';
+
+    protected $fillable = [
+        'organization_id',
+        'branch_id',
+        'week_start',
+        'paid_on',
+        'amount',
+        'expense_group_id',
+        'payment_method_id',
+        'payment_method_name',
+        'expense_id',
+        'action_request_id',
+        'status',
+        'recorded_by',
+    ];
+
+    protected $casts = [
+        'week_start' => 'date',
+        'paid_on' => 'date',
+        'amount' => 'decimal:2',
+    ];
+}

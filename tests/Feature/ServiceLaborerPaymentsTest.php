@@ -5,11 +5,13 @@ namespace Tests\Feature;
 use App\Models\ActionRequest;
 use App\Models\Branch;
 use App\Models\ExpenseGroup;
+use App\Models\JournalEntry;
 use App\Models\Organization;
 use App\Models\PaymentMethod;
 use App\Models\Role;
 use App\Models\ServiceLaborer;
 use App\Models\ServiceLaborerPayout;
+use App\Models\ServiceLaborerWeeklyPayoutGroup;
 use App\Models\User;
 use App\Services\Erp\PermissionMatrixService;
 use App\Services\Notifications\Handlers\ExpenseActionRequestHandler;
@@ -147,6 +149,7 @@ class ServiceLaborerPaymentsTest extends TestCase
         $response = $this->postJson('/api/v1/sales/service-laborer-payments/payouts', [
             'branch_id' => $branchId,
             'week_start' => $weekStart,
+            'week_number' => 3,
             'paid_on' => '2026-12-20',
             'expense_group_id' => $expenseGroupId,
             'payment_method_id' => $paymentMethod->id,
@@ -165,27 +168,65 @@ class ServiceLaborerPaymentsTest extends TestCase
             [$paymentMethod->method_name],
             $payouts->pluck('payment_method_name')->unique()->values()->all(),
         );
-        $this->assertDatabaseHas('expenses', [
+        $weeklyExpense = DB::table('expenses')
+            ->where('organization_id', $user->organization_id)
+            ->where('branch_id', $branchId)
+            ->where('description', 'Casual Payment - Week 3')
+            ->first();
+        $this->assertNotNull($weeklyExpense);
+        $this->assertSame(900.0, (float) $weeklyExpense->expense_amount);
+        $this->assertSame($expenseGroupId, (int) $weeklyExpense->expense_group_id);
+        $this->assertSame($paymentMethod->id, (int) $weeklyExpense->payment_method_id);
+        $this->assertSame(
+            1,
+            DB::table('expenses')
+                ->where('organization_id', $user->organization_id)
+                ->where('branch_id', $branchId)
+                ->where('description', 'Casual Payment - Week 3')
+                ->count(),
+        );
+        $this->assertSame(
+            $weeklyExpense->id,
+            $response->json('data.0.expense_id'),
+        );
+        $this->assertDatabaseHas('service_laborer_weekly_payout_groups', [
             'organization_id' => $user->organization_id,
             'branch_id' => $branchId,
-            'expense_group_id' => $expenseGroupId,
-            'payment_method_id' => $paymentMethod->id,
-            'expense_amount' => 500,
-            'description' => 'Casual labour payment for Mike batch (week starting 2026-12-14)',
+            'week_start' => $weekStart,
+            'amount' => 900,
+            'expense_id' => $weeklyExpense->id,
+            'status' => 'paid',
         ]);
-        $this->assertDatabaseHas('expenses', [
-            'organization_id' => $user->organization_id,
-            'branch_id' => $branchId,
-            'expense_group_id' => $expenseGroupId,
-            'payment_method_id' => $paymentMethod->id,
-            'expense_amount' => 400,
-            'description' => 'Casual labour payment for Amina batch (week starting 2026-12-14)',
+        $this->assertSame(
+            1,
+            $payouts->pluck('weekly_payout_group_id')->unique()->count(),
+        );
+        $this->assertDatabaseHas('journal_entries', [
+            'reference_type' => 'expense',
+            'reference_id' => $weeklyExpense->id,
+            'status' => 'posted',
         ]);
+        $journalEntry = JournalEntry::query()
+            ->where('reference_type', 'expense')
+            ->where('reference_id', $weeklyExpense->id)
+            ->where('status', 'posted')
+            ->firstOrFail();
+        $this->assertSame(
+            900.0,
+            (float) DB::table('journal_entry_lines')
+                ->where('journal_entry_id', $journalEntry->id)
+                ->sum('debit'),
+        );
 
         $detail = $this->getJson(
             "/api/v1/sales/service-laborers/{$mike->id}/payments?week_start={$weekStart}&branch_id={$branchId}",
         )->assertOk();
         $this->assertSame($paymentMethod->method_name, $detail->json('payouts.0.payment_method_name'));
+        $this->assertSame($weeklyExpense->id, $detail->json('payouts.0.expense_id'));
+
+        $this->deleteJson("/api/v1/expenses/{$weeklyExpense->id}")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('expense');
 
         $this->postJson('/api/v1/sales/service-laborer-payments/payouts', [
             'branch_id' => $branchId,
@@ -254,6 +295,7 @@ class ServiceLaborerPaymentsTest extends TestCase
         $response = $this->postJson('/api/v1/sales/service-laborer-payments/payouts', [
             'scope' => 'organization',
             'week_start' => $weekStart,
+            'week_number' => 3,
             'paid_on' => '2026-12-20',
             'expense_group_id' => $expenseGroupId,
             'branch_payment_methods' => [
@@ -278,12 +320,14 @@ class ServiceLaborerPaymentsTest extends TestCase
             'organization_id' => $user->organization_id,
             'branch_id' => $firstBranchId,
             'payment_method_id' => $firstPaymentMethod->id,
+            'description' => 'Casual Payment - Week 3',
             'expense_amount' => 500,
         ]);
         $this->assertDatabaseHas('expenses', [
             'organization_id' => $user->organization_id,
             'branch_id' => $secondBranch->id,
             'payment_method_id' => $secondPaymentMethod->id,
+            'description' => 'Casual Payment - Week 3',
             'expense_amount' => 400,
         ]);
 
@@ -462,6 +506,118 @@ class ServiceLaborerPaymentsTest extends TestCase
         );
         $this->assertDatabaseHas('service_laborer_payouts', [
             'id' => $secondPayoutId,
+            'status' => 'rejected',
+        ]);
+    }
+
+    public function test_weekly_batch_approval_posts_one_total_expense_for_all_labourers(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::query()->findOrFail($admin->organization_id);
+        $this->enableServiceSales($organization);
+        $branchId = (int) $admin->branch_id;
+        $mike = $this->createLaborer($admin, 'Mike approved batch', $branchId);
+        $amina = $this->createLaborer($admin, 'Amina approved batch', $branchId);
+        $weekStart = '2026-12-14';
+
+        Sanctum::actingAs($admin);
+        foreach ([[$mike, 500], [$amina, 400]] as [$laborer, $amount]) {
+            $this->postJson("/api/v1/sales/service-laborers/{$laborer->id}/earnings", [
+                'branch_id' => $branchId,
+                'work_date' => $weekStart,
+                'amount' => $amount,
+            ])->assertCreated();
+        }
+
+        $expenseGroupId = (int) ExpenseGroup::query()
+            ->where('organization_id', $admin->organization_id)
+            ->value('id');
+        $paymentMethodId = (int) PaymentMethod::query()
+            ->where('organization_id', $admin->organization_id)
+            ->forBranch($branchId)
+            ->value('id');
+        $requester = $this->createExpenseRequester($admin);
+        Sanctum::actingAs($requester);
+
+        $response = $this->postJson('/api/v1/sales/service-laborer-payments/payouts', [
+            'branch_id' => $branchId,
+            'week_start' => $weekStart,
+            'week_number' => 3,
+            'paid_on' => '2026-12-20',
+            'expense_group_id' => $expenseGroupId,
+            'payment_method_id' => $paymentMethodId,
+        ])->assertStatus(202)
+            ->assertJsonPath('pending_approval', true)
+            ->assertJsonPath('summary.payout_count', 2)
+            ->assertJsonPath('summary.payout_total', 900);
+
+        $weeklyGroupId = (int) $response->json('data.0.weekly_payout_group_id');
+        $weeklyGroup = ServiceLaborerWeeklyPayoutGroup::query()->findOrFail($weeklyGroupId);
+        $this->assertSame('pending', $weeklyGroup->status);
+        $this->assertDatabaseMissing('expenses', [
+            'description' => 'Casual Payment - Week 3',
+        ]);
+        $this->assertSame(
+            2,
+            ServiceLaborerPayout::query()
+                ->where('weekly_payout_group_id', $weeklyGroupId)
+                ->where('status', 'pending')
+                ->count(),
+        );
+
+        $actionRequest = ActionRequest::query()
+            ->findOrFail($weeklyGroup->action_request_id);
+        app(ExpenseActionRequestHandler::class)->approve($actionRequest, $admin);
+
+        $weeklyGroup->refresh();
+        $this->assertSame('paid', $weeklyGroup->status);
+        $this->assertDatabaseHas('expenses', [
+            'id' => $weeklyGroup->expense_id,
+            'description' => 'Casual Payment - Week 3',
+            'expense_amount' => 900,
+        ]);
+        $this->assertSame(
+            2,
+            ServiceLaborerPayout::query()
+                ->where('weekly_payout_group_id', $weeklyGroupId)
+                ->where('status', 'paid')
+                ->count(),
+        );
+        $this->assertDatabaseHas('journal_entries', [
+            'reference_type' => 'expense',
+            'reference_id' => $weeklyGroup->expense_id,
+            'status' => 'posted',
+        ]);
+
+        Sanctum::actingAs($admin);
+        $this->postJson("/api/v1/sales/service-laborers/{$mike->id}/earnings", [
+            'branch_id' => $branchId,
+            'work_date' => '2026-12-21',
+            'amount' => 100,
+        ])->assertCreated();
+        Sanctum::actingAs($requester);
+        $rejectedResponse = $this->postJson('/api/v1/sales/service-laborer-payments/payouts', [
+            'branch_id' => $branchId,
+            'week_start' => '2026-12-21',
+            'week_number' => 4,
+            'paid_on' => '2026-12-27',
+            'expense_group_id' => $expenseGroupId,
+            'payment_method_id' => $paymentMethodId,
+        ])->assertStatus(202);
+        $rejectedGroup = ServiceLaborerWeeklyPayoutGroup::query()
+            ->findOrFail($rejectedResponse->json('data.0.weekly_payout_group_id'));
+        $rejectRequest = ActionRequest::query()->findOrFail($rejectedGroup->action_request_id);
+        app(ExpenseActionRequestHandler::class)->reject(
+            $rejectRequest,
+            $admin,
+            'Payout was not made.',
+        );
+        $this->assertDatabaseHas('service_laborer_weekly_payout_groups', [
+            'id' => $rejectedGroup->id,
+            'status' => 'rejected',
+        ]);
+        $this->assertDatabaseHas('service_laborer_payouts', [
+            'weekly_payout_group_id' => $rejectedGroup->id,
             'status' => 'rejected',
         ]);
     }
