@@ -20,6 +20,21 @@ class StockCostCalculation
         return $value > 0 ? $value : 1.0;
     }
 
+    public static function effectiveConversionFactor(
+        mixed $factor,
+        mixed $usesSmallPackaging = true,
+        mixed $sellByAmount = false,
+    ): float {
+        if (
+            ! filter_var($usesSmallPackaging ?? true, FILTER_VALIDATE_BOOLEAN)
+            && ! filter_var($sellByAmount ?? false, FILTER_VALIDATE_BOOLEAN)
+        ) {
+            return 1.0;
+        }
+
+        return self::normalizedConversionFactor($factor);
+    }
+
     public static function convertedQuantity(float $baseQuantity, mixed $conversionFactor): float
     {
         return $baseQuantity / self::normalizedConversionFactor($conversionFactor);
@@ -35,14 +50,22 @@ class StockCostCalculation
 
     public static function conversionFactorForOrganizationProduct(int $organizationId, string $productCode): float
     {
-        $factor = DB::table('products as p')
+        $unit = DB::table('products as p')
             ->join('uoms as u', 'u.id', '=', 'p.unit_id')
             ->where('p.organization_id', $organizationId)
             ->where('p.product_code', $productCode)
             ->whereNull('p.deleted_at')
-            ->value('u.conversion_factor');
+            ->first([
+                'u.conversion_factor',
+                'u.uses_small_packaging',
+                'p.sell_by_amount',
+            ]);
 
-        return self::normalizedConversionFactor($factor);
+        return self::effectiveConversionFactor(
+            $unit?->conversion_factor,
+            $unit?->uses_small_packaging,
+            $unit?->sell_by_amount,
+        );
     }
 
     public static function conversionFactorForProduct(?Product $product): float
@@ -53,24 +76,46 @@ class StockCostCalculation
 
         $product->loadMissing('unit');
 
-        return self::normalizedConversionFactor($product->unit?->conversion_factor);
+        return self::effectiveConversionFactor(
+            $product->unit?->conversion_factor,
+            $product->unit?->uses_small_packaging,
+            $product->sell_by_amount,
+        );
     }
 
-    public static function conversionFactorSqlExpression(string $uomAlias = 'u'): string
-    {
-        return "GREATEST(COALESCE({$uomAlias}.conversion_factor, 1), 1)";
+    public static function conversionFactorSqlExpression(
+        string $uomAlias = 'u',
+        ?string $productAlias = null,
+    ): string {
+        $factor = "GREATEST(COALESCE({$uomAlias}.conversion_factor, 1), 1)";
+        if ($productAlias === null) {
+            return $factor;
+        }
+
+        return "(CASE
+            WHEN COALESCE({$uomAlias}.uses_small_packaging, 1) = 0
+                AND COALESCE({$productAlias}.sell_by_amount, 0) = 0 THEN 1
+            ELSE {$factor}
+        END)";
     }
 
-    public static function convertedQuantitySqlExpression(string $quantityExpression, string $uomAlias = 'u'): string
-    {
-        $factor = self::conversionFactorSqlExpression($uomAlias);
+    public static function convertedQuantitySqlExpression(
+        string $quantityExpression,
+        string $uomAlias = 'u',
+        ?string $productAlias = null,
+    ): string {
+        $factor = self::conversionFactorSqlExpression($uomAlias, $productAlias);
 
         return "(({$quantityExpression}) / {$factor})";
     }
 
-    public static function costValueSqlExpression(string $quantityExpression, string $unitCostExpression, string $uomAlias = 'u'): string
-    {
-        $converted = self::convertedQuantitySqlExpression($quantityExpression, $uomAlias);
+    public static function costValueSqlExpression(
+        string $quantityExpression,
+        string $unitCostExpression,
+        string $uomAlias = 'u',
+        ?string $productAlias = null,
+    ): string {
+        $converted = self::convertedQuantitySqlExpression($quantityExpression, $uomAlias, $productAlias);
 
         // Ignore absurd costs / qty so SUM() cannot explode into scientific-notation KPIs.
         return "(CASE

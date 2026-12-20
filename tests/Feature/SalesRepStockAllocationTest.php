@@ -5,8 +5,10 @@ namespace Tests\Feature;
 use App\Models\CurrentStock;
 use App\Models\Permission;
 use App\Models\Product;
+use App\Models\RetailPackageSetting;
 use App\Models\Role;
 use App\Models\Sale;
+use App\Models\Uom;
 use App\Models\User;
 use App\Services\Catalog\ProductStyleCatalogueService;
 use App\Services\Erp\PermissionMatrixService;
@@ -675,6 +677,170 @@ class SalesRepStockAllocationTest extends TestCase
 
         $this->assertEquals(10, (float) $this->allocationBalance());
         $this->assertEquals(50, $this->physicalShop());
+    }
+
+    public function test_intermediary_retail_and_wholesale_package_sales_balance_stock_in_base_units(): void
+    {
+        $uom = Uom::query()->create([
+            'uom_type' => 'carton',
+            'full_name' => 'carton',
+            'conversion_factor' => 24,
+            'middle_factor' => 12,
+            'middle_packaging_label' => 'dozen',
+            'small_packaging_label' => 'piece',
+            'uses_small_packaging' => true,
+            'organization_id' => $this->admin->organization_id,
+            'created_by' => $this->admin->id,
+        ]);
+        $this->product->update([
+            'unit_id' => $uom->id,
+            'unit_price' => 3000,
+            'intermediary_wholesale_price' => 2400,
+            'last_cost_price' => 1200,
+            'sell_on_retail' => true,
+        ]);
+        CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->branchId)
+            ->update(['shop_quantity' => 50, 'store_quantity' => 50]);
+
+        $organization = $this->admin->organization;
+        $settings = $organization->module_settings ?? [];
+        $settings['sales']['enable_retail_pricing'] = true;
+        $settings['sales']['enable_retail_package_selling'] = true;
+        $settings['sales']['enable_store_stock'] = true;
+        $settings['sales']['retail_shop_wholesale_store_stock'] = true;
+        $organization->update(['module_settings' => $settings]);
+        RetailPackageSetting::query()->updateOrCreate(
+            [
+                'product_code' => $this->product->product_code,
+                'organization_id' => $this->admin->organization_id,
+            ],
+            [
+                'product_id' => $this->product->id,
+                'pricing_tiers' => [],
+            ],
+        );
+
+        $this->allocate(48);
+        $this->postJson('/api/v1/sales/rep-stock-allocations', [
+            'branch_id' => $this->branchId,
+            'user_id' => $this->rep->id,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'store',
+            'quantity' => 48,
+        ])->assertCreated();
+        Sanctum::actingAs($this->rep);
+        $cartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->branchId,
+        ])->assertCreated()->json('id');
+
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => $this->product->product_code,
+            'quantity' => 1,
+            'on_wholesale_retail' => true,
+            'retail_quantity_unit' => 'middle',
+            'price_basis' => 'intermediary',
+        ])->assertCreated()
+            ->assertJsonPath('lines.0.quantity', 12)
+            ->assertJsonPath('lines.0.amount', 1200);
+
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => $this->product->product_code,
+            'quantity' => 24,
+            'on_wholesale_retail' => false,
+            'price_basis' => 'intermediary',
+        ])->assertCreated()
+            ->assertJsonPath('lines.1.quantity', 24)
+            ->assertJsonPath('lines.1.amount', 2400);
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()->json();
+
+        $this->assertSame(1, (int) $sale['stock_balanced']);
+        $this->assertSame([12.0, 24.0], DB::table('sale_items')
+            ->where('sale_id', $sale['id'])
+            ->orderBy('line_no')
+            ->pluck('quantity')
+            ->map(static fn ($quantity) => (float) $quantity)
+            ->all());
+        $this->assertSame(36.0, $this->allocationBalance());
+        $this->assertSame(38.0, $this->physicalShop());
+        $this->assertSame(24.0, (float) DB::table('sales_rep_stock_allocations')
+            ->where('user_id', $this->rep->id)
+            ->where('branch_id', $this->branchId)
+            ->where('product_code', $this->product->product_code)
+            ->where('stock_location', 'store')
+            ->value('remaining_quantity'));
+        $this->assertSame(26.0, (float) CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->branchId)
+            ->value('store_quantity'));
+
+        Sanctum::actingAs($this->admin);
+        $summary = $this->getJson('/api/v1/sales/rep-stock-allocations/settlement-summary?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'user_id' => $this->rep->id,
+        ]))->assertOk()->json('data.0');
+        $this->assertSame(3600.0, (float) $summary['intermediary_wholesale_total']);
+        $this->assertSame(1800.0, (float) $summary['wholesaler_cost_total']);
+        $this->assertSame(6000.0, (float) $summary['held_stock_value']);
+    }
+
+    public function test_full_package_only_retail_sales_use_package_price_and_consume_one_stock_unit_per_package(): void
+    {
+        $uom = Uom::query()->create([
+            'uom_type' => 'carton',
+            'full_name' => 'carton',
+            'conversion_factor' => 12,
+            'uses_small_packaging' => false,
+            'organization_id' => $this->admin->organization_id,
+            'created_by' => $this->admin->id,
+        ]);
+        $this->product->update([
+            'unit_id' => $uom->id,
+            'unit_price' => 180,
+            'intermediary_wholesale_price' => 120,
+            'last_cost_price' => 60,
+            'sell_on_retail' => true,
+        ]);
+        CurrentStock::query()
+            ->where('product_code', $this->product->product_code)
+            ->where('branch_id', $this->branchId)
+            ->update(['shop_quantity' => 10]);
+        $this->allocate(5);
+        Sanctum::actingAs($this->rep);
+
+        $cartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $this->branchId,
+        ])->assertCreated()->json('id');
+        $this->postJson("/api/v1/sales/carts/{$cartId}/lines", [
+            'product_code' => $this->product->product_code,
+            'quantity' => 2,
+            'on_wholesale_retail' => true,
+            'price_basis' => 'intermediary',
+        ])->assertCreated()
+            ->assertJsonPath('lines.0.quantity', 2)
+            ->assertJsonPath('lines.0.amount', 240);
+        $sale = $this->postJson("/api/v1/sales/carts/{$cartId}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertCreated()->json();
+
+        $this->assertSame(3.0, $this->allocationBalance());
+        $this->assertSame(8.0, $this->physicalShop());
+        Sanctum::actingAs($this->admin);
+        $summary = $this->getJson('/api/v1/sales/rep-stock-allocations/settlement-summary?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'user_id' => $this->rep->id,
+        ]))->assertOk()->json('data.0');
+        $this->assertSame(240.0, (float) $summary['intermediary_wholesale_total']);
+        $this->assertSame(120.0, (float) $summary['wholesaler_cost_total']);
+        $this->assertSame(360.0, (float) $summary['held_stock_value']);
     }
 
     public function test_approved_customer_return_restores_intermediary_held_stock_value(): void

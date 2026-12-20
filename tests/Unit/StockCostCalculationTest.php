@@ -27,4 +27,20 @@ class StockCostCalculationTest extends TestCase
         $this->assertStringContainsString('u.conversion_factor', $sql);
         $this->assertStringContainsString('/', $sql);
     }
+
+    public function test_full_package_only_stock_uses_the_package_as_its_base_unit(): void
+    {
+        $this->assertSame(1.0, StockCostCalculation::effectiveConversionFactor(12, false));
+        $this->assertSame(12.0, StockCostCalculation::effectiveConversionFactor(12, false, true));
+
+        $sql = StockCostCalculation::costValueSqlExpression(
+            'si.quantity',
+            'p.intermediary_wholesale_price',
+            'uom',
+            'p',
+        );
+
+        $this->assertStringContainsString('uom.uses_small_packaging', $sql);
+        $this->assertStringContainsString('p.sell_by_amount', $sql);
+    }
 }

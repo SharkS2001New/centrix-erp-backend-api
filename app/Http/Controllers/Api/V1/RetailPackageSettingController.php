@@ -65,10 +65,7 @@ class RetailPackageSettingController extends BaseResourceController
         $payload['product_subcategory_id'] = $product?->subcategory_id;
         $unit = $product?->unit;
         $payload['quantity_options'] = $unit
-            ? app(RetailPackageQuantityService::class)->optionsForUnit(
-                $unit,
-                (bool) $setting->sell_retail_packages_only,
-            )
+            ? app(RetailPackageQuantityService::class)->optionsForUnit($unit)
             : [];
         if (is_array($payload['product'] ?? null)) {
             unset($payload['product']['unit']);

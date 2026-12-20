@@ -812,10 +812,7 @@ class ProductController extends BaseResourceController
                     'sell_retail_packages_only' => (bool) $rps->sell_retail_packages_only,
                     'enable_retail_package_quantity_selection' => $packageSelectionForOrganization,
                     'quantity_options' => $packageSelectionForOrganization && $uom
-                        ? app(RetailPackageQuantityService::class)->optionsForUnit(
-                            $uom,
-                            (bool) $rps->sell_retail_packages_only,
-                        )
+                        ? app(RetailPackageQuantityService::class)->optionsForUnit($uom)
                         : [],
                 ];
                 $item['max_qty_measure'] = $rps->max_qty_measure;

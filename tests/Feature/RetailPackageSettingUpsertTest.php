@@ -268,7 +268,9 @@ class RetailPackageSettingUpsertTest extends TestCase
             'product_code' => $code,
             'sell_retail_packages_only' => true,
         ])->assertCreated()
-            ->assertJsonPath('sell_retail_packages_only', true);
+            ->assertJsonPath('sell_retail_packages_only', true)
+            ->assertJsonPath('quantity_options.0.unit', 'small')
+            ->assertJsonPath('quantity_options.1.unit', 'middle');
 
         $this->assertTrue(
             (bool) app(RetailPackageSettingRepository::class)
@@ -280,7 +282,14 @@ class RetailPackageSettingUpsertTest extends TestCase
 
         $product->setRelation('unit', $uom);
         $pricing = new PosLinePricingService;
-        $pricing->assertRetailPackageMeasure($product, 24, true, 'full');
+        try {
+            $pricing->assertRetailPackageMeasure($product, 24, true, 'full');
+            $this->fail('The full package must remain available for wholesale only.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('retail_measure_level', $exception->errors());
+        }
+        $pricing->assertRetailPackageMeasure($product, 24, false, 'full');
+        $pricing->assertRetailPackageMeasure($product, 1, true, null);
         $pricing->assertRetailPackageMeasure($product, 12, true, 'middle');
 
         try {
@@ -338,8 +347,7 @@ class RetailPackageSettingUpsertTest extends TestCase
             ->assertJsonPath('data.0.retail_package.quantity_options.0.unit', 'small')
             ->assertJsonPath('data.0.retail_package.quantity_options.1.label', 'dozen')
             ->assertJsonPath('data.0.retail_package.quantity_options.1.units_per_package', 12)
-            ->assertJsonPath('data.0.retail_package.quantity_options.2.label', 'carton')
-            ->assertJsonPath('data.0.retail_package.quantity_options.2.units_per_package', 24);
+            ->assertJsonCount(2, 'data.0.retail_package.quantity_options');
     }
 
     public function test_package_quantity_selection_requires_organization_enablement(): void
@@ -373,6 +381,7 @@ class RetailPackageSettingUpsertTest extends TestCase
             'organization_id' => $admin->organization_id,
             'product_id' => $product->id,
             'enable_retail_package_quantity_selection' => false,
+            'sell_retail_packages_only' => true,
         ]);
         $quantityService = new RetailPackageQuantityService;
 
@@ -384,13 +393,28 @@ class RetailPackageSettingUpsertTest extends TestCase
         }
 
         $this->enableOrgRetailPackageSelling($admin);
+        try {
+            $quantityService->normalizeInput($product, 1, 'full', true);
+            $this->fail('The full package must remain available for wholesale only.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('retail_quantity_unit', $exception->errors());
+        }
+
         $this->assertSame(
             [
-                'quantity' => 24.0,
-                'retail_measure_level' => 'full',
-                'uom' => 'carton',
+                'quantity' => 12.0,
+                'retail_measure_level' => 'middle',
+                'uom' => 'dozen',
             ],
-            $quantityService->normalizeInput($product, 1, 'full', true),
+            $quantityService->normalizeInput($product, 1, 'middle', true),
+        );
+        $this->assertSame(
+            [
+                'quantity' => 1.0,
+                'retail_measure_level' => null,
+                'uom' => 'piece',
+            ],
+            $quantityService->normalizeInput($product, 1, 'small', true),
         );
     }
 
@@ -431,7 +455,13 @@ class RetailPackageSettingUpsertTest extends TestCase
 
         $pricing = new PosLinePricingService;
         $pricing->assertRetailPackageMeasure($product, 1, true, 'middle');
-        $pricing->assertRetailPackageMeasure($product, 10, true, 'full');
+        try {
+            $pricing->assertRetailPackageMeasure($product, 10, true, 'full');
+            $this->fail('The full package must remain available for wholesale only.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('retail_measure_level', $exception->errors());
+        }
+        $pricing->assertRetailPackageMeasure($product, 10, false, 'full');
 
         try {
             $pricing->assertRetailPackageMeasure($product, 0.5, true, 'middle');

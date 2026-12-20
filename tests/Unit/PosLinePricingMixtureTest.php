@@ -89,6 +89,32 @@ class PosLinePricingMixtureTest extends TestCase
         $this->assertSame(240.0, $amount);
     }
 
+    public function test_intermediary_retail_full_only_quantity_is_priced_per_package(): void
+    {
+        $product = new Product([
+            'sell_on_retail' => true,
+            'intermediary_wholesale_price' => 120,
+        ]);
+        $product->setRelation('unit', new Uom([
+            'conversion_factor' => 12,
+            'uses_small_packaging' => false,
+        ]));
+
+        [$unit, $amount] = (new PosLinePricingService())->resolveLineAmounts(
+            $product,
+            2,
+            true,
+            0,
+            null,
+            null,
+            false,
+            priceBasis: 'intermediary',
+        );
+
+        $this->assertSame(120.0, $unit);
+        $this->assertSame(240.0, $amount);
+    }
+
     private function amountProduct(): Product
     {
         $product = new Product([

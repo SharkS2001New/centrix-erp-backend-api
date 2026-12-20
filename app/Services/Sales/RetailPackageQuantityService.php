@@ -24,16 +24,13 @@ class RetailPackageQuantityService
     /**
      * @return list<array{unit: string, label: string, units_per_package: float}>
      */
-    public function optionsForUnit(Uom $unit, bool $packagesOnly = false): array
+    public function optionsForUnit(Uom $unit): array
     {
-        $options = [];
-        if (! $packagesOnly) {
-            $options[] = [
-                'unit' => 'small',
-                'label' => $this->smallLabel($unit),
-                'units_per_package' => 1.0,
-            ];
-        }
+        $options = [[
+            'unit' => 'small',
+            'label' => $this->smallLabel($unit),
+            'units_per_package' => 1.0,
+        ]];
 
         $conversion = max(1.0, (float) ($unit->conversion_factor ?? 1));
         $usesSmallPackaging = ($unit->uses_small_packaging ?? true) !== false;
@@ -49,18 +46,6 @@ class RetailPackageQuantityService
                     'units_per_package' => $middleFactor,
                 ];
             }
-        }
-
-        if ($conversion > 1) {
-            $label = trim((string) ($unit->full_name ?? ''));
-            if ($label === '') {
-                $label = trim((string) ($unit->uom_type ?? 'pack'));
-            }
-            $options[] = [
-                'unit' => 'full',
-                'label' => $label,
-                'units_per_package' => $conversion,
-            ];
         }
 
         return $options;
@@ -117,8 +102,7 @@ class RetailPackageQuantityService
             ]);
         }
 
-        $packagesOnly = (bool) $setting->sell_retail_packages_only;
-        $options = $this->optionsForUnit($unit, $packagesOnly);
+        $options = $this->optionsForUnit($unit);
         if (! collect($options)->contains(
             fn (array $option): bool => $option['unit'] !== 'small' && $option['units_per_package'] > 1,
         )) {
@@ -135,7 +119,7 @@ class RetailPackageQuantityService
 
         return [
             'quantity' => round($quantity * $option['units_per_package'], 4),
-            'retail_measure_level' => in_array($selectedUnit, ['middle', 'full'], true)
+            'retail_measure_level' => $selectedUnit === 'middle'
                 ? $selectedUnit
                 : null,
             'uom' => $option['label'],
@@ -193,7 +177,7 @@ class RetailPackageQuantityService
         )) {
             throw ValidationException::withMessages([
                 'enable_retail_package_quantity_selection' => [
-                    'Configure a middle or full package larger than one base unit before enabling package quantity selection.',
+                    'Configure a middle package larger than one base unit before enabling package quantity selection.',
                 ],
             ]);
         }

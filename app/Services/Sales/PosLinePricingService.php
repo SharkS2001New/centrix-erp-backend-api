@@ -151,7 +151,7 @@ class PosLinePricingService
 
         if ($priceBasis === 'intermediary') {
             $perBase = $this->intermediaryPricePerBase($product);
-            $fullUnits = ! $isRetailLine && ! $product->sell_by_amount
+            $fullUnits = ! $product->sell_by_amount
                 && ($product->unit?->uses_small_packaging ?? true) === false;
             if ($fullUnits && $perBase !== null) {
                 $perBase = (float) $product->intermediary_wholesale_price;
@@ -252,7 +252,6 @@ class PosLinePricingService
 
         if (
             $priceBasis === 'intermediary'
-            && ! $isRetailLine
             && ! $product->sell_by_amount
             && ($product->unit?->uses_small_packaging ?? true) === false
         ) {
@@ -290,6 +289,13 @@ class PosLinePricingService
         ?string $measureLevel,
     ): void {
         $rps = $this->retailPackageForProduct($product);
+        $level = strtolower(trim((string) $measureLevel));
+        if ($isRetailLine && $level === 'full') {
+            throw ValidationException::withMessages([
+                'retail_measure_level' => ['The full package is available for wholesale sales only.'],
+            ]);
+        }
+
         if (
             ! $rps?->sell_retail_packages_only
             || ! $isRetailLine
@@ -301,10 +307,9 @@ class PosLinePricingService
         $product->loadMissing('unit');
         $uom = $product->unit;
         $conversion = max(1.0, (float) ($uom?->conversion_factor ?? 1));
-        $level = strtolower(trim((string) $measureLevel));
 
-        if ($level === 'full') {
-            $unitsPerPackage = $conversion > 1 ? $conversion : 0;
+        if ($level === '' || $level === 'small') {
+            $unitsPerPackage = 1.0;
         } elseif (
             $level === 'middle'
             && trim((string) ($uom?->middle_packaging_label ?? '')) !== ''

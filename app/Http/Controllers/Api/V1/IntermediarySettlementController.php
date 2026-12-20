@@ -359,6 +359,7 @@ class IntermediarySettlementController extends Controller
             'ABS(m.quantity_change)',
             'COALESCE(p.intermediary_wholesale_price, p.unit_price, 0)',
             'uom',
+            'p',
         );
         $movements = DB::table('sales_rep_stock_allocation_movements as m')
             ->leftJoin('products as p', function ($join) {
@@ -552,6 +553,7 @@ class IntermediarySettlementController extends Controller
             'SUM(m.quantity_change)',
             'COALESCE(p.intermediary_wholesale_price, p.unit_price, 0)',
             'uom',
+            'p',
         );
 
         return DB::table('sales_rep_stock_allocation_movements as m')
@@ -580,6 +582,8 @@ class IntermediarySettlementController extends Controller
                 'p.intermediary_wholesale_price',
                 'p.unit_price',
                 'uom.conversion_factor',
+                'uom.uses_small_packaging',
+                'p.sell_by_amount',
             )
             ->select([
                 'm.product_code',
@@ -793,6 +797,7 @@ class IntermediarySettlementController extends Controller
             'si.quantity',
             'COALESCE(p.intermediary_wholesale_price, p.unit_price, 0)',
             'uom',
+            'p',
         );
         // Match inventory valuation / P&L: last cost, else latest receipt cost.
         $unitCost = app(StockValuationService::class)
@@ -801,6 +806,7 @@ class IntermediarySettlementController extends Controller
             'si.quantity',
             "({$unitCost})",
             'uom',
+            'p',
         );
         $liveTotals = DB::table('sale_items as si')
             ->join('sales as line_sale', 'line_sale.id', '=', 'si.sale_id')
@@ -853,6 +859,7 @@ class IntermediarySettlementController extends Controller
             'a.remaining_quantity',
             'COALESCE(p.intermediary_wholesale_price, p.unit_price, 0)',
             'uom',
+            'p',
         );
 
         return DB::table('sales_rep_stock_allocations as a')

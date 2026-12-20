@@ -215,7 +215,10 @@ class LpoDocumentPdfService
                 $lineVat = (float) ($line['vat_amount'] ?? ($rate > 0 ? round($lineGross - ($lineGross / (1 + $rate / 100)), 2) : 0.0));
                 $displayAmount = $lineGross;
             } else {
-                $lineVat = (float) ($line['vat_amount'] ?? ($rate > 0 ? round($lineAmount * ($rate / 100), 2) : 0.0));
+                $lineVat = (float) ($line['vat_amount'] ?? round(
+                    $lineAmount * LpoModuleService::LPO_EXCLUSIVE_VAT_RATE / 100,
+                    2,
+                ));
                 $lineGross = round($lineAmount + $lineVat, 2);
                 $displayAmount = $lineAmount;
             }

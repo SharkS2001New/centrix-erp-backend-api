@@ -58,6 +58,13 @@ class SaleStockLocationResolver
         array $salesSettings,
         bool $stockAsRetail,
     ): string {
+        if (
+            array_key_exists('enable_store_stock', $salesSettings)
+            && ! filter_var($salesSettings['enable_store_stock'], FILTER_VALIDATE_BOOLEAN)
+        ) {
+            return 'shop';
+        }
+
         if (! empty($salesSettings['retail_shop_wholesale_store_stock'])) {
             return $stockAsRetail ? 'shop' : 'store';
         }

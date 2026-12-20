@@ -777,7 +777,9 @@ class SalesRepStockAllocationService
 
         $shopAvailable = 'GREATEST(0, COALESCE(rep_consumer_alloc.shop_quantity, 0) - COALESCE(rep_consumer_reserved.reserved_shop, 0))';
         $storeAvailable = 'GREATEST(0, COALESCE(rep_consumer_alloc.store_quantity, 0) - COALESCE(rep_consumer_reserved.reserved_store, 0))';
-        if (! empty($salesSettings['retail_shop_wholesale_store_stock'])) {
+        $splitStockEnabled = ! empty($salesSettings['retail_shop_wholesale_store_stock'])
+            && in_array('store', StockLocationResolver::availableLocations($salesSettings), true);
+        if ($splitStockEnabled) {
             $query->where(function (Builder $available) use ($shopAvailable, $storeAvailable): void {
                 $available->whereRaw('COALESCE(products.manage_stock, 1) = 0')
                     ->orWhereRaw("(

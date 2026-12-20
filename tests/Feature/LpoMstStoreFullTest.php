@@ -152,7 +152,6 @@ class LpoMstStoreFullTest extends TestCase
 
         $supplier = Supplier::where('supplier_code', 'SUP-001')->firstOrFail();
         $product = Product::with('vat')->firstOrFail();
-        $rate = SalesVatCalculator::vatRateFromProduct($product);
         $created = $this->postJson('/api/v1/lpo-mst/full', [
             'supplier_id' => $supplier->id,
             'lines' => [[
@@ -163,12 +162,27 @@ class LpoMstStoreFullTest extends TestCase
         ])->assertCreated()->json();
 
         $lpo = LpoMst::query()->findOrFail($created['lpo_no']);
-        $expectedVat = round(100 * $rate / 100, 2);
+        $expectedVat = 16.0;
         $this->assertFalse((bool) $lpo->cost_price_includes_vat);
         $this->assertEqualsWithDelta(100 + $expectedVat, (float) $lpo->net_amount, 0.01);
         $this->assertEqualsWithDelta($expectedVat, (float) $lpo->vat_amount, 0.01);
         $storedVatRate = DB::table('lpo_txn')->where('lpo_no', $lpo->lpo_no)->value('vat_rate');
-        $this->assertEqualsWithDelta($rate, (float) $storedVatRate, 0.0001);
+        $this->assertEqualsWithDelta(16, (float) $storedVatRate, 0.0001);
+
+        $lpo->forceFill([
+            'total_amount' => 100,
+            'net_amount' => 100,
+            'vat_amount' => 0,
+        ])->save();
+        $summary = $this->getJson('/api/v1/lpo-mst/'.$lpo->lpo_no.'/summary')
+            ->assertOk()
+            ->json('lpo');
+
+        $this->assertEqualsWithDelta(100, (float) $summary['subtotal'], 0.01);
+        $this->assertEqualsWithDelta($expectedVat, (float) $summary['vat_amount'], 0.01);
+        $this->assertEqualsWithDelta(100 + $expectedVat, (float) $summary['total_amount'], 0.01);
+        $this->assertEqualsWithDelta(100 + $expectedVat, (float) $summary['net_amount'], 0.01);
+        $this->assertEqualsWithDelta(100 + $expectedVat, (float) $summary['balance_due'], 0.01);
     }
 
     public function test_branch_limited_user_cannot_raise_lpo_for_another_branch(): void

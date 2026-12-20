@@ -364,7 +364,9 @@ class LpoMstController extends BaseResourceController
             $qty = (float) $line['ordered_qty'];
             $cost = (float) $line['cost_price'];
             $lineAmount = round($qty * $cost, 2);
-            $vatRate = SalesVatCalculator::vatRateFromProduct($product, $vatEnabled);
+            $vatRate = $costPriceIncludesVat
+                ? SalesVatCalculator::vatRateFromProduct($product, $vatEnabled)
+                : LpoModuleService::LPO_EXCLUSIVE_VAT_RATE;
             $lineVatRates[$index] = $vatRate;
             if ($costPriceIncludesVat) {
                 $gross = $lineAmount;

@@ -43,6 +43,27 @@ class SaleStockLocationResolverTest extends TestCase
         );
     }
 
+    public function test_enabled_store_does_not_change_shop_sales_without_split_routing(): void
+    {
+        $sales = [
+            'enable_store_stock' => true,
+            'allow_sell_from_shop' => true,
+            'allow_sell_from_store' => false,
+            'retail_shop_wholesale_store_stock' => false,
+        ];
+        $inventory = ['default_pos_sale_location' => 'store'];
+
+        $this->assertSame(
+            'shop',
+            SaleStockLocationResolver::forLine('pos', $inventory, $sales, $this->product(), true),
+        );
+        $this->assertSame(
+            'shop',
+            SaleStockLocationResolver::forLine('pos', $inventory, $sales, $this->product(), false),
+        );
+        $this->assertSame('shop', SaleStockLocationResolver::forCatalogList('pos', $inventory, $sales));
+    }
+
     public function test_retail_shop_wholesale_store_routes_per_line(): void
     {
         $sales = ['retail_shop_wholesale_store_stock' => true];
@@ -60,6 +81,27 @@ class SaleStockLocationResolverTest extends TestCase
             'store',
             SaleStockLocationResolver::forCatalogList('mobile', $inventory, $sales),
         );
+    }
+
+    public function test_disabled_store_stock_overrides_stale_split_routing(): void
+    {
+        $sales = [
+            'enable_store_stock' => false,
+            'allow_sell_from_shop' => false,
+            'allow_sell_from_store' => false,
+            'retail_shop_wholesale_store_stock' => true,
+        ];
+        $inventory = ['default_pos_sale_location' => 'store'];
+
+        $this->assertSame(
+            'shop',
+            SaleStockLocationResolver::forLine('pos', $inventory, $sales, $this->product(), true),
+        );
+        $this->assertSame(
+            'shop',
+            SaleStockLocationResolver::forLine('pos', $inventory, $sales, $this->product(), false),
+        );
+        $this->assertSame('shop', SaleStockLocationResolver::forCatalogList('pos', $inventory, $sales));
     }
 
     public function test_wholesale_only_product_always_routes_to_store_even_when_retail_flag_set(): void

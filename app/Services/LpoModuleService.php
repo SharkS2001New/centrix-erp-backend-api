@@ -25,6 +25,8 @@ use Illuminate\Support\Facades\Schema;
 
 class LpoModuleService
 {
+    public const LPO_EXCLUSIVE_VAT_RATE = 16.0;
+
     public const STATUS_AWAITING_RECEIVE = 3;
 
     public const STATUS_PARTIALLY_RECEIVED = 4;
@@ -419,7 +421,13 @@ class LpoModuleService
                 ->where('status', 'approved')
                 ->sum('total_amount')
             : 0.0;
+        $storedVatAmount = (float) ($lpo->vat_amount ?? 0);
         $netAmount = (float) ($lpo->net_amount ?? $lpo->total_amount ?? 0);
+        $totals = $this->summaryTotals($lineRows, $costPriceIncludesVat, $netAmount, $storedVatAmount);
+        $netAmount = $totals['net_amount'];
+        $totalAmount = ! $costPriceIncludesVat && $lineRows->isNotEmpty()
+            ? $netAmount
+            : (float) ($lpo->total_amount ?? 0);
         $payableBalance = max(0, $netAmount - $paymentsTotal - $supplierCreditTotal);
 
         $itemsFullyReturned = $lineRows->isNotEmpty()
@@ -461,11 +469,11 @@ class LpoModuleService
             'lpo_status_code' => $statusCode,
             'status_name' => $statusName,
             'cleared_flag' => (int) ($lpo->cleared_flag ?? 0),
-            'total_amount' => (float) ($lpo->total_amount ?? 0),
-            'vat_amount' => (float) ($lpo->vat_amount ?? 0),
+            'total_amount' => $totalAmount,
+            'vat_amount' => $totals['vat_amount'],
             'cost_price_includes_vat' => $costPriceIncludesVat,
             'net_amount' => $netAmount,
-            'subtotal' => max(0, $netAmount - (float) ($lpo->vat_amount ?? 0)),
+            'subtotal' => $totals['subtotal'],
             'order_date' => $lpo->created_at ?? $lpo->sent_at,
             'created_at' => $lpo->created_at,
             'sent_at' => $lpo->sent_at,
@@ -673,7 +681,9 @@ class LpoModuleService
 
         foreach ($lineRows as $index => $line) {
             $amount = round((float) ($line['line_total'] ?? 0), 2);
-            $rate = max(0, (float) ($line['vat_rate'] ?? 0));
+            $rate = $costPriceIncludesVat
+                ? max(0, (float) ($line['vat_rate'] ?? 0))
+                : self::LPO_EXCLUSIVE_VAT_RATE;
             if ($costPriceIncludesVat) {
                 $vatByIndex[$index] = $rate > 0
                     ? SalesVatCalculator::vatFromInclusiveGross($amount, $rate)
@@ -721,9 +731,39 @@ class LpoModuleService
 
         return $lineRows->map(
             fn (array $line, int $index) => array_merge($line, [
+                'vat_rate' => $costPriceIncludesVat
+                    ? (float) ($line['vat_rate'] ?? 0)
+                    : self::LPO_EXCLUSIVE_VAT_RATE,
                 'vat_amount' => (float) ($vatByIndex[$index] ?? 0),
             ]),
         );
+    }
+
+    /**
+     * @param  Collection<int, array<string, mixed>>  $lineRows
+     * @return array{subtotal: float, vat_amount: float, net_amount: float}
+     */
+    protected function summaryTotals(
+        Collection $lineRows,
+        bool $costPriceIncludesVat,
+        float $storedNetAmount,
+        float $storedVatAmount,
+    ): array {
+        $subtotal = max(0, $storedNetAmount - $storedVatAmount);
+        $vatAmount = $storedVatAmount;
+        $netAmount = $storedNetAmount;
+
+        if (! $costPriceIncludesVat && $lineRows->isNotEmpty()) {
+            $subtotal = round((float) $lineRows->sum('line_total'), 2);
+            $vatAmount = round($subtotal * self::LPO_EXCLUSIVE_VAT_RATE / 100, 2);
+            $netAmount = round($subtotal + $vatAmount, 2);
+        }
+
+        return [
+            'subtotal' => $subtotal,
+            'vat_amount' => $vatAmount,
+            'net_amount' => $netAmount,
+        ];
     }
 
     protected function lineReceiveStatus(float $ordered, float $received, float $returned): string
