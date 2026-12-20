@@ -158,6 +158,7 @@ class SalesCartCheckoutStockTest extends TestCase
         $saleId = (int) $response->json('data.id');
         $sale = Sale::query()->findOrFail($saleId);
         $this->assertSame('paid', $sale->payment_status);
+        $this->assertNotSame('unpaid', strtolower((string) $sale->status));
         $this->assertEqualsWithDelta(500, (float) $sale->amount_paid, 0.01);
         $this->assertSame('NCBA', $sale->payment_method_code);
         $this->assertDatabaseHas('sale_payments', [
