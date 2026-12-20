@@ -175,6 +175,10 @@ class UserPermissionService
             return true;
         }
 
+        if ($this->isExplicitlyDenied($user, $permissionCode, $cache)) {
+            return false;
+        }
+
         if ($allowMobileCardOverride && $this->hasCentrixMobileCardPermissionOverride($user)) {
             return $this->permissionAllowedByGate($user, $permissionCode, $gate);
         }
@@ -597,6 +601,48 @@ class UserPermissionService
         return in_array((int) $permission->id, $this->effectivePermissionIds($user, $cache), true);
     }
 
+    protected function isExplicitlyDenied(
+        User $user,
+        string $permissionCode,
+        ?Repository $cache = null,
+    ): bool {
+        $permissionId = $this->catalog()->idByCode($permissionCode);
+
+        return $permissionId !== null
+            && in_array((int) $permissionId, $this->denyIds((int) $user->id, $cache), true);
+    }
+
+    public function hasExplicitUserPermissionDenial(
+        User $user,
+        string $permissionCode,
+        ?CapabilityGate $gate = null,
+    ): bool {
+        if (
+            $user->is_super_admin
+            || ($user->is_admin && $this->orgAdminAutoGrantsPermission($permissionCode, $gate))
+        ) {
+            return false;
+        }
+
+        return $this->isExplicitlyDenied($user, $permissionCode);
+    }
+
+    /** @param  array<string, bool>  $map
+     * @return array<string, bool>
+     */
+    protected function applyUserPermissionDenials(User $user, array $map): array
+    {
+        if ($user->is_admin || $user->is_super_admin) {
+            return $map;
+        }
+
+        foreach ($this->catalog()->forIds($this->denyIds((int) $user->id)) as $permission) {
+            unset($map[(string) $permission->permission_code]);
+        }
+
+        return $map;
+    }
+
     protected function hasLegacyShopDebtorsGrant(User $user, string $bucket, ?Repository $cache = null): bool
     {
         $bucket = ShopDebtorsPermissions::normalizeBucket($bucket);
@@ -662,7 +708,7 @@ class UserPermissionService
             $map = $this->grantOrgAdminEnabledApplicationEntryPermissions($map, $gate);
         }
 
-        return $map;
+        return $this->applyUserPermissionDenials($user, $map);
     }
 
     /** @return array<string, bool> */
@@ -697,7 +743,7 @@ class UserPermissionService
             $map = $this->applyPackageFeatureCeiling($map, $gate->organization());
         }
 
-        return $map;
+        return $this->applyUserPermissionDenials($user, $map);
     }
 
     /**
@@ -1290,6 +1336,16 @@ class UserPermissionService
 
         Cache::forget('user_permission_overrides:'.$userId.':grant');
         Cache::forget('user_permission_overrides:'.$userId.':deny');
+
+        $request = request();
+        foreach ([
+            'user_permission_service.user_permission_overrides.'.$userId.'.grant',
+            'user_permission_service.user_permission_overrides.'.$userId.'.deny',
+            'user_permission_service.role_assigned_permission_ids.'.$userId,
+            'user_permission_service.effective_permission_ids.'.$userId,
+        ] as $key) {
+            $request->attributes->remove($key);
+        }
     }
 
     public function forgetRolePermissionCache(?int $roleId): void

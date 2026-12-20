@@ -26,6 +26,18 @@ class EnsurePermission
             : [$permission];
 
         foreach ($codes as $code) {
+            if (
+                $this->isIndividualReportPermissionCode($code)
+                && $service->hasExplicitUserPermissionDenial($user, $code, $gate)
+            ) {
+                return response()->json([
+                    'message' => 'You do not have permission to perform this action.',
+                    'permission' => $code,
+                ], 403);
+            }
+        }
+
+        foreach ($codes as $code) {
             if ($service->hasPermission($user, $code, $gate)) {
                 return $next($request);
             }
@@ -51,5 +63,23 @@ class EnsurePermission
             'message' => 'You do not have permission to perform this action.',
             'permission' => $permission,
         ], 403);
+    }
+
+    private function isIndividualReportPermissionCode(string $code): bool
+    {
+        if (
+            ! str_ends_with($code, '.view')
+            || in_array($code, [
+                'reports.view',
+                'reports.hub.view',
+                'accounting.view',
+                'accounting.dashboard.view',
+            ], true)
+        ) {
+            return false;
+        }
+
+        return str_starts_with($code, 'reports.')
+            || str_starts_with($code, 'accounting.');
     }
 }

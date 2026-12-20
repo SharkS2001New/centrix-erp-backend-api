@@ -674,6 +674,7 @@ class PlatformPaybillLicenceService
             'yearly_billing',
             'renewal_price',
             'renewal_enabled',
+            'grace_period_days',
             'installment_interval_months',
             'installment_amount',
             'seat_limit',
@@ -736,6 +737,7 @@ class PlatformPaybillLicenceService
                     'yearly_billing' => $plan->yearly_billing ?: 'one_time',
                     'renewal_price' => $plan->renewal_price !== null ? round((float) $plan->renewal_price, 2) : null,
                     'renewal_enabled' => (bool) ($plan->renewal_enabled ?? true),
+                    'grace_period_days' => min(3, max(0, (int) ($plan->grace_period_days ?? 0))),
                     'installment_interval_months' => $plan->installment_interval_months !== null
                         ? (int) $plan->installment_interval_months
                         : null,
@@ -1857,7 +1859,8 @@ class PlatformPaybillLicenceService
         $now = now();
         $current = $subscription->current_period_end ?? $subscription->trial_ends_at;
         $base = $current ? Carbon::parse($current) : $now->copy();
-        if ($base->lt($now)) {
+        $withinGrace = $this->withinPlanGrace($subscription, $now);
+        if ($base->lt($now) && ! $withinGrace) {
             $base = $now->copy();
         }
 
@@ -1866,13 +1869,16 @@ class PlatformPaybillLicenceService
             : $base->copy()->addDays((int) $product['days']);
 
         $stillCurrent = $current && Carbon::parse($current)->gte($now);
+        $periodStart = $withinGrace && $current
+            ? Carbon::parse($current)->addDay()
+            : ($stillCurrent && $subscription->current_period_start
+                ? $subscription->current_period_start
+                : $now);
         $subscription->forceFill([
             'status' => 'active',
             'is_trial' => false,
             'trial_ends_at' => null,
-            'current_period_start' => $stillCurrent && $subscription->current_period_start
-                ? $subscription->current_period_start->format('Y-m-d H:i:s')
-                : $now->format('Y-m-d H:i:s'),
+            'current_period_start' => $periodStart->format('Y-m-d H:i:s'),
             'current_period_end' => $end->format('Y-m-d H:i:s'),
         ])->save();
     }
@@ -1883,8 +1889,29 @@ class PlatformPaybillLicenceService
         if ($current && Carbon::parse($current)->gte(now())) {
             return Carbon::parse($current)->addDay()->toDateString();
         }
+        if ($current && $this->withinPlanGrace($subscription, now())) {
+            return Carbon::parse($current)->addDay()->toDateString();
+        }
 
         return now()->toDateString();
+    }
+
+    protected function withinPlanGrace(PlatformSubscription $subscription, Carbon $now): bool
+    {
+        if ($subscription->is_trial || ! in_array($subscription->status, ['active', 'past_due'], true)) {
+            return false;
+        }
+
+        $currentEnd = $subscription->current_period_end;
+        $graceDays = min(3, max(0, (int) ($subscription->plan?->grace_period_days ?? 0)));
+        if (! $currentEnd || $graceDays === 0) {
+            return false;
+        }
+
+        $expiresAt = Carbon::parse($currentEnd);
+        $graceEndsAt = $expiresAt->copy()->addDays($graceDays);
+
+        return $now->greaterThanOrEqualTo($expiresAt) && $now->lt($graceEndsAt);
     }
 
     protected function isPlatform(Organization $org): bool

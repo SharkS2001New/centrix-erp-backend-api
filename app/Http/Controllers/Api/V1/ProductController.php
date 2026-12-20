@@ -125,7 +125,7 @@ class ProductController extends BaseResourceController
             }
         }
         if (! $this->canManageProductCost($request)) {
-            $data['last_cost_price'] = null;
+            unset($data['last_cost_price']);
         }
         $user = $request?->user();
         if (! $user || ! $this->repStock->enabledFor($user)) {
@@ -177,14 +177,14 @@ class ProductController extends BaseResourceController
         return (bool) $user->is_admin
             || (bool) $user->is_super_admin
             || app(UserPermissionService::class)
-                ->hasPermission($user, 'products.manage');
+                ->hasPermission($user, 'catalogue.cost_price.view');
     }
 
     protected function assertCanManageProductCost(Request $request, array $data): void
     {
         if (array_key_exists('last_cost_price', $data) && ! $this->canManageProductCost($request)) {
             throw ValidationException::withMessages([
-                'last_cost_price' => ['Only administrators or users with products management permission can set cost price.'],
+                'last_cost_price' => ['Only administrators or users with product cost price permission can set cost price.'],
             ]);
         }
     }
@@ -1059,7 +1059,7 @@ class ProductController extends BaseResourceController
             $data = $this->normalizeServiceProductData($data);
         } else {
             $this->assertCanManageProductCost($request, $data);
-            $this->assertSellByAmountConfiguration($data);
+            $this->assertSellByAmountConfiguration($request, $data);
             $data = $this->normalizeSellByAmountSellingPrice($data);
         }
         $serviceComponents = $data['service_components'] ?? null;
@@ -1281,7 +1281,7 @@ class ProductController extends BaseResourceController
             $data = $this->normalizeServiceProductData($data);
         } else {
             $this->assertCanManageProductCost($request, $data);
-            $this->assertSellByAmountConfiguration($data, $model);
+            $this->assertSellByAmountConfiguration($request, $data, $model);
             $data = $this->normalizeSellByAmountSellingPrice($data, $model);
         }
         $serviceComponents = $data['service_components'] ?? null;
@@ -1941,13 +1941,25 @@ class ProductController extends BaseResourceController
      *
      * @param  array<string, mixed>  $data
      */
-    protected function assertSellByAmountConfiguration(array $data, ?Product $existing = null): void
-    {
+    protected function assertSellByAmountConfiguration(
+        Request $request,
+        array $data,
+        ?Product $existing = null,
+    ): void {
         $enabled = array_key_exists('sell_by_amount', $data)
             ? (bool) $data['sell_by_amount']
             : (bool) $existing?->sell_by_amount;
         if (! $enabled) {
             return;
+        }
+
+        $sellByAmountEnabled = (bool) $this->erp
+            ->gateForUser($request->user())
+            ->moduleSettings('sales')['enable_sell_by_amount'];
+        if (! $sellByAmountEnabled && ! $existing?->sell_by_amount) {
+            throw ValidationException::withMessages([
+                'sell_by_amount' => ['Sell-by-amount products are not enabled for this organization.'],
+            ]);
         }
 
         $unitId = array_key_exists('unit_id', $data) ? $data['unit_id'] : $existing?->unit_id;

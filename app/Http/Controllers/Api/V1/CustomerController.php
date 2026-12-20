@@ -8,9 +8,11 @@ use App\Services\Customers\CustomerRoutePolicy;
 use App\Services\Customers\CustomerUniquenessValidator;
 use App\Services\Accounting\CustomerReceivablePaymentService;
 use App\Services\Accounting\CustomerAccountCreditService;
+use App\Services\Accounting\CustomerBalanceDiscountService;
 use App\Services\Auth\UserAccessService;
 use App\Services\Auth\UserMobileOrderScopeService;
 use App\Services\Erp\ErpContext;
+use App\Services\Auth\UserPermissionService;
 use App\Services\Cache\OrganizationCache;
 use App\Support\SqlLikeSearch;
 use App\Support\TenantRouteRules;
@@ -269,6 +271,57 @@ class CustomerController extends BaseResourceController
         $customer->update($data);
 
         return response()->json($customer->fresh());
+    }
+
+    public function applyBalanceDiscount(Request $request, string $customer)
+    {
+        $model = $this->findScopedModel($request, $customer);
+        $data = $request->validate([
+            'discount_amount' => 'required|numeric|min:0.01|max:9999999999.99',
+            'amount_paid' => 'sometimes|numeric|min:0.01|max:9999999999.99',
+            'payment_method_id' => 'required_with:amount_paid|integer|min:1',
+            'reference_number' => 'nullable|string|max:100',
+        ]);
+
+        $paymentData = null;
+        if (isset($data['amount_paid'])) {
+            $user = $request->user();
+            $gate = $this->erp->gateForUser($user);
+            $permissions = app(UserPermissionService::class);
+            $canCollectPayment = collect([
+                'payments.manage',
+                'accounting.manage',
+                'sales.collect_payment.create',
+            ])->contains(
+                fn (string $permission) => $permissions->hasPermission($user, $permission, $gate),
+            );
+            $paymentModuleEnabled = collect(['payments', 'accounting', 'sales'])
+                ->contains(fn (string $module) => $gate->enabled($module));
+            abort_unless(
+                $canCollectPayment && $paymentModuleEnabled,
+                Response::HTTP_FORBIDDEN,
+                'You do not have permission to record customer payments.',
+            );
+
+            $paymentData = [
+                'amount_paid' => (float) $data['amount_paid'],
+                'payment_method_id' => (int) $data['payment_method_id'],
+                'reference_number' => $data['reference_number'] ?? null,
+            ];
+        }
+
+        $result = app(CustomerBalanceDiscountService::class)->apply(
+            $model,
+            $request->user(),
+            (float) $data['discount_amount'],
+            $paymentData,
+        );
+
+        return response()->json([
+            'customer' => $result['customer'],
+            'adjustments' => $result['adjustments'],
+            'payment' => $result['payment'],
+        ], 201);
     }
 
     /** GET /customers/{customerNum}/shop-image/file — authenticated image bytes */

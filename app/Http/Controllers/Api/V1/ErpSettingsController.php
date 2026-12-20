@@ -706,8 +706,10 @@ class ErpSettingsController extends Controller
         $stockSourceKeys = [
             'allow_sell_from_shop',
             'allow_sell_from_store',
+            'enable_store_stock',
             'enable_retail_pricing',
             'enable_retail_package_selling',
+            'enable_sell_by_amount',
             'retail_shop_wholesale_store_stock',
             'enable_barcode_scanner',
         ];
@@ -718,8 +720,10 @@ class ErpSettingsController extends Controller
             'default_distribution_sale_location' => 'sometimes|in:shop,store',
             'allow_sell_from_shop' => 'sometimes|boolean',
             'allow_sell_from_store' => 'sometimes|boolean',
+            'enable_store_stock' => 'sometimes|boolean',
             'enable_retail_pricing' => 'sometimes|boolean',
             'enable_retail_package_selling' => 'sometimes|boolean',
+            'enable_sell_by_amount' => 'sometimes|boolean',
             'retail_shop_wholesale_store_stock' => 'sometimes|boolean',
             'enable_barcode_scanner' => 'sometimes|boolean',
             'stock_adjustment_approval_enabled' => 'sometimes|boolean',
@@ -733,6 +737,13 @@ class ErpSettingsController extends Controller
         $data = $this->platformConfig->filterOrgManagerInventoryPayload($data);
 
         $currentSales = $gate->moduleSettings('sales');
+        if (
+            ! empty($data['enable_retail_pricing'])
+            && empty($currentSales['enable_retail_pricing'])
+            && ! array_key_exists('enable_sell_by_amount', $data)
+        ) {
+            $data['enable_sell_by_amount'] = true;
+        }
         $nextSales = array_merge($currentSales, array_filter(
             $data,
             fn ($key) => in_array($key, $stockSourceKeys, true),
@@ -807,11 +818,12 @@ class ErpSettingsController extends Controller
             $inventory['default_distribution_sale_location'] = $singleLocation;
         }
 
-        return array_merge($inventory, [
+        $response = array_merge($inventory, [
             'allow_sell_from_shop' => (bool) ($sales['allow_sell_from_shop'] ?? false),
             'allow_sell_from_store' => (bool) ($sales['allow_sell_from_store'] ?? false),
             'enable_retail_pricing' => (bool) ($sales['enable_retail_pricing'] ?? false),
             'enable_retail_package_selling' => (bool) ($sales['enable_retail_package_selling'] ?? false),
+            'enable_sell_by_amount' => (bool) ($sales['enable_sell_by_amount'] ?? false),
             'retail_shop_wholesale_store_stock' => (bool) ($sales['retail_shop_wholesale_store_stock'] ?? false),
             'enable_barcode_scanner' => (bool) ($sales['enable_barcode_scanner'] ?? false),
             'branch_transfer_acceptance_enabled' => (bool) ($inventory['branch_transfer_acceptance_enabled'] ?? false),
@@ -819,6 +831,11 @@ class ErpSettingsController extends Controller
             'stock_alert_mode' => $system?->stock_alert_mode ?? 'per_product',
             'global_low_stock_threshold' => $system?->global_low_stock_threshold,
         ]);
+        if (array_key_exists('enable_store_stock', $sales)) {
+            $response['enable_store_stock'] = (bool) $sales['enable_store_stock'];
+        }
+
+        return $response;
     }
 
     /** @param  array<string, mixed>  $nextSales */
@@ -845,6 +862,16 @@ class ErpSettingsController extends Controller
                 'allow_sell_from_shop' => 'Enable only shop stock or store stock — not both at the same time.',
             ]);
         }
+
+        if (
+            array_key_exists('enable_store_stock', $nextSales)
+            && ! $nextSales['enable_store_stock']
+            && (! empty($nextSales['allow_sell_from_store']) || ! empty($nextSales['retail_shop_wholesale_store_stock']))
+        ) {
+            throw ValidationException::withMessages([
+                'enable_store_stock' => 'Enable store stock before allowing sales from store stock.',
+            ]);
+        }
     }
 
     /** @param  array<string, mixed>  $nextSales */
@@ -855,8 +882,9 @@ class ErpSettingsController extends Controller
             $nextSales['allow_sell_from_store'] = false;
         }
 
-        if (empty($nextSales['enable_retail_pricing'])) {
+        if (! filter_var($nextSales['enable_retail_pricing'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
             $nextSales['enable_retail_package_selling'] = false;
+            $nextSales['enable_sell_by_amount'] = false;
             $nextSales['retail_shop_wholesale_store_stock'] = false;
             if (
                 empty($nextSales['allow_sell_from_shop'])
@@ -865,6 +893,10 @@ class ErpSettingsController extends Controller
                 $nextSales['allow_sell_from_shop'] = true;
                 $nextSales['allow_sell_from_store'] = false;
             }
+        }
+
+        if (filter_var($nextSales['service_sales_enabled'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+            $nextSales['enable_sell_by_amount'] = false;
         }
     }
 

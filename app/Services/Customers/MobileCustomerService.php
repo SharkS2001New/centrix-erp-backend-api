@@ -40,6 +40,7 @@ class MobileCustomerService
                 'customers.additional_phone',
                 'customers.email',
                 'customers.town',
+                'customers.address',
                 'customers.latitude',
                 'customers.longitude',
                 'customers.route_id',
@@ -47,6 +48,7 @@ class MobileCustomerService
                 'customers.terms_of_payment',
                 'customers.credit_limit',
                 'customers.current_balance',
+                'customers.discount_used_this_cycle',
                 'customers.customer_status',
             ]);
 
@@ -348,6 +350,7 @@ class MobileCustomerService
             'additional_phone' => $customer->additional_phone,
             'email' => $customer->email,
             'town' => $customer->town,
+            'address' => $customer->address,
             'latitude' => $customer->latitude !== null ? (float) $customer->latitude : null,
             'longitude' => $customer->longitude !== null ? (float) $customer->longitude : null,
             'has_location' => $customer->latitude !== null && $customer->longitude !== null,
@@ -357,6 +360,7 @@ class MobileCustomerService
             'terms_of_payment' => $customer->terms_of_payment,
             'credit_limit' => round((float) ($customer->credit_limit ?? 0), 2),
             'current_balance' => round((float) ($customer->current_balance ?? 0), 2),
+            'discount_used_this_cycle' => (bool) ($customer->discount_used_this_cycle ?? false),
             'customer_status' => $customer->customer_status,
             'createdBy' => $creator?->username ?? '',
         ];
@@ -374,6 +378,7 @@ class MobileCustomerService
             'additional_phone' => $row->additional_phone,
             'email' => $row->email,
             'town' => $row->town,
+            'address' => $row->address,
             'latitude' => $row->latitude !== null ? (float) $row->latitude : null,
             'longitude' => $row->longitude !== null ? (float) $row->longitude : null,
             'has_location' => $row->latitude !== null && $row->longitude !== null,
@@ -383,6 +388,7 @@ class MobileCustomerService
             'terms_of_payment' => $row->terms_of_payment,
             'credit_limit' => round((float) ($row->credit_limit ?? 0), 2),
             'current_balance' => round((float) ($row->current_balance ?? 0), 2),
+            'discount_used_this_cycle' => (bool) ($row->discount_used_this_cycle ?? false),
             'customer_status' => $row->customer_status,
             'createdBy' => $row->created_by_username ?? '',
         ];

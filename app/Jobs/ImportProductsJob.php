@@ -15,6 +15,7 @@ use App\Models\Uom;
 use App\Models\User;
 use App\Models\Vat;
 use App\Services\Auth\UserAccessService;
+use App\Services\Auth\UserPermissionService;
 use App\Services\Background\BackgroundTaskService;
 use App\Services\Catalog\ProductAttributeService;
 use App\Services\Catalog\ProductCatalogScopeService;
@@ -112,6 +113,12 @@ class ImportProductsJob implements ShouldQueue
                 }
 
                 try {
+                    if (! $this->canSetProductCost($user) && $this->rowHasCostPrice($row)) {
+                        throw new \InvalidArgumentException(
+                            'Importing product cost prices requires the product cost price permission.',
+                        );
+                    }
+
                     $body = $this->normalizeRow(
                         $row,
                         $organizationId,
@@ -305,6 +312,30 @@ class ImportProductsJob implements ShouldQueue
         $body['branch_id'] = $scoped['branch_id'] ?? null;
 
         return $body;
+    }
+
+    /** @param array<string, mixed> $row */
+    private function rowHasCostPrice(array $row): bool
+    {
+        foreach (['last_cost_price', 'cost_price', 'purchase_price', 'cost'] as $key) {
+            if (
+                array_key_exists($key, $row)
+                && $row[$key] !== null
+                && (! is_string($row[$key]) || trim($row[$key]) !== '')
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function canSetProductCost(User $user): bool
+    {
+        return (bool) $user->is_admin
+            || (bool) $user->is_super_admin
+            || app(UserPermissionService::class)
+                ->hasPermission($user, 'catalogue.cost_price.view');
     }
 
     protected function productAlreadyExists(

@@ -195,7 +195,7 @@ class SalesRepStockAllocationService
             throw new InvalidArgumentException('Allocation quantity must be greater than zero.');
         }
         $salesSettings = $this->erp->gateForUser($actor)->moduleSettings('sales');
-        if (! in_array($location, StockLocationResolver::availableLocations($salesSettings), true)) {
+        if (! in_array($location, StockLocationResolver::availableSaleLocations($salesSettings), true)) {
             throw new InvalidArgumentException("The {$location} stock location is not enabled for this organization.");
         }
 
@@ -314,7 +314,7 @@ class SalesRepStockAllocationService
             throw new InvalidArgumentException('Choose two different sales reps.');
         }
         $salesSettings = $this->erp->gateForUser($actor)->moduleSettings('sales');
-        if (! in_array($location, StockLocationResolver::availableLocations($salesSettings), true)) {
+        if (! in_array($location, StockLocationResolver::availableSaleLocations($salesSettings), true)) {
             throw new InvalidArgumentException("The {$location} stock location is not enabled for this organization.");
         }
 

@@ -44,7 +44,25 @@ return [
             'label' => 'Centrix AS Mobile',
             'description' => 'Allow or block sign-in to CentrixAsMobile (outlet shop app). Not Field Mobile sales/driver, and not Centrix Manager.',
             'standalone' => true,
-            'registry_modules' => ['centrix_as_mobile'],
+            'registry_modules' => ['centrix_as_mobile', 'catalogue', 'reports'],
+            'module_features' => [
+                'catalogue' => ['cost_price'],
+                'reports' => [
+                    'daily_sales',
+                    'sales_by_product',
+                    'sales_by_supplier',
+                    'sales_by_user',
+                    'low_stock',
+                    'eod_report',
+                    'stock_on_hand',
+                    'profit_loss',
+                    'expenses',
+                    'customer_statement',
+                ],
+            ],
+            'module_labels' => [
+                'reports' => 'Individual reports',
+            ],
         ],
         'intermediary_stock' => [
             'label' => 'Intermediary Stock',

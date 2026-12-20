@@ -27,12 +27,12 @@ class LpoReceiveController extends Controller
             $data['stock_location'] = $procurement['default_receive_location'] ?? 'shop';
         }
 
-        // Shop-only / small_shop: POS sells from shop — never park receive qty in store.
         $organization = $user?->organization_id
             ? \App\Models\Organization::query()->find($user->organization_id)
             : null;
         if (
             $organization
+            && ! \App\Services\Purchasing\ProcurementSettingsResolver::storeStockEnabled($organization)
             && (
                 ($organization->deployment_profile ?? '') === 'small_shop'
                 || \App\Services\Purchasing\ProcurementSettingsResolver::isShopOnlySales($organization)

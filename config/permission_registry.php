@@ -29,6 +29,7 @@ return [
             'label' => 'Products & catalog',
             'features' => [
                 'products' => ['label' => 'Products catalogue', 'actions' => ['view', 'create', 'edit', 'delete']],
+                'cost_price' => ['label' => 'View product cost prices', 'actions' => ['view']],
                 'categories' => ['label' => 'Categories & subcategories', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'uoms' => ['label' => 'Units of measure', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'retail_packages' => ['label' => 'Retail packages', 'actions' => ['view', 'edit']],

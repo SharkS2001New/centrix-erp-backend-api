@@ -305,11 +305,15 @@ class PlatformPaybillLicenceTest extends TestCase
         $this->assertSame(8000.0, (float) $subscription->renewal_price);
         $this->assertSame(8000.0, (float) $licenses->renewalAmount($subscription));
 
+        $plan->update(['renewal_price' => 8500]);
+        $subscription = $subscription->fresh(['plan']);
+        $this->assertSame(8500.0, (float) $licenses->renewalAmount($subscription));
+
         $renewal = $service->startRenewalCheckout($org);
         $this->assertSame(12, (int) $renewal->months);
-        $this->assertSame(8000.0, (float) $renewal->amount);
+        $this->assertSame(8500.0, (float) $renewal->amount);
 
-        $renewalPayment = $service->acceptC2b($this->payload('INSTALLFULL-RENEWAL', 8000, 'INSTALLFULL'));
+        $renewalPayment = $service->acceptC2b($this->payload('INSTALLFULL-RENEWAL', 8500, 'INSTALLFULL'));
         $this->assertSame('applied', $renewalPayment->status);
         $this->assertSame('yearly', $renewalPayment->product);
         $this->assertSame(365, (int) $renewalPayment->days_added);

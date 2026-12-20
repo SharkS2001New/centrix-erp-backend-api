@@ -69,6 +69,7 @@ class CapabilityGateApplicationOverridesTest extends TestCase
         $enabledGate = app(CapabilityGate::class)->forOrganization($enabled);
 
         $this->assertTrue($enabledGate->serviceSalesEnabled());
+        $this->assertTrue($enabledGate->casualEarningsEnabled());
         $this->assertTrue($enabledGate->allModules()['service_sales']);
         $this->assertArrayNotHasKey(
             'services_labour',
@@ -93,6 +94,22 @@ class CapabilityGateApplicationOverridesTest extends TestCase
 
         $this->assertFalse($legacyGate->serviceSalesEnabled());
         $this->assertFalse($legacyGate->allModules()['service_sales']);
+
+        $casualDisabled = $this->organization([
+            'deployment_profile' => 'wholesale_retail',
+            'enabled_modules' => ['sales' => true, 'service_sales' => true],
+            'module_settings' => [
+                'sales' => [
+                    'service_sales_enabled' => true,
+                    'casual_earnings_enabled' => false,
+                ],
+            ],
+        ]);
+        $this->assertFalse(
+            app(CapabilityGate::class)
+                ->forOrganization($casualDisabled)
+                ->casualEarningsEnabled(),
+        );
     }
 
     public function test_null_enabled_modules_falls_back_to_deployment_profile(): void

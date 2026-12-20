@@ -34,6 +34,7 @@ use App\Http\Controllers\Api\V1\Operations\BranchStockTransferController;
 use App\Http\Controllers\Api\V1\Operations\CartOperationsController;
 use App\Http\Controllers\Api\V1\Operations\CheckoutController;
 use App\Http\Controllers\Api\V1\Operations\ServiceLaborerController;
+use App\Http\Controllers\Api\V1\Operations\ServiceLaborerPaymentsController;
 use App\Http\Controllers\Api\V1\Operations\CompanyPremisesController;
 use App\Http\Controllers\Api\V1\Operations\EquityReconciliationController;
 use App\Http\Controllers\Api\V1\Operations\ExternalAccountingController;
@@ -208,6 +209,16 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::delete('carts/{cartId}/lines', [CartOperationsController::class, 'clear']);
         Route::get('customers/lookup', [CartOperationsController::class, 'lookupCustomers']);
         Route::get('service-laborers', [ServiceLaborerController::class, 'index']);
+        Route::get('service-laborer-payments', [ServiceLaborerPaymentsController::class, 'index'])
+            ->middleware('erp.permission:sales.view|sales.create|centrix_as_mobile.orders_card.view|centrix_as_mobile.orders_card.create|centrix_as_mobile.app.access');
+        Route::post('service-laborer-payments/payouts', [ServiceLaborerPaymentsController::class, 'storeWeeklyPayout'])
+            ->middleware('erp.permission:accounting.manage|pos.till_management.create|pos.till_management.edit|sales.create|centrix_as_mobile.app.access');
+        Route::get('service-laborers/{laborerId}/payments', [ServiceLaborerPaymentsController::class, 'show'])
+            ->middleware('erp.permission:sales.view|sales.create|centrix_as_mobile.orders_card.view|centrix_as_mobile.orders_card.create|centrix_as_mobile.app.access');
+        Route::post('service-laborers/{laborerId}/earnings', [ServiceLaborerPaymentsController::class, 'storeEarning'])
+            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create|centrix_as_mobile.app.access');
+        Route::post('service-laborers/{laborerId}/payouts', [ServiceLaborerPaymentsController::class, 'storePayout'])
+            ->middleware('erp.permission:accounting.manage|pos.till_management.create|pos.till_management.edit|sales.create|centrix_as_mobile.app.access');
         Route::post('service-laborers', [ServiceLaborerController::class, 'store'])
             ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create');
         Route::patch('service-laborers/{laborerId}', [ServiceLaborerController::class, 'update'])
@@ -533,66 +544,98 @@ Route::middleware('auth:sanctum')->group(function () {
     // ---- Reports ----
     Route::middleware(['erp.report_module'])->prefix('reports')->group(function () {
         // Operational inventory screens (sidebar uses inventory.*) call these report endpoints.
-        Route::middleware('erp.permission:reports.view|inventory.view')->group(function () {
-            Route::get('stock-on-hand', [ReportController::class, 'stockOnHand']);
-            Route::get('items-currently-in-stock', [ReportController::class, 'stockOnHand']);
-            Route::get('low-stock', [ReportController::class, 'lowStock']);
-            Route::get('stock-movement', [ReportController::class, 'stockMovement']);
-            Route::get('stock-chain', [ReportController::class, 'stockChain']);
-            Route::get('stock-valuation', [ReportController::class, 'stockValuation']);
-            Route::get('inventory-valuation-summary', [ReportController::class, 'inventoryValuationSummary']);
-            Route::get('stock-reservations', [ReportController::class, 'stockReservations']);
-            Route::get('stock-receipts', [ReportController::class, 'stockReceipts']);
-            Route::get('stock-transfers', [ReportController::class, 'stockTransfers']);
-            Route::get('branch-stock-transfers', [ReportController::class, 'branchStockTransfers']);
-            Route::get('damages', [ReportController::class, 'damages']);
-            Route::get('price-list', [ReportController::class, 'priceList']);
-            Route::get('product-price-sheet', [ReportController::class, 'productPriceSheet']);
-        });
+        Route::get('stock-on-hand', [ReportController::class, 'stockOnHand'])
+            ->middleware('erp.permission:reports.view|inventory.view|reports.stock_on_hand.view');
+        Route::get('items-currently-in-stock', [ReportController::class, 'stockOnHand'])
+            ->middleware('erp.permission:reports.view|inventory.view|reports.stock_on_hand.view');
+        Route::get('low-stock', [ReportController::class, 'lowStock'])
+            ->middleware('erp.permission:reports.view|inventory.view|reports.low_stock.view');
+        Route::get('stock-movement', [ReportController::class, 'stockMovement'])
+            ->middleware('erp.permission:reports.view|inventory.view|reports.stock_movement.view');
+        Route::get('stock-chain', [ReportController::class, 'stockChain'])
+            ->middleware('erp.permission:reports.view|inventory.view|reports.stock_chain.view');
+        Route::get('stock-valuation', [ReportController::class, 'stockValuation'])
+            ->middleware('erp.permission:reports.view|inventory.view|reports.stock_valuation.view');
+        Route::get('inventory-valuation-summary', [ReportController::class, 'inventoryValuationSummary'])
+            ->middleware('erp.permission:reports.view|inventory.view|reports.stock_valuation.view');
+        Route::get('stock-reservations', [ReportController::class, 'stockReservations'])
+            ->middleware('erp.permission:reports.view|inventory.view|reports.stock_reservations.view');
+        Route::get('stock-receipts', [ReportController::class, 'stockReceipts'])
+            ->middleware('erp.permission:reports.view|inventory.view|reports.stock_receipts.view');
+        Route::get('stock-transfers', [ReportController::class, 'stockTransfers'])
+            ->middleware('erp.permission:reports.view|inventory.view|reports.stock_transfers.view');
+        Route::get('branch-stock-transfers', [ReportController::class, 'branchStockTransfers'])
+            ->middleware('erp.permission:reports.view|inventory.view|reports.branch_stock_transfers.view');
+        Route::get('damages', [ReportController::class, 'damages'])
+            ->middleware('erp.permission:reports.view|inventory.view|reports.damages.view');
+        Route::get('price-list', [ReportController::class, 'priceList'])
+            ->middleware('erp.permission:reports.view|inventory.view|pricing_tax.price_list.view|reports.price_list.view');
+        Route::get('product-price-sheet', [ReportController::class, 'productPriceSheet'])
+            ->middleware('erp.permission:reports.view|inventory.view|pricing_tax.price_list.view|reports.price_list.view');
 
         // POS operational screens (e.g. /sales/end-of-day) use these report endpoints.
-        Route::middleware('erp.permission:reports.view|pos.end_of_day.view|pos.till|pos.terminal.view|sales.orders.create')->group(function () {
-            Route::get('eod-cashier', [ReportController::class, 'eodCashier']);
-            Route::get('eod-report', [ReportController::class, 'eodReport']);
-        });
+        Route::get('eod-cashier', [ReportController::class, 'eodCashier'])
+            ->middleware('erp.permission:reports.view|pos.end_of_day.view|pos.till|pos.terminal.view|sales.orders.create|reports.eod_cashier.view');
+        Route::get('eod-report', [ReportController::class, 'eodReport'])
+            ->middleware('erp.permission:reports.view|pos.end_of_day.view|pos.till|pos.terminal.view|sales.orders.create|reports.eod_report.view');
         Route::get('till-sessions', [ReportController::class, 'tillSessions'])
-            ->middleware('erp.permission:reports.view|pos.end_of_day.view|pos.till|pos.terminal.view');
+            ->middleware('erp.permission:reports.view|pos.end_of_day.view|pos.till|pos.terminal.view|reports.till_sessions.view');
 
         // Sales operational and analytics reports.
         // sales.create covers AS / mobile reps who can sell but lack reports.view.
         Route::get('sales-by-user', [ReportController::class, 'salesByUser'])
-            ->middleware('erp.permission:reports.view|sales.view|sales.create|sales.orders.view|pos.checkout.create|centrix_as_mobile.app.access');
-        Route::middleware('erp.permission:reports.view|sales.view|sales.create')->group(function () {
-            Route::get('sales-by-product', [ReportController::class, 'salesByProduct']);
-            Route::get('sales-by-supplier', [ReportController::class, 'salesBySupplier']);
-            Route::get('sales-by-customer', [ReportController::class, 'salesByCustomer']);
-            Route::get('sales-by-channel', [ReportController::class, 'salesByChannel']);
-            Route::get('daily-sales', [ReportController::class, 'dailySales']);
-            Route::get('sales-pipeline', [ReportController::class, 'salesPipeline']);
-            Route::get('vat-collected', [ReportController::class, 'vatCollected']);
-            Route::get('category-sales', [ReportController::class, 'categorySales']);
-            Route::get('discount-summary', [ReportController::class, 'discountSummary']);
-            Route::get('payment-collection', [ReportController::class, 'paymentCollection']);
-            Route::get('returns', [ReportController::class, 'returns']);
-        });
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|sales.orders.view|pos.checkout.create|centrix_as_mobile.app.access|reports.sales_by_user.view');
+        Route::get('sales-by-user-orders', [ReportController::class, 'salesByUserOrders'])
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|sales.orders.view|pos.checkout.create|centrix_as_mobile.app.access|reports.sales_by_user.view');
+        Route::get('sales-by-user-orders/{saleId}', [ReportController::class, 'salesByUserOrder'])
+            ->whereNumber('saleId')
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|sales.orders.view|pos.checkout.create|centrix_as_mobile.app.access|reports.sales_by_user.view');
+        Route::get('sales-by-product', [ReportController::class, 'salesByProduct'])
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|reports.sales_by_product.view');
+        Route::get('sales-by-supplier', [ReportController::class, 'salesBySupplier'])
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|reports.sales_by_supplier.view');
+        Route::get('sales-by-customer', [ReportController::class, 'salesByCustomer'])
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|reports.sales_by_customer.view');
+        Route::get('sales-by-channel', [ReportController::class, 'salesByChannel'])
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|reports.sales_by_channel.view');
+        Route::get('daily-sales', [ReportController::class, 'dailySales'])
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|reports.daily_sales.view');
+        Route::get('sales-pipeline', [ReportController::class, 'salesPipeline'])
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|reports.sales_pipeline.view');
+        Route::get('vat-collected', [ReportController::class, 'vatCollected'])
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|reports.vat_collected.view');
+        Route::get('category-sales', [ReportController::class, 'categorySales'])
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|reports.category_sales.view');
+        Route::get('discount-summary', [ReportController::class, 'discountSummary'])
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|reports.discount_summary.view');
+        Route::get('payment-collection', [ReportController::class, 'paymentCollection'])
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|reports.payment_collection.view');
+        Route::get('returns', [ReportController::class, 'returns'])
+            ->middleware('erp.permission:reports.view|sales.view|sales.create|reports.returns.view');
 
         // Distribution / fulfillment reports.
-        Route::middleware('erp.permission:reports.view|fulfillment.view')->group(function () {
-            Route::get('mobile-route-sales', [ReportController::class, 'routeSales']);
-            Route::get('dispatch-trips', [ReportController::class, 'dispatchTrips']);
-            Route::get('trip-cash-settlement', [ReportController::class, 'tripCashSettlement']);
-            Route::get('pod-compliance', [ReportController::class, 'podCompliance']);
-            Route::get('driver-deliveries', [ReportController::class, 'driverDeliveries']);
-            Route::get('vehicle-trip-loads', [ReportController::class, 'vehicleTripLoads']);
-            Route::get('driver-trip-loads', [ReportController::class, 'driverTripLoads']);
-        });
+        Route::get('mobile-route-sales', [ReportController::class, 'routeSales'])
+            ->middleware('erp.permission:reports.view|fulfillment.view|reports.mobile_route_sales.view');
+        Route::get('dispatch-trips', [ReportController::class, 'dispatchTrips'])
+            ->middleware('erp.permission:reports.view|fulfillment.view|reports.dispatch_trips.view');
+        Route::get('trip-cash-settlement', [ReportController::class, 'tripCashSettlement'])
+            ->middleware('erp.permission:reports.view|fulfillment.view|reports.trip_cash_settlement.view');
+        Route::get('pod-compliance', [ReportController::class, 'podCompliance'])
+            ->middleware('erp.permission:reports.view|fulfillment.view|reports.pod_compliance.view');
+        Route::get('driver-deliveries', [ReportController::class, 'driverDeliveries'])
+            ->middleware('erp.permission:reports.view|fulfillment.view|reports.driver_deliveries.view');
+        Route::get('vehicle-trip-loads', [ReportController::class, 'vehicleTripLoads'])
+            ->middleware('erp.permission:reports.view|fulfillment.view|reports.vehicle_trip_loads.view');
+        Route::get('driver-trip-loads', [ReportController::class, 'driverTripLoads'])
+            ->middleware('erp.permission:reports.view|fulfillment.view|reports.driver_trip_loads.view');
 
         // Purchasing operational reports (e.g. open LPO from accounts payable).
-        Route::middleware('erp.permission:reports.view|purchasing.view')->group(function () {
-            Route::get('open-lpo', [ReportController::class, 'openLpo']);
-            Route::get('purchases-by-supplier', [ReportController::class, 'purchasesBySupplier']);
-            Route::get('supplier-returns', [ReportController::class, 'supplierReturns']);
-        });
+        Route::get('open-lpo', [ReportController::class, 'openLpo'])
+            ->middleware('erp.permission:reports.view|purchasing.view|reports.open_lpo.view');
+        Route::get('purchases-by-supplier', [ReportController::class, 'purchasesBySupplier'])
+            ->middleware('erp.permission:reports.view|purchasing.view|reports.purchases_by_supplier.view');
+        Route::get('supplier-returns', [ReportController::class, 'supplierReturns'])
+            ->middleware('erp.permission:reports.view|purchasing.view|reports.supplier_returns.view');
 
         Route::middleware('erp.permission:reports.view|hr.view|accounting.view|inventory.view|sales.view|purchasing.view|fulfillment.view|customers.view|pos.end_of_day.view|pos.terminal.view|admin.view|pricing_tax.kra_invoices.view|catalogue.view')->group(function () {
             Route::get('/', [ReportController::class, 'catalog']);
@@ -643,50 +686,72 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('hospitality-eod-report', [ReportController::class, 'hospitalityEodReport'])
             ->middleware('erp.permission:reports.view|hospitality.reports.view');
 
-        Route::middleware('erp.permission:reports.view|hr.view')->group(function () {
-            Route::get('payroll-summary', [ReportController::class, 'payrollSummary']);
-            Route::get('leave-balance', [HrReportController::class, 'leaveBalance']);
-            Route::get('attendance-register', [HrReportController::class, 'attendanceRegister']);
-            Route::get('lateness-list', [HrReportController::class, 'latenessList']);
-            Route::get('statutory-deductions', [HrReportController::class, 'statutoryDeductions']);
-            Route::get('bank-transfer', [HrReportController::class, 'bankTransfer']);
-            Route::get('nssf-remittance', [HrReportController::class, 'nssfRemittance']);
-            Route::get('other-deductions', [HrReportController::class, 'otherDeductionsByPeriod']);
-            Route::get('cash-advances', [HrReportController::class, 'cashAdvances']);
-            Route::get('staff-turnover', [HrReportController::class, 'staffTurnover']);
-            Route::get('headcount', [HrReportController::class, 'headcount']);
-            Route::get('contract-expiry', [HrReportController::class, 'contractExpiry']);
-            Route::get('hr-dashboard-kpi', [HrReportController::class, 'hrDashboardKpi']);
-        });
+        Route::get('payroll-summary', [ReportController::class, 'payrollSummary'])
+            ->middleware('erp.permission:reports.view|hr.view|reports.payroll_summary.view');
+        Route::get('leave-balance', [HrReportController::class, 'leaveBalance'])
+            ->middleware('erp.permission:reports.view|hr.view|hr.leave.view');
+        Route::get('attendance-register', [HrReportController::class, 'attendanceRegister'])
+            ->middleware('erp.permission:reports.view|hr.view|hr.attendance.view');
+        Route::get('lateness-list', [HrReportController::class, 'latenessList'])
+            ->middleware('erp.permission:reports.view|hr.view|hr.lateness.view');
+        Route::get('statutory-deductions', [HrReportController::class, 'statutoryDeductions'])
+            ->middleware('erp.permission:reports.view|hr.view|hr.payroll.view');
+        Route::get('bank-transfer', [HrReportController::class, 'bankTransfer'])
+            ->middleware('erp.permission:reports.view|hr.view|hr.payroll.view');
+        Route::get('nssf-remittance', [HrReportController::class, 'nssfRemittance'])
+            ->middleware('erp.permission:reports.view|hr.view|hr.payroll.view');
+        Route::get('other-deductions', [HrReportController::class, 'otherDeductionsByPeriod'])
+            ->middleware('erp.permission:reports.view|hr.view|hr.payroll.view');
+        Route::get('cash-advances', [HrReportController::class, 'cashAdvances'])
+            ->middleware('erp.permission:reports.view|hr.view|hr.cash_advances.view');
+        Route::get('staff-turnover', [HrReportController::class, 'staffTurnover'])
+            ->middleware('erp.permission:reports.view|hr.view|hr.employees.view');
+        Route::get('headcount', [HrReportController::class, 'headcount'])
+            ->middleware('erp.permission:reports.view|hr.view|hr.employees.view');
+        Route::get('contract-expiry', [HrReportController::class, 'contractExpiry'])
+            ->middleware('erp.permission:reports.view|hr.view|hr.employees.view');
+        Route::get('hr-dashboard-kpi', [HrReportController::class, 'hrDashboardKpi'])
+            ->middleware('erp.permission:reports.view|hr.view|hr.employees.view');
 
-        Route::middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view')->group(function () {
-            Route::get('journal-register', [ReportController::class, 'journalRegister']);
-            Route::get('general-ledger', [AccountingReportController::class, 'generalLedger']);
-            Route::get('trial-balance', [AccountingReportController::class, 'trialBalance']);
-            Route::get('balance-sheet', [AccountingReportController::class, 'balanceSheet']);
-            Route::get('cash-flow', [AccountingReportController::class, 'cashFlow']);
-            Route::get('accounts-receivable', [AccountingReportController::class, 'accountsReceivable']);
-            Route::get('accounts-payable', [AccountingReportController::class, 'accountsPayable']);
-            Route::get('subledger-reconciliation', [AccountingReportController::class, 'subledgerReconciliation']);
-            Route::get('ar-aging', [ReportController::class, 'arAging']);
-            Route::get('top-debtors', [ReportController::class, 'topDebtors']);
-            Route::get('invoice-payments', [ReportController::class, 'invoicePayments']);
-            Route::get('credit-outstanding', [ReportController::class, 'creditOutstanding']);
-        });
+        Route::get('journal-register', [ReportController::class, 'journalRegister'])
+            ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|reports.journal_register.view');
+        Route::get('general-ledger', [AccountingReportController::class, 'generalLedger'])
+            ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|accounting.general_ledger.view');
+        Route::get('trial-balance', [AccountingReportController::class, 'trialBalance'])
+            ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|accounting.trial_balance.view');
+        Route::get('balance-sheet', [AccountingReportController::class, 'balanceSheet'])
+            ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|accounting.balance_sheet.view');
+        Route::get('cash-flow', [AccountingReportController::class, 'cashFlow'])
+            ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|accounting.cash_flow.view');
+        Route::get('accounts-receivable', [AccountingReportController::class, 'accountsReceivable'])
+            ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|accounting.accounts_receivable.view');
+        Route::get('accounts-payable', [AccountingReportController::class, 'accountsPayable'])
+            ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|accounting.accounts_payable.view');
+        Route::get('subledger-reconciliation', [AccountingReportController::class, 'subledgerReconciliation'])
+            ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|reports.subledger_reconciliation.view');
+        Route::get('ar-aging', [ReportController::class, 'arAging'])
+            ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|reports.ar_aging.view');
+        Route::get('top-debtors', [ReportController::class, 'topDebtors'])
+            ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|reports.top_debtors.view');
+        Route::get('invoice-payments', [ReportController::class, 'invoicePayments'])
+            ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|reports.invoice_payments.view');
+        Route::get('credit-outstanding', [ReportController::class, 'creditOutstanding'])
+            ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|reports.credit_outstanding.view');
         Route::middleware('erp.permission:reports.profit_loss.view|accounting.profit_loss.view')->group(function () {
             Route::get('profit-loss-gl', [AccountingReportController::class, 'profitLossGl']);
             Route::get('profit-loss', [ReportController::class, 'profitLoss']);
-            Route::get('profit-loss-by-product', [ReportController::class, 'profitLossByProduct']);
         });
+        Route::get('profit-loss-by-product', [ReportController::class, 'profitLossByProduct'])
+            ->middleware('erp.permission:reports.profit_loss_by_product.view|reports.profit_loss.view|accounting.profit_loss.view');
         Route::get('payments-breakdown', [ReportController::class, 'paymentsBreakdown'])
             ->middleware('erp.permission:reports.view|accounting.view|payments.sale_payments.view|pos.end_of_day.view|pos.till_management.view|pos.payments_breakdown.view|sales.orders.create');
 
         // Hotel & Bar / AS shop expenses report — do not require the Accounting app.
         Route::get('expenses', [ReportController::class, 'expenses'])
-            ->middleware('erp.permission:reports.view|accounting.view|hospitality.reports.view|hospitality.dashboard.view|pos.end_of_day.view|pos.till_management.view|centrix_as_mobile.app.access|sales.create');
+            ->middleware('erp.permission:reports.view|accounting.view|hospitality.reports.view|hospitality.dashboard.view|pos.end_of_day.view|pos.till_management.view|centrix_as_mobile.app.access|sales.create|reports.expenses.view|accounting.expenses.view');
 
         Route::get('customers/{customerNum}/statement', [ReportController::class, 'customerStatement'])
-            ->middleware('erp.permission:reports.view|customers.view|centrix_as_mobile.app.access');
+            ->middleware('erp.permission:reports.view|customers.view|centrix_as_mobile.app.access|reports.customer_statement.view');
     });
 
     // ---- Hotel & Bar POS (hospitality checks — not retail carts) ----

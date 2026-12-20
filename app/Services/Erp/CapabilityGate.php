@@ -265,6 +265,20 @@ class CapabilityGate
         return false;
     }
 
+    public function casualEarningsEnabled(): bool
+    {
+        if (! $this->serviceSalesEnabled()) {
+            return false;
+        }
+
+        $salesSettings = $this->organization?->module_settings['sales'] ?? [];
+        if (is_array($salesSettings) && array_key_exists('casual_earnings_enabled', $salesSettings)) {
+            return filter_var($salesSettings['casual_earnings_enabled'], FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return true;
+    }
+
     /** @return array<string, bool> */
     public function allModules(): array
     {
@@ -663,6 +677,13 @@ class CapabilityGate
 
         if ($section === 'sales') {
             $merged['service_sales_enabled'] = $this->serviceSalesEnabled();
+            $merged['casual_earnings_enabled'] = $this->casualEarningsEnabled();
+            $sellByAmount = array_key_exists('enable_sell_by_amount', $custom)
+                ? filter_var($custom['enable_sell_by_amount'], FILTER_VALIDATE_BOOLEAN)
+                : filter_var($merged['enable_retail_pricing'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            $merged['enable_sell_by_amount'] = $sellByAmount
+                && filter_var($merged['enable_retail_pricing'] ?? false, FILTER_VALIDATE_BOOLEAN)
+                && ! $this->serviceSalesEnabled();
             $merged = \App\Services\Sales\DiscountApprovalService::normalizeDiscountApprovalSettings(
                 $merged,
                 $custom,
@@ -1106,6 +1127,7 @@ class CapabilityGate
             'platform_tab_workspace_enabled' => $this->tabWorkspacePlatformEnabled(),
             'advanced_data_import_pages' => $this->advancedDataImportPagesEnabled(),
             'service_sales_enabled' => $this->serviceSalesEnabled(),
+            'casual_earnings_enabled' => $this->casualEarningsEnabled(),
             'modules' => $this->allModules(),
             'channels' => $this->allowedChannels(),
             'allowed_login_channels' => $this->allowedLoginChannels(),

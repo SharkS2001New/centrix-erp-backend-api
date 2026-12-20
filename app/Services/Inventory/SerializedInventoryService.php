@@ -1758,13 +1758,16 @@ class SerializedInventoryService
     protected function availableStockLocationsForOrganization(int $organizationId): array
     {
         $organization = Organization::query()->findOrFail($organizationId);
-        if (($organization->deployment_profile ?? '') === 'small_shop') {
-            return ['shop'];
-        }
-
         $storedSales = is_array($organization->module_settings['sales'] ?? null)
             ? $organization->module_settings['sales']
             : [];
+        if (
+            ($organization->deployment_profile ?? '') === 'small_shop'
+            && ! filter_var($storedSales['enable_store_stock'] ?? false, FILTER_VALIDATE_BOOLEAN)
+        ) {
+            return ['shop'];
+        }
+
         $sales = array_merge(config('erp.module_settings_defaults.sales', []), $storedSales);
 
         return StockLocationResolver::availableLocations($sales);

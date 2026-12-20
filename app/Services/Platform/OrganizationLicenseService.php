@@ -138,6 +138,10 @@ class OrganizationLicenseService
                 'expires_at' => null,
                 'is_trial' => false,
                 'days_remaining' => null,
+                'grace_period_days' => 0,
+                'in_grace_period' => false,
+                'grace_ends_at' => null,
+                'grace_days_remaining' => null,
                 'warning_days' => self::WARNING_DAYS,
                 'plan_name' => null,
                 'subscription_id' => null,
@@ -161,6 +165,10 @@ class OrganizationLicenseService
             'expires_at' => $window['expires_at'],
             'next_payment_expected_at' => $window['expires_at'],
             'seconds_remaining' => $window['seconds_remaining'],
+            'grace_period_days' => $window['grace_period_days'],
+            'in_grace_period' => $window['in_grace_period'],
+            'grace_ends_at' => $window['grace_ends_at'],
+            'grace_days_remaining' => $window['grace_days_remaining'],
             'is_trial' => (bool) ($sub->is_trial || $status === 'trialing'),
             'days_remaining' => $daysRemaining,
             'warning_days' => self::WARNING_DAYS,
@@ -205,6 +213,9 @@ class OrganizationLicenseService
         }
 
         $status = strtolower((string) ($license['status'] ?? ''));
+        if (($license['in_grace_period'] ?? false) === true) {
+            return false;
+        }
         if ($status === 'scheduled') {
             return false;
         }
@@ -799,14 +810,14 @@ class OrganizationLicenseService
                 return $amount > 0 ? round($amount, 2) : null;
             }
 
-            $saved = (float) ($subscription->renewal_price ?? 0);
-            if ($saved > 0) {
-                return round($saved, 2);
+            $postYear = (float) ($plan?->renewal_price ?? 0);
+            if ($postYear > 0) {
+                return round($postYear, 2);
             }
 
-            $postYear = (float) ($plan?->renewal_price ?? 0);
+            $saved = (float) ($subscription->renewal_price ?? 0);
 
-            return $postYear > 0 ? round($postYear, 2) : null;
+            return $saved > 0 ? round($saved, 2) : null;
         }
 
         $saved = (float) ($subscription->renewal_price ?? 0);
@@ -945,7 +956,7 @@ class OrganizationLicenseService
     /**
      * Open from the start hour, close at the end hour. Cancelled stays closed.
      *
-     * @return array{status: string, starts_at: ?string, expires_at: ?string, seconds_remaining: ?int, days_remaining: ?int}
+     * @return array{status: string, starts_at: ?string, expires_at: ?string, seconds_remaining: ?int, days_remaining: ?int, grace_period_days: int, in_grace_period: bool, grace_ends_at: ?string, grace_days_remaining: ?int}
      */
     public function periodWindow(PlatformSubscription $sub, ?Carbon $now = null): array
     {
@@ -954,16 +965,33 @@ class OrganizationLicenseService
         $startsAt = $this->licenceMoment($sub->current_period_start, false);
         $stored = strtolower((string) $sub->status);
         $status = $stored !== '' ? $stored : 'active';
+        $graceDays = min(3, max(0, (int) ($sub->plan?->grace_period_days ?? 0)));
+        $graceEndsAt = ! $sub->is_trial && $stored !== 'trialing' && $expiresAt && $graceDays > 0
+            ? $expiresAt->copy()->addDays($graceDays)
+            : null;
+        $inGracePeriod = ! $sub->is_trial
+            && $stored !== 'trialing'
+            && $stored !== 'cancelled'
+            && $expiresAt !== null
+            && $graceEndsAt !== null
+            && $now->greaterThanOrEqualTo($expiresAt)
+            && $now->lt($graceEndsAt)
+            && in_array($stored, [...self::ACTIVE_STATUSES, 'expired', ''], true);
 
         if ($stored === 'cancelled') {
             $status = 'expired';
         } elseif ($startsAt && $now->lt($startsAt) && in_array($stored, self::ACTIVE_STATUSES, true)) {
             $status = 'scheduled';
+        } elseif ($inGracePeriod) {
+            $status = 'past_due';
         } elseif ($expiresAt && $now->greaterThanOrEqualTo($expiresAt) && in_array($stored, [...self::ACTIVE_STATUSES, 'expired', ''], true)) {
             $status = 'expired';
         }
 
         $seconds = $expiresAt ? (int) $now->diffInSeconds($expiresAt, false) : null;
+        $graceSeconds = $inGracePeriod && $graceEndsAt
+            ? (int) $now->diffInSeconds($graceEndsAt, false)
+            : null;
 
         return [
             'status' => $status,
@@ -971,6 +999,10 @@ class OrganizationLicenseService
             'expires_at' => $expiresAt?->toIso8601String(),
             'seconds_remaining' => $seconds,
             'days_remaining' => $seconds === null ? null : (int) floor($seconds / 86400),
+            'grace_period_days' => $graceDays,
+            'in_grace_period' => $inGracePeriod,
+            'grace_ends_at' => $graceEndsAt?->toIso8601String(),
+            'grace_days_remaining' => $graceSeconds === null ? null : (int) ceil($graceSeconds / 86400),
         ];
     }
 

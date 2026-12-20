@@ -281,7 +281,10 @@ class ReportExportService
     {
         $lines = $this->metaLines($meta);
         $branding = is_array($meta['branding'] ?? null) ? $meta['branding'] : null;
-        if ($branding !== null && ($branding['show_header'] ?? false) && $lines !== []) {
+        $organizationNameInHeader = $branding !== null
+            && ($branding['show_header'] ?? false)
+            && in_array($branding['display'] ?? 'name', ['name', 'logo_and_name'], true);
+        if ($organizationNameInHeader && $lines !== []) {
             array_shift($lines);
         }
 

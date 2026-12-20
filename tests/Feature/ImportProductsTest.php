@@ -22,6 +22,45 @@ class ImportProductsTest extends TestCase
 {
     use RefreshesErpDatabase;
 
+    public function test_product_import_rejects_cost_prices_without_permission(): void
+    {
+        $user = User::query()->where('username', 'admin')->firstOrFail();
+        $user->forceFill([
+            'is_admin' => false,
+            'is_super_admin' => false,
+        ])->save();
+        $organizationId = (int) $user->organization_id;
+        [, $subcategory, $uom] = $this->catalogFixtures($organizationId);
+
+        $task = BackgroundTask::createPending('product_import', $organizationId, (int) $user->id, [
+            'rows' => [
+                [
+                    'product_code' => 'COST-PRICE-IMPORT-001',
+                    'product_name' => 'Unauthorized cost import',
+                    'subcategory_id' => $subcategory->id,
+                    'unit_id' => $uom->id,
+                    'unit_price' => 100,
+                    'last_cost_price' => 80,
+                    'branch_id' => $user->branch_id,
+                ],
+            ],
+        ]);
+
+        $this->app->call([new ImportProductsJob($task->id), 'handle']);
+
+        $task->refresh();
+        $this->assertSame(0, $task->result['created'] ?? null);
+        $this->assertSame(1, $task->result['failed'] ?? null);
+        $this->assertStringContainsString(
+            'product cost price permission',
+            $task->result['failures'][0]['message'] ?? '',
+        );
+        $this->assertDatabaseMissing('products', [
+            'organization_id' => $organizationId,
+            'product_code' => 'COST-PRICE-IMPORT-001',
+        ]);
+    }
+
     public function test_product_import_persists_branch_custom_fields_and_rejects_missing_required_values(): void
     {
         $admin = User::query()->where('username', 'admin')->firstOrFail();

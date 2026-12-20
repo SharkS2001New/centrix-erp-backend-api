@@ -82,10 +82,21 @@ class ProcurementSettingsResolver
     public static function mustReceiveIntoShop(Organization $organization): bool
     {
         $settings = self::forOrganization($organization);
+        $storeStockEnabled = self::storeStockEnabled($organization);
 
         return ($settings['default_receive_location'] ?? 'store') === 'shop'
+            && ! $storeStockEnabled
             && (($organization->deployment_profile ?? '') === 'small_shop'
                 || self::isShopOnlySales($organization));
+    }
+
+    public static function storeStockEnabled(Organization $organization): bool
+    {
+        $sales = is_array($organization->module_settings['sales'] ?? null)
+            ? $organization->module_settings['sales']
+            : [];
+
+        return filter_var($sales['enable_store_stock'] ?? false, FILTER_VALIDATE_BOOLEAN);
     }
 
     public static function isShopOnlySales(Organization $organization): bool
@@ -95,7 +106,7 @@ class ProcurementSettingsResolver
             : [];
         $sales = array_merge(config('erp.module_settings_defaults.sales', []), $sales);
 
-        return StockLocationResolver::singleLocation($sales) === 'shop';
+        return StockLocationResolver::availableSaleLocations($sales) === ['shop'];
     }
 
     /** @param  array<string, mixed>  $settings */

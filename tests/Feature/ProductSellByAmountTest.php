@@ -2,12 +2,13 @@
 
 namespace Tests\Feature;
 
+use App\Models\Branch;
 use App\Models\CurrentStock;
 use App\Models\Organization;
 use App\Models\Product;
 use App\Models\Sale;
-use App\Models\User;
 use App\Models\Uom;
+use App\Models\User;
 use App\Services\Sales\MobileSalesService;
 use App\Services\Sales\ServiceSaleExpenseService;
 use Laravel\Sanctum\Sanctum;
@@ -17,6 +18,20 @@ use Tests\TestCase;
 class ProductSellByAmountTest extends TestCase
 {
     use RefreshesErpDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $user = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_retail_pricing' => true,
+            'enable_sell_by_amount' => true,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+    }
 
     public function test_liquid_retail_product_can_enable_sell_by_amount(): void
     {
@@ -60,6 +75,33 @@ class ProductSellByAmountTest extends TestCase
             'unit_price' => null,
             'last_selling_price' => null,
         ]);
+    }
+
+    public function test_organization_can_disable_sell_by_amount_product_configuration(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $settings = $organization->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_retail_pricing' => true,
+            'enable_sell_by_amount' => false,
+        ]);
+        $organization->update(['module_settings' => $settings]);
+
+        $uom = $this->createLiquidUom($user);
+        $this->postJson('/api/v1/products', [
+            'product_code' => 'AMOUNT-DISABLED-'.uniqid(),
+            'product_name' => 'Refill perfume',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'unit_price' => 5000,
+            'vat_id' => 1,
+            'sell_by_amount' => true,
+            'sell_by_amount_quantity' => 3,
+            'sell_by_amount_price' => 100,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('sell_by_amount');
     }
 
     public function test_amount_product_can_enable_stock_management(): void
@@ -666,6 +708,71 @@ class ProductSellByAmountTest extends TestCase
         ]);
     }
 
+    public function test_service_laborers_can_be_assigned_to_multiple_branches_and_are_filtered_by_branch(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $enabledModules = is_array($organization->enabled_modules)
+            ? $organization->enabled_modules
+            : [];
+        $enabledModules['service_sales'] = true;
+        $organization->update(['enabled_modules' => $enabledModules]);
+        $this->setServiceSalesEnabled($organization, true);
+
+        $firstBranch = Branch::query()->findOrFail($user->branch_id);
+        $secondBranch = Branch::query()->create([
+            'organization_id' => $user->organization_id,
+            'branch_code' => 'LAB2-'.substr(uniqid(), -6),
+            'branch_name' => 'Labourer branch two',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $thirdBranch = Branch::query()->create([
+            'organization_id' => $user->organization_id,
+            'branch_code' => 'LAB3-'.substr(uniqid(), -6),
+            'branch_name' => 'Labourer branch three',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+
+        $laborer = $this->postJson('/api/v1/sales/service-laborers', [
+            'full_name' => 'Multi-branch service worker',
+            'branch_ids' => [$firstBranch->id, $secondBranch->id],
+        ])->assertCreated()
+            ->assertJsonPath('data.branch_ids.0', $firstBranch->id)
+            ->assertJsonPath('data.branch_ids.1', $secondBranch->id)
+            ->json('data');
+
+        $this->getJson('/api/v1/sales/service-laborers?branch_id='.$firstBranch->id)
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $laborer['id']);
+        $this->getJson('/api/v1/sales/service-laborers?branch_id='.$secondBranch->id)
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $laborer['id']);
+        $this->getJson('/api/v1/sales/service-laborers?branch_id='.$thirdBranch->id)
+            ->assertOk()
+            ->assertJsonMissing(['id' => $laborer['id']]);
+
+        $organizationWideLaborer = $this->postJson('/api/v1/sales/service-laborers', [
+            'full_name' => 'Organization-wide service worker',
+            'is_org_wide' => true,
+            'branch_ids' => [],
+        ])->assertCreated()
+            ->assertJsonPath('data.is_org_wide', true)
+            ->json('data');
+        $futureBranch = Branch::query()->create([
+            'organization_id' => $user->organization_id,
+            'branch_code' => 'LAB4-'.substr(uniqid(), -6),
+            'branch_name' => 'Future labourer branch',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $this->getJson('/api/v1/sales/service-laborers?branch_id='.$futureBranch->id)
+            ->assertOk()
+            ->assertJsonFragment(['id' => $organizationWideLaborer['id']]);
+    }
+
     public function test_service_checkout_saves_dedicated_laborer_and_order_details_show_name(): void
     {
         $user = User::where('username', 'admin')->firstOrFail();
@@ -721,6 +828,32 @@ class ProductSellByAmountTest extends TestCase
             ->mapOrderItems(Sale::query()->findOrFail($saleResponse['id']));
         $this->assertSame($laborer['id'], $mappedItems[0]['service_laborer_id']);
         $this->assertSame('Taylor Service', $mappedItems[0]['service_laborer_name']);
+
+        $otherBranch = Branch::query()->create([
+            'organization_id' => $user->organization_id,
+            'branch_code' => 'LABX-'.substr(uniqid(), -6),
+            'branch_name' => 'Unassigned service branch',
+            'branch_type' => 'retail',
+            'is_active' => true,
+        ]);
+        $otherLaborer = $this->postJson('/api/v1/sales/service-laborers', [
+            'full_name' => 'Unassigned service worker',
+            'branch_ids' => [$otherBranch->id],
+        ])->assertCreated()->json('data');
+        $otherCart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $user->branch_id,
+        ])->assertCreated()->json();
+        $this->postJson("/api/v1/sales/carts/{$otherCart['id']}/lines", [
+            'product_code' => $serviceCode,
+            'quantity' => 1,
+            'service_laborer_id' => $otherLaborer['id'],
+        ])->assertCreated();
+        $this->postJson("/api/v1/sales/carts/{$otherCart['id']}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('service_laborer_id');
     }
 
     public function test_amount_sales_require_a_reference_quantity_and_price(): void

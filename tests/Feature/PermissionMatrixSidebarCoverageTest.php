@@ -81,6 +81,7 @@ class PermissionMatrixSidebarCoverageTest extends TestCase
         $this->assertTrue($codes->contains('reports.payroll_summary.view'));
         $this->assertTrue($codes->contains('reports.profit_loss.view'));
         $this->assertTrue($codes->contains('reports.price_list.view'));
+        $this->assertTrue($codes->contains('catalogue.cost_price.view'));
         $this->assertTrue($codes->contains('admin.notifications.view'));
         $this->assertTrue($codes->contains('sales.collect_payment.create'));
         $this->assertTrue($codes->contains('admin.kra_responses.view'));
@@ -88,6 +89,14 @@ class PermissionMatrixSidebarCoverageTest extends TestCase
         $this->assertTrue($codes->contains('admin.attendance_clock.create'));
 
         $apps = collect($res->json('applications'));
+        $mobileCatalogue = collect($apps->firstWhere('id', 'centrix_as_mobile')['modules'] ?? [])
+            ->firstWhere('module', 'catalogue');
+        $this->assertNotNull($mobileCatalogue);
+        $this->assertContains(
+            'cost_price',
+            collect($mobileCatalogue['features'] ?? [])->pluck('key')->all(),
+        );
+
         $adminFeatures = collect($apps->firstWhere('id', 'admin')['modules'] ?? [])
             ->firstWhere('module', 'admin');
         $this->assertNotNull($adminFeatures);

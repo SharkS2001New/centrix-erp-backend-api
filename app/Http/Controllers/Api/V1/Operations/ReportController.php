@@ -11,6 +11,7 @@ use App\Models\Organization;
 use App\Models\Uom;
 use App\Models\User;
 use App\Services\Sales\CreditNoteService;
+use App\Services\Sales\MobileSalesService;
 use App\Services\Accounting\CustomerInvoiceService;
 use App\Services\Auth\UserAccessService;
 use App\Services\Auth\UserLoginChannelService;
@@ -872,7 +873,13 @@ class ReportController extends Controller
 
     public function salesByUser(Request $request)
     {
-        $filters = $this->scopeMobileReportCashier($request, $this->filters($request));
+        $filters = $this->filters($request);
+        if (
+            $this->isMobileRequest($request)
+            && ! $this->canViewSalesByUserDrilldown($request->user())
+        ) {
+            $filters['cashier_id'] = (int) $request->user()->id;
+        }
 
         return response()->json($this->reportFromViewOverall(
             'v_sales_by_user',
@@ -883,6 +890,44 @@ class ReportController extends Controller
             [],
             fn ($q) => $q->orderByDesc('gross_sales')->orderBy('salesperson'),
         ));
+    }
+
+    public function salesByUserOrders(Request $request)
+    {
+        $filters = $request->validate([
+            'from_date' => ['required', 'date'],
+            'to_date' => ['required', 'date', 'after_or_equal:from_date'],
+            'cashier_id' => ['required', 'integer', 'min:1'],
+            'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
+        ]);
+        $canViewOtherCashiers = $this->canViewSalesByUserDrilldown($request->user());
+        if (! $canViewOtherCashiers) {
+            $filters['cashier_id'] = (int) $request->user()->id;
+        }
+
+        return response()->json(
+            app(MobileSalesService::class)->listReportCashierOrders(
+                $request->user(),
+                $filters,
+                allowReportDrilldown: $canViewOtherCashiers,
+            ),
+        );
+    }
+
+    public function salesByUserOrder(Request $request, int $saleId)
+    {
+        $canViewOtherCashiers = $this->canViewSalesByUserDrilldown($request->user());
+
+        return response()->json(
+            app(MobileSalesService::class)->showOrder(
+                $request->user(),
+                $saleId,
+                allChannels: $canViewOtherCashiers,
+                allCashiers: $canViewOtherCashiers,
+                reportDrilldown: $canViewOtherCashiers,
+            ),
+        );
     }
 
     public function salesByCustomer(Request $request)
@@ -1276,14 +1321,20 @@ class ReportController extends Controller
             return response()->json(['data' => [], 'total' => 0]);
         }
 
-        return response()->json(
-            app(StockOnHandReportService::class)->paginate(
-                $request,
-                $orgId,
-                $this->authorizedStockBranchId($request),
-                $request->user(),
-            ),
+        $report = app(StockOnHandReportService::class)->paginate(
+            $request,
+            $orgId,
+            $this->authorizedStockBranchId($request),
+            $request->user(),
         );
+        if (! $this->canViewProductCost($request)) {
+            $report['data'] = array_map(fn (array $row) => $this->hideCostFields($row), $report['data'] ?? []);
+            if (is_array($report['summary'] ?? null)) {
+                $report['summary'] = $this->hideCostFields($report['summary']);
+            }
+        }
+
+        return response()->json($report);
     }
 
     public function lowStock(Request $request)
@@ -1406,9 +1457,19 @@ class ReportController extends Controller
             ]);
         }
 
-        return response()->json(
-            app(StockValuationReportService::class)->paginate($request, $orgId, $this->authorizedStockBranchId($request)),
+        $report = app(StockValuationReportService::class)->paginate(
+            $request,
+            $orgId,
+            $this->authorizedStockBranchId($request),
         );
+        if (! $this->canViewProductCost($request)) {
+            $report['data'] = array_map(fn (array $row) => $this->hideCostFields($row), $report['data'] ?? []);
+            if (is_array($report['summary'] ?? null)) {
+                $report['summary'] = $this->hideCostFields($report['summary']);
+            }
+        }
+
+        return response()->json($report);
     }
 
     public function inventoryValuationSummary(Request $request)
@@ -1440,7 +1501,12 @@ class ReportController extends Controller
             $access->assertBranchInOrganization($request->user(), $branchId, $request);
         }
 
-        return response()->json(app(StockValuationService::class)->summarizeCached($orgId, $branchId));
+        $summary = app(StockValuationService::class)->summarizeCached($orgId, $branchId);
+        if (! $this->canViewProductCost($request)) {
+            $summary = $this->hideCostFields($summary);
+        }
+
+        return response()->json($summary);
     }
 
     public function stockReservations(Request $request)
@@ -2737,6 +2803,22 @@ class ReportController extends Controller
             || $permissions->hasPermission($user, 'sales.manage', $gate);
     }
 
+    protected function canViewSalesByUserDrilldown(?User $user): bool
+    {
+        if (! $user) {
+            return false;
+        }
+        if ($this->canViewOtherCashiers($user)) {
+            return true;
+        }
+
+        $permissions = app(UserPermissionService::class);
+        $gate = $this->erp->gateForUser($user);
+
+        return $permissions->hasPermission($user, 'reports.sales_by_user.view', $gate)
+            || $permissions->hasPermission($user, 'reports.view', $gate);
+    }
+
     /**
      * Mobile sales reports are scoped server-side so caller-supplied cashier IDs
      * cannot expose another user's data.
@@ -3374,9 +3456,16 @@ class ReportController extends Controller
         $perPage = min(max((int) ($filters['per_page'] ?? 50), 1), 200);
         $page = max((int) $request->input('page', 1), 1);
 
-        return response()->json(
-            $this->buildPriceList($request, $filters, $page, $perPage)
-        );
+        $rows = $this->buildPriceList($request, $filters, $page, $perPage);
+        if (! $this->canViewProductCost($request)) {
+            $rows->getCollection()->transform(function ($row) {
+                unset($row->last_cost_price, $row->profit_margin_percent);
+
+                return $row;
+            });
+        }
+
+        return response()->json($rows);
     }
 
     /**
@@ -3477,7 +3566,8 @@ class ReportController extends Controller
         $retailPricingEnabled = ! $request->boolean('wholesale_only');
         $paginator = $query->paginate($perPage, ['*'], 'page', $page);
 
-        $paginator->getCollection()->transform(function ($row) use ($sheet, $retailPricingEnabled) {
+        $canViewProductCost = $this->canViewProductCost($request);
+        $paginator->getCollection()->transform(function ($row) use ($sheet, $retailPricingEnabled, $canViewProductCost) {
             $uom = (object) [
                 'conversion_factor' => $row->conversion_factor,
                 'middle_factor' => $row->middle_factor,
@@ -3506,11 +3596,60 @@ class ReportController extends Controller
             $store = (float) ($row->stock_in_store ?? 0);
             $built['stock_qty'] = $shop + $store;
             $built['reorder_point'] = (float) ($row->reorder_point ?? 0);
+            if (! $canViewProductCost) {
+                unset(
+                    $built['unit_cost'],
+                    $built['last_cost_price'],
+                    $built['wholesale_margin'],
+                    $built['retail_margin'],
+                );
+            }
 
             return $built;
         });
 
         return response()->json($paginator);
+    }
+
+    private function canViewProductCost(Request $request): bool
+    {
+        $user = $request->user();
+
+        return (bool) $user?->is_admin
+            || (bool) $user?->is_super_admin
+            || ($user !== null
+                && app(UserPermissionService::class)
+                    ->hasPermission($user, 'catalogue.cost_price.view'));
+    }
+
+    /** @param array<string, mixed> $values
+     *  @return array<string, mixed>
+     */
+    private function hideCostFields(array $values): array
+    {
+        foreach (array_keys($values) as $key) {
+            if (in_array($key, [
+                'last_cost_price',
+                'effective_unit_cost',
+                'cost_price',
+                'unit_cost',
+                'shop_cost_value',
+                'store_cost_value',
+                'total_cost_value',
+                'cost_value',
+                'stock_value',
+                'profit_margin_percent',
+                'gross_margin_percent',
+                'wholesale_margin',
+                'retail_margin',
+            ], true)) {
+                unset($values[$key]);
+            } elseif (is_array($values[$key])) {
+                $values[$key] = $this->hideCostFields($values[$key]);
+            }
+        }
+
+        return $values;
     }
 
     public function customerStatement(Request $request, int $customerNum)
@@ -4355,6 +4494,27 @@ class ReportController extends Controller
             ->orderBy('invoice_date')
             ->get();
 
+        $balanceAdjustments = SchemaProbe::hasTable('customer_invoice_adjustments')
+            ? DB::table('customer_invoice_adjustments as cia')
+                ->leftJoin('customer_invoices as ci', 'ci.id', '=', 'cia.customer_invoice_id')
+                ->where('cia.customer_num', $customerNum)
+                ->when($orgId, fn ($q) => $q->where('cia.organization_id', $orgId))
+                ->whereDate('cia.adjustment_date', '>=', $fromDate)
+                ->whereDate('cia.adjustment_date', '<=', $toDate)
+                ->orderBy('cia.adjustment_date')
+                ->orderBy('cia.id')
+                ->select([
+                    'cia.id',
+                    'cia.customer_invoice_id',
+                    'cia.adjustment_type',
+                    'cia.amount',
+                    'cia.adjustment_date',
+                    'cia.description',
+                    'ci.invoice_number',
+                ])
+                ->get()
+            : collect();
+
         $payments = DB::table('customer_invoice_payments as cip')
             ->leftJoin('payment_methods as pm', 'pm.id', '=', 'cip.payment_method_id')
             ->where('cip.customer_num', $customerNum)
@@ -4460,7 +4620,7 @@ class ReportController extends Controller
             return $row;
         });
 
-        $invoices = $this->decorateStatementInvoices($invoices, $invoiceService);
+        $invoices = $this->decorateStatementInvoices($invoices, $invoiceService, $toDate);
 
         $opening = $this->customerStatementOpeningBalance(
             $customerNum,
@@ -4482,6 +4642,7 @@ class ReportController extends Controller
             ->get();
 
         $totalInvoiced = $invoices->sum(fn ($row) => (float) $row->statement_debit);
+        $totalAdjustments = $balanceAdjustments->sum(fn ($row) => (float) $row->amount);
         $totalCredits = $creditNotes->sum(fn ($row) => (float) $row->total_amount);
         $accountCreditPayments = (float) $accountCreditTransactions
             ->where('transaction_type', 'applied')
@@ -4500,7 +4661,7 @@ class ReportController extends Controller
                 ->availableBalance($orgId ?: (int) $customer->organization_id, $customerNum)
             : 0.0;
         $periodNet = round(
-            $opening + $totalInvoiced - $totalCredits - $totalPaid
+            $opening + $totalInvoiced + $totalAdjustments - $totalCredits - $totalPaid
                 - $accountCreditPayments - $accountCreditsReceived + $accountCreditsApplied,
             2,
         );
@@ -4518,6 +4679,7 @@ class ReportController extends Controller
                 'terms_of_payment' => $customer->terms_of_payment,
                 'credit_limit' => (float) $customer->credit_limit,
                 'current_balance' => (float) $customer->current_balance,
+                'discount_used_this_cycle' => (bool) $customer->discount_used_this_cycle,
                 'available_credit_balance' => $availableAccountCredit,
                 'branch_id' => $customer->branch_id,
                 'branch_name' => $branchName,
@@ -4525,6 +4687,7 @@ class ReportController extends Controller
                 'route_name' => $routeName,
             ],
             'invoices' => $invoices->values(),
+            'balance_adjustments' => $balanceAdjustments->values(),
             'credit_notes' => $creditNotes->values(),
             'payments' => $payments,
             'account_credit_transactions' => $accountCreditTransactions,
@@ -4532,6 +4695,7 @@ class ReportController extends Controller
             'aging' => $aging,
             'summary' => [
                 'total_invoiced' => round($totalInvoiced, 2),
+                'total_adjustments' => round($totalAdjustments, 2),
                 'total_credits' => round($totalCredits, 2),
                 'total_paid' => round($totalPaid, 2),
                 'account_credit_payments' => round($accountCreditPayments, 2),
@@ -4550,21 +4714,32 @@ class ReportController extends Controller
         ];
     }
 
-    protected function decorateStatementInvoices($invoices, CustomerInvoiceService $invoiceService)
+    protected function decorateStatementInvoices(
+        $invoices,
+        CustomerInvoiceService $invoiceService,
+        ?string $adjustmentsThroughDate = null,
+    )
     {
         $saleIds = $invoices->pluck('sale_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+        $invoiceIds = $invoices->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $adjustmentsByInvoice = $invoiceService->adjustmentTotalsByInvoiceId(
+            $invoiceIds,
+            $adjustmentsThroughDate,
+        );
         $creditsBySale = $invoiceService->statementCreditsBySaleId($saleIds);
         $saleTotals = $saleIds === []
             ? collect()
             : DB::table('sales')->whereIn('id', $saleIds)->pluck('order_total', 'id');
 
-        return $invoices->map(function ($row) use ($invoiceService, $creditsBySale, $saleTotals) {
+        return $invoices->map(function ($row) use ($invoiceService, $creditsBySale, $saleTotals, $adjustmentsByInvoice) {
             $saleId = $row->sale_id ? (int) $row->sale_id : null;
             $credits = $saleId ? (float) ($creditsBySale[$saleId] ?? 0) : 0.0;
+            $adjustments = (float) ($adjustmentsByInvoice[(int) $row->id] ?? 0);
             $netSale = $saleId !== null
                 ? (float) ($saleTotals[$saleId] ?? $row->invoice_total)
                 : (float) $row->invoice_total;
             $row->return_credit_total = round($credits, 2);
+            $row->statement_adjustment_total = round($adjustments, 2);
             $row->statement_debit = $invoiceService->statementDebitForInvoice(
                 (float) $row->invoice_total,
                 $netSale,
@@ -4616,6 +4791,14 @@ class ReportController extends Controller
             ->whereDate('date_paid', '<', $fromDate)
             ->sum('amount_paid');
 
+        $adjustments = SchemaProbe::hasTable('customer_invoice_adjustments')
+            ? (float) DB::table('customer_invoice_adjustments')
+                ->where('customer_num', $customerNum)
+                ->when($orgId, fn ($q) => $q->where('organization_id', $orgId))
+                ->whereDate('adjustment_date', '<', $fromDate)
+                ->sum('amount')
+            : 0.0;
+
         $accountCreditBalance = 0.0;
         if (SchemaProbe::hasTable('customer_account_credit_transactions')) {
             $accountCredits = DB::table('customer_account_credit_transactions')
@@ -4643,7 +4826,7 @@ class ReportController extends Controller
                 - (float) ($accountCredits->applied ?? 0);
         }
 
-        return round($invoiced - $credits - $paid - $accountCreditBalance, 2);
+        return round($invoiced + $adjustments - $credits - $paid - $accountCreditBalance, 2);
     }
 
     protected function customerStatementAging(
@@ -4666,13 +4849,19 @@ class ReportController extends Controller
             ->whereNull('deleted_at')
             ->whereIn('payment_status', [0, 1])
             ->get();
-        $open = $this->decorateStatementInvoices($open, $invoiceService);
+        $open = $this->decorateStatementInvoices($open, $invoiceService, $asOf);
         $asOfDay = Carbon::parse($asOf)->startOfDay();
 
         foreach ($open as $row) {
             $remaining = max(
                 0,
-                round((float) $row->statement_debit - (float) ($row->amount_paid ?? 0) - (float) ($row->return_credit_total ?? 0), 2),
+                round(
+                    (float) $row->statement_debit
+                    - (float) ($row->amount_paid ?? 0)
+                    - (float) ($row->return_credit_total ?? 0)
+                    + (float) ($row->statement_adjustment_total ?? 0),
+                    2,
+                ),
             );
             if ($remaining < 0.01) {
                 continue;

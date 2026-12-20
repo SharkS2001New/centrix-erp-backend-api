@@ -69,7 +69,9 @@ class OrganizationPlatformConfigServiceTest extends TestCase
 
         $wholesale = $service->defaultSalesPlatformConfig('wholesale_retail');
         $this->assertFalse($wholesale['service_sales_enabled']);
+        $this->assertFalse($wholesale['casual_earnings_enabled']);
         $this->assertContains('service_sales_enabled', $service->platformControlledSalesKeys());
+        $this->assertContains('casual_earnings_enabled', $service->platformControlledSalesKeys());
         $this->assertFalse($wholesale['as_mobile_new_order_pending']);
         $this->assertContains('as_mobile_new_order_pending', $service->platformControlledSalesKeys());
         $this->assertSame(14, $wholesale['orders_list_default_days']);
@@ -115,6 +117,16 @@ class OrganizationPlatformConfigServiceTest extends TestCase
         $config = app(OrganizationPlatformConfigService::class)->salesPlatformConfigForOrganization($org);
 
         $this->assertTrue($config['service_sales_enabled']);
+        $this->assertTrue($config['casual_earnings_enabled']);
+
+        $org->module_settings = [
+            'sales' => [
+                'service_sales_enabled' => true,
+                'casual_earnings_enabled' => false,
+            ],
+        ];
+        $config = app(OrganizationPlatformConfigService::class)->salesPlatformConfigForOrganization($org);
+        $this->assertFalse($config['casual_earnings_enabled']);
     }
 
     public function test_org_manager_sales_payload_cannot_change_service_sales(): void

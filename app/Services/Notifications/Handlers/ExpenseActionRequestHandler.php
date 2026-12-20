@@ -3,6 +3,7 @@
 namespace App\Services\Notifications\Handlers;
 
 use App\Models\ActionRequest;
+use App\Models\ServiceLaborerPayout;
 use App\Models\User;
 use App\Services\Accounting\ExpenseApprovalService;
 use App\Services\Notifications\Contracts\ActionRequestHandler;
@@ -23,11 +24,27 @@ class ExpenseActionRequestHandler implements ActionRequestHandler
 
     public function approve(ActionRequest $request, User $user): void
     {
-        $this->expenses->apply($request, $user);
+        $expense = $this->expenses->apply($request, $user);
+        if ($expense !== null) {
+            ServiceLaborerPayout::query()
+                ->where('action_request_id', $request->id)
+                ->where('status', 'pending')
+                ->update([
+                    'expense_id' => $expense->id,
+                    'status' => 'paid',
+                    'updated_at' => now(),
+                ]);
+        }
     }
 
     public function reject(ActionRequest $request, User $user, ?string $reason, array $options = []): void
     {
-        // No accounting movement on reject.
+        ServiceLaborerPayout::query()
+            ->where('action_request_id', $request->id)
+            ->where('status', 'pending')
+            ->update([
+                'status' => 'rejected',
+                'updated_at' => now(),
+            ]);
     }
 }

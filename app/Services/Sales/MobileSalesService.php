@@ -308,6 +308,26 @@ class MobileSalesService
     }
 
     /**
+     * Sales by User report drill-down. The caller must be authorized by the
+     * report route; results remain scoped to the user's organization/branches.
+     *
+     * @param  array<string, mixed>  $filters
+     * @return array<string, mixed>
+     */
+    public function listReportCashierOrders(
+        User $user,
+        array $filters,
+        bool $allowReportDrilldown = false,
+    ): array
+    {
+        return $this->buildLiveOrderList($user, [
+            ...$filters,
+            'all_channels' => true,
+            'all_cashiers' => true,
+        ], reportDrilldown: $allowReportDrilldown);
+    }
+
+    /**
      * @param  array<string, mixed>  $filters
      */
     protected function isCacheableTodayOrdersList(array $filters): bool
@@ -343,7 +363,11 @@ class MobileSalesService
      * @param  array<string, mixed>  $filters
      * @return array{data: list<array<string, mixed>>, meta: array<string, mixed>}
      */
-    protected function buildLiveOrderList(User $user, array $filters): array
+    protected function buildLiveOrderList(
+        User $user,
+        array $filters,
+        bool $reportDrilldown = false,
+    ): array
     {
         $cache = app(CompletedSalesCacheService::class);
 
@@ -359,10 +383,10 @@ class MobileSalesService
         }
 
         $allChannels = filter_var($filters['all_channels'] ?? false, FILTER_VALIDATE_BOOLEAN);
-        if ($allChannels && ! $this->mobileScope->canUseAllChannels($user)) {
+        if ($allChannels && ! $reportDrilldown && ! $this->mobileScope->canUseAllChannels($user)) {
             $allChannels = false;
         }
-        $allCashiers = $this->shouldIncludeAllCashierOrders($user, $filters);
+        $allCashiers = $reportDrilldown || $this->shouldIncludeAllCashierOrders($user, $filters);
         $cacheSensitiveFilter = filled($filters['payment_status'] ?? null)
             || filter_var($filters['unpaid_first'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
@@ -734,15 +758,16 @@ class MobileSalesService
         int $saleId,
         bool $allChannels = false,
         bool $allCashiers = false,
+        bool $reportDrilldown = false,
     ): array
     {
-        if ($allChannels && ! $this->mobileScope->canUseAllChannels($user)) {
+        if ($allChannels && ! $reportDrilldown && ! $this->mobileScope->canUseAllChannels($user)) {
             $allChannels = false;
         }
-        $allCashiers = $this->shouldIncludeAllCashierOrders($user, [
-            'all_channels' => $allChannels,
-            'all_cashiers' => $allCashiers,
-        ]);
+        $allCashiers = $reportDrilldown || $this->shouldIncludeAllCashierOrders($user, [
+                'all_channels' => $allChannels,
+                'all_cashiers' => $allCashiers,
+            ]);
 
         // Header only first — immutable detail cache can skip the items/product graph.
         $sale = $this->mobileSalesQuery($user, $allChannels, $allCashiers)->findOrFail($saleId);

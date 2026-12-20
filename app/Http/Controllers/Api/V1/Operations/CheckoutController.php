@@ -1457,15 +1457,27 @@ class CheckoutController extends Controller
                         ]);
                     }
                     if ($serviceLaborerId !== null) {
+                        if ($sale->branch_id === null) {
+                            throw ValidationException::withMessages([
+                                'service_laborer_id' => ['A sale branch is required for service labourer assignment.'],
+                            ]);
+                        }
                         $legacyServiceLaborerId = null;
                         $laborer = ServiceLaborer::query()
                             ->whereKey($serviceLaborerId)
                             ->where('organization_id', $sale->organization_id)
                             ->where('is_active', true)
+                            ->where(function ($query) use ($sale): void {
+                                $query->where('is_org_wide', true)
+                                    ->orWhereHas(
+                                        'branches',
+                                        fn ($query) => $query->where('branches.id', (int) $sale->branch_id),
+                                    );
+                            })
                             ->first();
                         if (! $laborer) {
                             throw ValidationException::withMessages([
-                                'service_laborer_id' => ['Choose an active labourer registered for this organization.'],
+                                'service_laborer_id' => ['Choose an active labourer assigned to this sale branch.'],
                             ]);
                         }
                         $serviceLaborerName = $laborer->full_name;

@@ -119,6 +119,7 @@ class PlatformPlanController extends Controller
             $platform_plan->setup_profile_keys,
             (int) ($platform_plan->minimum_seat_count ?? 1),
             (bool) ($platform_plan->renewal_enabled ?? true),
+            $platform_plan->renewal_price !== null ? (float) $platform_plan->renewal_price : null,
         );
         $platform_plan->update($data);
         $fresh = $platform_plan->fresh();
@@ -158,6 +159,7 @@ class PlatformPlanController extends Controller
         ?array $currentSetupProfiles = null,
         ?int $currentMinimumSeats = null,
         ?bool $currentRenewalEnabled = null,
+        ?float $currentRenewalPrice = null,
     ): array
     {
         $data = $request->validate([
@@ -172,6 +174,7 @@ class PlatformPlanController extends Controller
             'first_payment_price' => 'nullable|numeric|min:0',
             'renewal_price' => 'nullable|numeric|min:0',
             'renewal_enabled' => 'sometimes|boolean',
+            'grace_period_days' => 'sometimes|integer|between:0,3',
             'installment_interval_months' => 'nullable|integer|in:1,2,3,4,6,12',
             'installment_amount' => 'nullable|numeric|min:0',
             'monthly_price' => 'nullable|numeric|min:0',
@@ -324,11 +327,22 @@ class PlatformPlanController extends Controller
                         'installment_amount' => ['Set a positive installment amount and a valid installment interval.'],
                     ]);
                 }
+                if (array_key_exists('renewal_price', $data)
+                    && $data['renewal_price'] !== null
+                    && (float) $data['renewal_price'] <= 0
+                ) {
+                    throw ValidationException::withMessages([
+                        'renewal_price' => ['Set a positive annual renewal price for installment plans.'],
+                    ]);
+                }
                 $yearlyAmount = round($installmentAmount * (12 / $months), 2);
                 $data['yearly_price'] = $yearlyAmount;
                 $data['price'] = $yearlyAmount;
                 $data['first_payment_price'] = $installmentAmount;
-                $data['renewal_price'] = $installmentAmount;
+                $data['renewal_price'] = array_key_exists('renewal_price', $data)
+                    && $data['renewal_price'] !== null
+                    ? (float) $data['renewal_price']
+                    : ($currentRenewalPrice ?? $yearlyAmount);
                 $data['renewal_enabled'] = true;
             } else {
                 $data['installment_interval_months'] = null;

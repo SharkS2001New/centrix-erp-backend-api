@@ -22,8 +22,11 @@ use App\Services\Auth\UserPermissionService;
 use App\Services\Auth\UsernameValidator;
 use App\Services\Cache\CapabilitiesCacheInvalidator;
 use App\Services\Erp\PermissionMatrixService;
+use App\Services\Erp\ErpContext;
+use App\Services\Erp\IndustryRegistry;
 use App\Services\Pos\UserTillAssignmentService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 
@@ -32,6 +35,23 @@ class UserController extends BaseResourceController
     protected function modelClass(): string
     {
         return User::class;
+    }
+
+    private function assertRoleBelongsToOrganization(int $roleId, int $organizationId): void
+    {
+        $belongsToOrganization = Role::query()
+            ->whereKey($roleId)
+            ->where(function ($query) use ($organizationId) {
+                $query->whereNull('organization_id')
+                    ->orWhere('organization_id', $organizationId);
+            })
+            ->exists();
+
+        if (! $belongsToOrganization) {
+            throw ValidationException::withMessages([
+                'role_id' => ['The selected role is not available in this organization.'],
+            ]);
+        }
     }
 
     protected function scopesByBranch(): bool
@@ -45,6 +65,7 @@ class UserController extends BaseResourceController
         $rules = array_fill_keys($this->fillableFields(), 'nullable');
         $rules['password'] = PasswordPolicy::validationRules($orgId ?: null, confirmed: false);
         $rules['access_scope'] = 'required|in:org,branch';
+        $rules['role_id'] = 'nullable|integer';
         $rules['login_channels'] = 'sometimes|array|min:1';
         $rules['login_channels.*'] = 'in:backoffice,pos,mobile,centrix_as_mobile,manager';
         $rules['assigned_route_id'] = app(RouteAccessService::class)->validationNullable($request->user(), $request);
@@ -55,6 +76,9 @@ class UserController extends BaseResourceController
         $rules['login_pin'] = ['sometimes', 'nullable', 'string', 'regex:/^\d{4,6}$/'];
         $rules['clear_login_pin'] = 'sometimes|boolean';
         $data = $request->validate($rules);
+        if (isset($data['role_id'])) {
+            $this->assertRoleBelongsToOrganization((int) $data['role_id'], $orgId);
+        }
         $data = $this->access()->validateAccessScope($data, (bool) ($data['is_admin'] ?? false));
         $organization = Organization::findOrFail($orgId);
         $data = $this->forceAsMobileOnlyChannelsWhenCreatedFromApp($request, $data);
@@ -138,6 +162,7 @@ class UserController extends BaseResourceController
         $orgId = (int) ($this->access()->organizationId($request->user(), $request) ?? $model->organization_id ?? 0);
         $rules = array_fill_keys($this->fillableFields(), 'nullable');
         $rules['access_scope'] = 'sometimes|in:org,branch';
+        $rules['role_id'] = 'nullable|integer';
         $rules['login_channels'] = 'sometimes|array|min:1';
         $rules['login_channels.*'] = 'in:backoffice,pos,mobile,centrix_as_mobile,manager';
         $rules['assigned_route_id'] = app(RouteAccessService::class)->validationNullable($request->user(), $request);
@@ -148,6 +173,12 @@ class UserController extends BaseResourceController
         $rules['login_pin'] = ['sometimes', 'nullable', 'string', 'regex:/^\d{4,6}$/'];
         $rules['clear_login_pin'] = 'sometimes|boolean';
         $data = $request->validate($rules);
+        if (isset($data['role_id'])) {
+            $this->assertRoleBelongsToOrganization(
+                (int) $data['role_id'],
+                (int) $model->organization_id,
+            );
+        }
         if (isset($data['access_scope']) || array_key_exists('branch_id', $data)) {
             $merged = array_merge($model->only(['access_scope', 'branch_id', 'is_admin']), $data);
             $data = array_merge($data, $this->access()->validateAccessScope($merged, (bool) ($merged['is_admin'] ?? false)));
@@ -394,10 +425,44 @@ class UserController extends BaseResourceController
             'denied_permission_ids.*' => 'integer|exists:permissions,id',
         ]);
 
+        $gate = app(ErpContext::class)->gateForRequest($request);
+        $industry = IndustryRegistry::industryForProfile(
+            (string) ($gate->organization()?->deployment_profile ?? 'wholesale_retail'),
+        );
+        $includeAdmin = (bool) $request->attributes->get('acting_organization_id');
+        $allowedIds = array_fill_keys(
+            PermissionMatrixService::industryEnabledPermissionIds($industry, $gate, $includeAdmin),
+            true,
+        );
+        $filterAllowedIds = static fn (array $ids): array => array_values(array_unique(
+            array_filter(
+                array_map('intval', $ids),
+                static fn (int $permissionId): bool => isset($allowedIds[$permissionId]),
+            ),
+        ));
+        $grantedIds = $filterAllowedIds($data['granted_permission_ids'] ?? []);
+        $deniedIds = $filterAllowedIds($data['denied_permission_ids'] ?? []);
+
+        foreach (
+            DB::table('user_permission_overrides')
+                ->where('user_id', $user->id)
+                ->get(['permission_id', 'effect']) as $existingOverride
+        ) {
+            $permissionId = (int) $existingOverride->permission_id;
+            if (isset($allowedIds[$permissionId])) {
+                continue;
+            }
+            if ($existingOverride->effect === 'grant') {
+                $grantedIds[] = $permissionId;
+            } elseif ($existingOverride->effect === 'deny') {
+                $deniedIds[] = $permissionId;
+            }
+        }
+
         app(UserPermissionService::class)->syncOverrides(
             (int) $user->id,
-            $data['granted_permission_ids'] ?? [],
-            $data['denied_permission_ids'] ?? [],
+            array_values(array_unique($grantedIds)),
+            array_values(array_unique($deniedIds)),
         );
 
         CapabilitiesCacheInvalidator::forUser($user);
@@ -417,6 +482,10 @@ class UserController extends BaseResourceController
             'access_scope' => 'required|in:org,branch',
             'is_admin' => 'sometimes|boolean',
         ]);
+        $this->assertRoleBelongsToOrganization(
+            (int) $data['role_id'],
+            (int) $data['organization_id'],
+        );
         $data = $this->access()->validateAccessScope($data, (bool) ($data['is_admin'] ?? false));
 
         app(UsernameValidator::class)->assertUniqueInOrganization(

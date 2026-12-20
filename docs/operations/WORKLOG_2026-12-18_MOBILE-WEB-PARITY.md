@@ -367,3 +367,76 @@ counts alone.
   corresponding source commits (organization provisioning and mobile
   order-item mapping), so verify the production release and reload PHP workers
   if these errors continue. No production host or database was accessed.
+
+## Follow-up — casual labourer earnings and weekly settlements (2026-12-20)
+
+### Scope and decisions
+
+- Record daily labour amounts as wages earned; weekly payouts are separate
+  settlements.
+- A settlement must also post through the existing expense/payment accounting
+  flow, including its payment method and expense approval behavior.
+- Add the workflow to the Retail/Distribution web and mobile labourer screens.
+  Keep organization and branch scoping on all new reads and writes.
+- Existing uncommitted labourer branch-assignment work in the backend and
+  mobile repositories is in scope context and must be preserved.
+
+### Status
+
+- Implementation and validation are in progress. No production database
+  operation, commit, or push.
+
+### Implementation and validation
+
+- Added additive weekly-payments API endpoints for the branch-scoped weekly
+  summary, each labourer's daily earnings and payout history, daily earning
+  entry, and weekly settlement. A settlement creates a normal expense using
+  the selected expense category and payment method; if approval is required,
+  it remains pending and is only counted as paid after approval. Rejected
+  requests release the reserved amount.
+- Added the earnings and payout tables/models, expense approval status linkage,
+  and protection against editing or deleting a linked payout expense. The
+  existing branch-assignment work is preserved and its update validation is
+  covered.
+- Centrix AS Mobile now shows weekly earned/paid/pending/available totals,
+  branch and week selection, individual daily history, daily earning entry,
+  and expense-backed weekly payout entry.
+- Web Sales/Retail Distribution now has the same weekly totals, person history,
+  daily entry, and expense-backed settlement flow. Branch assignment controls
+  are enabled on the Sales route only; the shared component defaults them off.
+- Validation:
+  - Direct PHPUnit passed: `ServiceLaborerPaymentsTest` (3 tests, 38
+    assertions), including expense posting, approval/rejection status, and
+    organization-wide branch visibility. The `artisan test` wrapper displayed
+    the same passing tests but exited nonzero because of existing overlapping
+    PHPUnit suite configuration warnings.
+  - Mobile labourer-management and payments widget tests passed (3 tests).
+    Analysis passed for the changed screen and till API; analyzing the broader
+    `erp_api.dart` also reports four existing warnings in unrelated code.
+  - Web targeted ESLint and the production Next.js build passed. Build output
+    included the existing Cache-Control and Node deprecation warnings.
+- No production database operation, commit, or push. Existing unrelated dirty
+  files and untracked demo images were left untouched.
+
+## Follow-up — platform toggle for casual earnings (2026-12-20)
+
+- Added a platform-controlled `casual_earnings_enabled` setting and placed
+  “Enable casual earnings” directly below “Enable service selling” in the
+  organization Sales behaviour form. It defaults off for newly configured
+  organizations and is disabled unless service selling is enabled.
+- The backend exposes the setting in platform config and ERP capabilities,
+  strips it from organization-manager updates, and blocks casual earning and
+  payout endpoints when the platform setting is off. Mobile and web hide the
+  weekly casual-pay UI in that state; labourer management and service selling
+  remain unaffected.
+- For backward compatibility, organizations with service selling enabled and
+  no saved casual-earnings value keep the previous behavior (enabled). New
+  platform configurations explicitly start disabled.
+- Validation: the service-labour payment feature suite passed (4 tests, 39
+  assertions); targeted CapabilityGate and new-tenant-default tests passed;
+  Web platform-config tests passed (40 tests), lint and production build
+  passed; Mobile analysis and focused tests passed.
+- The broader `OrganizationPlatformConfigServiceTest` cannot fully run in this
+  local test database because existing `pos_erp_test` lacks the `products`
+  table; this is unrelated to the added setting. No production DB operation,
+  commit, or push.

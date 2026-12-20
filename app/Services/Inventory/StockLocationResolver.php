@@ -10,6 +10,21 @@ final class StockLocationResolver
      */
     public static function availableLocations(array $salesSettings): array
     {
+        if (array_key_exists('enable_store_stock', $salesSettings)) {
+            return filter_var($salesSettings['enable_store_stock'], FILTER_VALIDATE_BOOLEAN)
+                ? ['shop', 'store']
+                : ['shop'];
+        }
+
+        return self::availableSaleLocations($salesSettings);
+    }
+
+    /**
+     * @param  array<string, mixed>  $salesSettings
+     * @return list<string>
+     */
+    public static function availableSaleLocations(array $salesSettings): array
+    {
         if (! empty($salesSettings['retail_shop_wholesale_store_stock'])) {
             return ['shop', 'store'];
         }

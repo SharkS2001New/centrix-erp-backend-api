@@ -63,7 +63,13 @@ class CustomerInvoiceService
             : $netSale;
 
         $paid = round((float) ($amountPaid ?? $sale->amount_paid), 2);
-        $paymentStatus = $this->paymentStatus($total, $paid + $credits);
+        $adjustments = $existing
+            ? $this->adjustmentTotalForInvoice((int) $existing->id)
+            : 0.0;
+        $paymentStatus = $this->paymentStatus(
+            max(0, $total + $adjustments),
+            $paid + $credits,
+        );
 
         if ($existing) {
             $oldCustomerNum = (int) ($existing->customer_num ?? 0);
@@ -157,10 +163,14 @@ class CustomerInvoiceService
         ), 2);
         $invoiceTotal = round((float) $invoice->invoice_total, 2);
         $credits = $this->creditTotalForInvoice($invoice);
+        $adjustments = $this->adjustmentTotalForInvoice((int) $invoice->id);
 
         $invoice->update([
             'amount_paid' => $paid,
-            'payment_status' => $this->paymentStatus($invoiceTotal, $paid + $credits),
+            'payment_status' => $this->paymentStatus(
+                max(0, $invoiceTotal + $adjustments),
+                $paid + $credits,
+            ),
         ]);
 
         return $invoice->fresh();
@@ -269,11 +279,22 @@ class CustomerInvoiceService
     {
         $paid = self::cashCollectedSql($invoiceAlias);
         $credits = self::creditsForInvoiceSaleSql($invoiceAlias);
+        $adjustments = self::adjustmentsForInvoiceSql($invoiceAlias);
         // Use gross (never netted invoice − credits). Netted invoice_total + credit
         // notes double-counts the return and can zero a still-open balance.
         $gross = self::grossInvoiceTotalSql($invoiceAlias, $credits);
 
-        return "GREATEST(0, ROUND({$gross} - {$paid} - {$credits}, 2))";
+        return "GREATEST(0, ROUND({$gross} - {$paid} - {$credits} + {$adjustments}, 2))";
+    }
+
+    public static function adjustmentsForInvoiceSql(string $invoiceAlias = 'ci'): string
+    {
+        if (! Schema::hasTable('customer_invoice_adjustments')) {
+            return '0';
+        }
+
+        return '(SELECT COALESCE(SUM(cia.amount), 0) FROM customer_invoice_adjustments cia '
+            ."WHERE cia.customer_invoice_id = {$invoiceAlias}.id)";
     }
 
     /**
@@ -325,8 +346,40 @@ class CustomerInvoiceService
         $paid = $this->cashCollectedForInvoice($invoice);
         $credits = $this->creditTotalForInvoice($invoice);
         $gross = $this->grossInvoiceTotal($invoice, $credits);
+        $adjustments = $this->adjustmentTotalForInvoice((int) $invoice->id);
 
-        return round(max(0, $gross - $paid - $credits), 2);
+        return round(max(0, $gross - $paid - $credits + $adjustments), 2);
+    }
+
+    public function adjustmentTotalForInvoice(int $invoiceId): float
+    {
+        if ($invoiceId <= 0 || ! Schema::hasTable('customer_invoice_adjustments')) {
+            return 0.0;
+        }
+
+        return round((float) DB::table('customer_invoice_adjustments')
+            ->where('customer_invoice_id', $invoiceId)
+            ->sum('amount'), 2);
+    }
+
+    /**
+     * @param  list<int>  $invoiceIds
+     * @return array<int, float>
+     */
+    public function adjustmentTotalsByInvoiceId(array $invoiceIds, ?string $throughDate = null): array
+    {
+        if ($invoiceIds === [] || ! Schema::hasTable('customer_invoice_adjustments')) {
+            return [];
+        }
+
+        return DB::table('customer_invoice_adjustments')
+            ->whereIn('customer_invoice_id', $invoiceIds)
+            ->when($throughDate !== null, fn ($query) => $query->whereDate('adjustment_date', '<=', $throughDate))
+            ->selectRaw('customer_invoice_id, COALESCE(SUM(amount), 0) as total')
+            ->groupBy('customer_invoice_id')
+            ->pluck('total', 'customer_invoice_id')
+            ->map(fn ($total) => round((float) $total, 2))
+            ->all();
     }
 
     protected function cashCollectedFromPreloaded(CustomerInvoice $invoice): float
@@ -452,7 +505,11 @@ class CustomerInvoiceService
                     'balance_due' => $balances['balance_due'],
                     'payment_status' => SalePaymentStatus::resolve(
                         (string) ($sale->status ?? ''),
-                        (float) ($balances['invoice_total'] ?? $invoice->invoice_total ?? $sale->order_total),
+                        max(
+                            0,
+                            (float) ($balances['invoice_total'] ?? $invoice->invoice_total ?? $sale->order_total)
+                                + (float) ($balances['balance_adjustment_total'] ?? 0),
+                        ),
                         (float) $balances['amount_paid'] + (float) $balances['return_credit_total'],
                     ),
                 ];
@@ -481,7 +538,7 @@ class CustomerInvoiceService
 
     /**
      * @param  array<int, float>|null  $creditsBySale  Optional preloaded map sale_id => credit total
-     * @return array{amount_paid: float, return_credit_total: float, balance_due: float, payment_status: int, invoice_total: float}
+     * @return array{amount_paid: float, return_credit_total: float, balance_adjustment_total: float, balance_due: float, payment_status: int, invoice_total: float}
      */
     public function presentInvoiceBalances(CustomerInvoice $invoice, ?array $creditsBySale = null): array
     {
@@ -506,8 +563,12 @@ class CustomerInvoiceService
             $credits,
             $netSale !== null ? (float) $netSale : null,
         );
-        $balanceDue = round(max(0, $invoiceTotal - $amountPaid - $credits), 2);
-        $paymentStatus = $this->paymentStatus($invoiceTotal, $amountPaid + $credits);
+        $adjustments = $this->adjustmentTotalForInvoice((int) $invoice->id);
+        $balanceDue = round(max(0, $invoiceTotal - $amountPaid - $credits + $adjustments), 2);
+        $paymentStatus = $this->paymentStatus(
+            max(0, $invoiceTotal + $adjustments),
+            $amountPaid + $credits,
+        );
 
         $updates = [];
         if (abs(round((float) $invoice->invoice_total, 2) - $invoiceTotal) > 0.001) {
@@ -529,6 +590,7 @@ class CustomerInvoiceService
         return [
             'amount_paid' => $amountPaid,
             'return_credit_total' => $credits,
+            'balance_adjustment_total' => $adjustments,
             'balance_due' => $balanceDue,
             'payment_status' => $paymentStatus,
             'invoice_total' => $invoiceTotal,
@@ -899,13 +961,19 @@ class CustomerInvoiceService
                 : (float) $invoice->invoice_total;
             $gross = round(max((float) $invoice->invoice_total, $netSale + $credits), 2);
             $cash = $this->cashCollectedForInvoice($invoice);
-            $balance += max(0, round($gross - $cash - $credits, 2));
+            $adjustments = $this->adjustmentTotalForInvoice((int) $invoice->id);
+            $balance += max(0, round($gross - $cash - $credits + $adjustments, 2));
+        }
+
+        $updates = ['current_balance' => round($balance, 2)];
+        if ($balance <= 0.01) {
+            $updates['discount_used_this_cycle'] = false;
         }
 
         Customer::query()
             ->where('organization_id', $organizationId)
             ->where('customer_num', $customerNum)
-            ->update(['current_balance' => round($balance, 2)]);
+            ->update($updates);
     }
 
     /** @param  list<int>  $saleIds */

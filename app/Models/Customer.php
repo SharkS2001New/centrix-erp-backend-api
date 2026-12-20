@@ -29,6 +29,7 @@ class Customer extends Model
         'longitude' => 'float',
         'credit_limit' => 'decimal:2',
         'current_balance' => 'decimal:2',
+        'discount_used_this_cycle' => 'boolean',
     ];
 
     protected $appends = ['shop_image_url', 'has_location'];

@@ -33,12 +33,49 @@ class ProductStyleController extends Controller
         }
         $allowed = (bool) $user->is_admin
             || (bool) $user->is_super_admin
-            || app(UserPermissionService::class)->hasPermission($user, 'products.manage');
+            || app(UserPermissionService::class)->hasPermission($user, 'catalogue.cost_price.view');
         if (! $allowed) {
             throw ValidationException::withMessages([
-                'last_cost_price' => ['Only administrators or users with products management permission can set cost price.'],
+                'last_cost_price' => ['Only administrators or users with product cost price permission can set cost price.'],
             ]);
         }
+    }
+
+    private function canViewProductCost(Request $request): bool
+    {
+        $user = $request->user();
+
+        return (bool) $user?->is_admin
+            || (bool) $user?->is_super_admin
+            || ($user !== null
+                && app(UserPermissionService::class)
+                    ->hasPermission($user, 'catalogue.cost_price.view'));
+    }
+
+    private function hideProductCostFields(Request $request, mixed $value): mixed
+    {
+        if ($this->canViewProductCost($request) || ! is_array($value)) {
+            return $value;
+        }
+
+        foreach ($value as $key => $item) {
+            if (in_array($key, ['last_cost_price', 'cost_price'], true)) {
+                unset($value[$key]);
+            } else {
+                $value[$key] = $this->hideProductCostFields($request, $item);
+            }
+        }
+
+        return $value;
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function presentStyleProducts(Request $request, Collection $products): array
+    {
+        return $this->hideProductCostFields(
+            $request,
+            $this->styles->groupStyleProducts($products),
+        );
     }
 
     /** @var list<string> */
@@ -93,7 +130,8 @@ class ProductStyleController extends Controller
         $this->styles->assertStyleSizeEnabled($org);
 
         return response()->json([
-            'data' => $this->styles->groupStyleProducts(
+            'data' => $this->presentStyleProducts(
+                $request,
                 $this->visibleStyleProducts($request, $org, assignedOnly: true),
             ),
         ]);
@@ -104,7 +142,7 @@ class ProductStyleController extends Controller
         $org = $this->organization($request);
         $this->styles->assertStyleSizeEnabled($org);
         $rows = $this->visibleStyleProducts($request, $org, $styleCode, assignedOnly: true);
-        $match = $this->styles->groupStyleProducts($rows)[0] ?? null;
+        $match = $this->presentStyleProducts($request, $rows)[0] ?? null;
         abort_unless($match, 404, 'Style not found.');
 
         return response()->json(['data' => $match]);
@@ -218,13 +256,14 @@ class ProductStyleController extends Controller
             return $product;
         });
 
-        $match = $this->styles->groupStyleProducts(
+        $match = $this->presentStyleProducts(
+            $request,
             $this->visibleStyleProducts($request, $org, $styleCode),
         )[0] ?? null;
 
         return response()->json([
             'data' => $match,
-            'product' => $product,
+            'product' => $this->hideProductCostFields($request, $product->toArray()),
         ], 201);
     }
 
@@ -294,11 +333,18 @@ class ProductStyleController extends Controller
         );
 
         $styleCode = (string) ($products[0]->style_code ?? '');
-        $match = $this->styles->groupStyleProducts(
+        $match = $this->presentStyleProducts(
+            $request,
             $this->visibleStyleProducts($request, $org, $styleCode),
         )[0] ?? null;
 
-        return response()->json(['data' => $match, 'products' => $products], 201);
+        return response()->json([
+            'data' => $match,
+            'products' => array_map(
+                fn (Product $product) => $this->hideProductCostFields($request, $product->toArray()),
+                $products,
+            ),
+        ], 201);
     }
 
     public function update(Request $request, string $styleCode)
@@ -367,7 +413,8 @@ class ProductStyleController extends Controller
             $this->styles->syncSharedFields($org, $styleCode, $shared, $user);
         }
 
-        $match = $this->styles->groupStyleProducts(
+        $match = $this->presentStyleProducts(
+            $request,
             $this->visibleStyleProducts($request, $org, $styleCode),
         )[0] ?? null;
 

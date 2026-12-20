@@ -807,6 +807,7 @@ class OrganizationPlatformConfigService
 
         $defaults = [
             'service_sales_enabled' => false,
+            'casual_earnings_enabled' => false,
             'show_checkout_on_create_order' => true,
             'as_mobile_new_order_pending' => false,
             'enable_mobile_orders' => ! in_array($deploymentProfile, ['small_shop', 'supermarket'], true),
@@ -959,6 +960,7 @@ class OrganizationPlatformConfigService
 
         return [
             'service_sales_enabled' => $gate->serviceSalesEnabled(),
+            'casual_earnings_enabled' => $gate->casualEarningsEnabled(),
             'show_checkout_on_create_order' => (bool) ($sales['show_checkout_on_create_order'] ?? true),
             'as_mobile_new_order_pending' => filter_var(
                 $sales['as_mobile_new_order_pending'] ?? false,

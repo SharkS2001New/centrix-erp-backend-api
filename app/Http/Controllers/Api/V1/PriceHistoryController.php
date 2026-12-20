@@ -5,11 +5,41 @@ namespace App\Http\Controllers\Api\V1;
 use App\Models\PriceHistory;
 use App\Models\Product;
 use App\Models\User;
+use App\Services\Auth\UserPermissionService;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 
 class PriceHistoryController extends BaseResourceController
 {
+    private function canViewProductCost(Request $request): bool
+    {
+        $user = $request->user();
+
+        return (bool) $user?->is_admin
+            || (bool) $user?->is_super_admin
+            || ($user !== null
+                && app(UserPermissionService::class)
+                    ->hasPermission($user, 'catalogue.cost_price.view'));
+    }
+
+    private function assertCanManageProductCost(Request $request, array $data): void
+    {
+        if (array_key_exists('cost_price', $data) && ! $this->canViewProductCost($request)) {
+            throw ValidationException::withMessages([
+                'cost_price' => ['Only administrators or users with product cost price permission can set cost price.'],
+            ]);
+        }
+    }
+
+    private function hideProductCost(Request $request, PriceHistory $row): PriceHistory
+    {
+        if (! $this->canViewProductCost($request)) {
+            $row->makeHidden('cost_price');
+        }
+
+        return $row;
+    }
+
     protected function modelClass(): string
     {
         return PriceHistory::class;
@@ -30,6 +60,7 @@ class PriceHistoryController extends BaseResourceController
             'discount_pct' => 'nullable|numeric|min:0',
             'changed_at' => 'nullable|date',
         ]);
+        $this->assertCanManageProductCost($request, $data);
         $product = $this->accessibleProduct($request, $user, $data['product_code']);
 
         $row = PriceHistory::create([
@@ -43,7 +74,14 @@ class PriceHistoryController extends BaseResourceController
             'changed_at' => $data['changed_at'] ?? now(),
         ]);
 
-        return response()->json($row, 201);
+        return response()->json($this->hideProductCost($request, $row), 201);
+    }
+
+    public function show(Request $request, string $id)
+    {
+        $row = $this->findScopedModel($request, $id);
+
+        return response()->json($this->hideProductCost($request, $row));
     }
 
     public function index(Request $request)
@@ -85,9 +123,12 @@ class PriceHistoryController extends BaseResourceController
 
         $perPage = min((int) $request->input('per_page', 25), 200);
 
-        return response()->json(
-            $query->orderByDesc('changed_at')->paginate($perPage),
+        $rows = $query->orderByDesc('changed_at')->paginate($perPage);
+        $rows->getCollection()->transform(
+            fn (PriceHistory $row) => $this->hideProductCost($request, $row),
         );
+
+        return response()->json($rows);
     }
 
     public function update(Request $request, string $id)
@@ -100,6 +141,7 @@ class PriceHistoryController extends BaseResourceController
             'discount_pct' => 'nullable|numeric|min:0',
             'changed_at' => 'nullable|date',
         ]);
+        $this->assertCanManageProductCost($request, $data);
 
         if (array_key_exists('product_code', $data)) {
             $product = $this->accessibleProduct($request, $request->user(), $data['product_code']);
@@ -114,7 +156,7 @@ class PriceHistoryController extends BaseResourceController
 
         $model->update($data);
 
-        return response()->json($model);
+        return response()->json($this->hideProductCost($request, $model));
     }
 
     protected function baseQuery(Request $request)

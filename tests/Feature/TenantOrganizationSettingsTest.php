@@ -262,6 +262,38 @@ class TenantOrganizationSettingsTest extends TestCase
             ->assertJsonPath('inventory.enable_retail_package_selling', false);
     }
 
+    public function test_sell_by_amount_defaults_with_retail_and_is_disabled_for_service_sales(): void
+    {
+        $orgAdmin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($orgAdmin);
+        $org = \App\Models\Organization::findOrFail($orgAdmin->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['sales']['enable_retail_pricing'] = false;
+        $settings['sales']['enable_sell_by_amount'] = false;
+        $settings['sales']['service_sales_enabled'] = false;
+        $org->update(['module_settings' => $settings]);
+
+        $this->patchJson('/api/v1/erp/settings/inventory', [
+            'enable_retail_pricing' => true,
+        ])->assertOk()
+            ->assertJsonPath('inventory.enable_sell_by_amount', true);
+
+        $this->patchJson('/api/v1/erp/settings/inventory', [
+            'enable_sell_by_amount' => false,
+        ])->assertOk()
+            ->assertJsonPath('inventory.enable_sell_by_amount', false);
+
+        $org->refresh();
+        $settings = $org->module_settings ?? [];
+        $settings['sales']['service_sales_enabled'] = true;
+        $org->update(['module_settings' => $settings]);
+
+        $this->patchJson('/api/v1/erp/settings/inventory', [
+            'enable_sell_by_amount' => true,
+        ])->assertOk()
+            ->assertJsonPath('inventory.enable_sell_by_amount', false);
+    }
+
     public function test_shop_only_stock_settings_align_receiving_and_sales_defaults_to_shop(): void
     {
         $orgAdmin = User::where('username', 'admin')->firstOrFail();
@@ -286,6 +318,41 @@ class TenantOrganizationSettingsTest extends TestCase
         $this->getJson('/api/v1/erp/settings/procurement')
             ->assertOk()
             ->assertJsonPath('procurement.default_receive_location', 'shop');
+    }
+
+    public function test_org_admin_can_enable_store_stock_without_changing_sales_source_settings(): void
+    {
+        $orgAdmin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($orgAdmin);
+
+        $this->getJson('/api/v1/erp/settings/inventory')
+            ->assertOk()
+            ->assertJsonMissingPath('inventory.enable_store_stock');
+
+        $this->patchJson('/api/v1/erp/settings/inventory', [
+            'enable_store_stock' => true,
+            'default_receive_location' => 'store',
+        ])->assertOk()
+            ->assertJsonPath('inventory.enable_store_stock', true)
+            ->assertJsonPath('inventory.default_receive_location', 'store');
+
+        $org = \App\Models\Organization::findOrFail($orgAdmin->organization_id);
+        $this->assertTrue((bool) $org->module_settings['sales']['enable_store_stock']);
+        $this->assertTrue((bool) $org->module_settings['sales']['allow_sell_from_shop']);
+        $this->assertFalse((bool) $org->module_settings['sales']['allow_sell_from_store']);
+
+        $this->patchJson('/api/v1/erp/settings/inventory', [
+            'enable_store_stock' => false,
+        ])->assertOk()
+            ->assertJsonPath('inventory.enable_store_stock', false)
+            ->assertJsonPath('inventory.default_receive_location', 'shop');
+
+        $this->patchJson('/api/v1/erp/settings/inventory', [
+            'enable_store_stock' => false,
+            'allow_sell_from_shop' => false,
+            'allow_sell_from_store' => true,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('enable_store_stock');
     }
 
     public function test_org_admin_cannot_change_platform_controlled_sales_keys(): void

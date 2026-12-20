@@ -1,0 +1,999 @@
+<?php
+
+namespace App\Http\Controllers\Api\V1\Operations;
+
+use App\Http\Controllers\Controller;
+use App\Models\Branch;
+use App\Models\Expense;
+use App\Models\ExpenseGroup;
+use App\Models\PaymentMethod;
+use App\Models\ServiceLaborer;
+use App\Models\ServiceLaborerEarning;
+use App\Models\ServiceLaborerPayout;
+use App\Services\Accounting\ExpenseApprovalService;
+use App\Services\Accounting\ExpenseJournalService;
+use App\Services\Auth\UserAccessService;
+use App\Services\Erp\ErpContext;
+use Carbon\Carbon;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+class ServiceLaborerPaymentsController extends Controller
+{
+    public function __construct(
+        private readonly ErpContext $erp,
+        private readonly UserAccessService $access,
+    ) {}
+
+    public function index(Request $request)
+    {
+        $this->ensureEnabled($request);
+        $data = $request->validate([
+            'week_start' => ['required', 'date_format:Y-m-d'],
+            'scope' => ['sometimes', 'in:branch,organization'],
+            'branch_id' => ['nullable', 'integer', 'min:1', 'prohibited_if:scope,organization'],
+        ]);
+        $weekStart = $this->weekStart($data['week_start']);
+        $weekEnd = $weekStart->copy()->addDays(6);
+        $organizationId = (int) $this->access->organizationId($request->user(), $request);
+        $scope = $data['scope'] ?? 'branch';
+        $branchIds = $this->branchIdsForScope(
+            $request,
+            $organizationId,
+            $scope,
+            $data['branch_id'] ?? null,
+        );
+        $branchRows = Branch::query()
+            ->where('organization_id', $organizationId)
+            ->whereIn('id', $branchIds)
+            ->orderBy('branch_name')
+            ->get(['id', 'branch_name'])
+            ->keyBy('id');
+        $historicalLaborerIds = DB::table('service_laborer_earnings')
+            ->where('organization_id', $organizationId)
+            ->whereIn('branch_id', $branchIds)
+            ->whereBetween('work_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+            ->distinct()
+            ->pluck('service_laborer_id');
+        $laborerQuery = $this->laborersForBranches($organizationId, $branchIds);
+        if ($historicalLaborerIds->isNotEmpty()) {
+            $laborerQuery->orWhere(function ($query) use ($organizationId, $historicalLaborerIds): void {
+                $query->where('organization_id', $organizationId)
+                    ->whereIn('id', $historicalLaborerIds);
+            });
+        }
+        $laborers = $laborerQuery
+            ->orderBy('full_name')
+            ->orderBy('id')
+            ->get();
+
+        $earnedByLaborer = DB::table('service_laborer_earnings')
+            ->where('organization_id', $organizationId)
+            ->whereIn('branch_id', $branchIds)
+            ->whereBetween('work_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+            ->select('service_laborer_id')
+            ->selectRaw('SUM(amount) as total')
+            ->groupBy('service_laborer_id')
+            ->pluck('total', 'service_laborer_id');
+        $paidByLaborer = $this->payoutTotals(
+            $organizationId,
+            $branchIds,
+            $weekStart,
+            'paid',
+        );
+        $pendingByLaborer = $this->payoutTotals(
+            $organizationId,
+            $branchIds,
+            $weekStart,
+            'pending',
+        );
+        $earnedByBranch = DB::table('service_laborer_earnings')
+            ->where('organization_id', $organizationId)
+            ->whereIn('branch_id', $branchIds)
+            ->whereBetween('work_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+            ->select('branch_id')
+            ->selectRaw('SUM(amount) as total')
+            ->groupBy('branch_id')
+            ->pluck('total', 'branch_id');
+        $paidByBranch = $this->branchPayoutTotals($organizationId, $branchIds, $weekStart, 'paid');
+        $pendingByBranch = $this->branchPayoutTotals($organizationId, $branchIds, $weekStart, 'pending');
+        $dailyEarnings = DB::table('service_laborer_earnings as earnings')
+            ->join('service_laborers as laborers', function ($join) use ($organizationId): void {
+                $join->on('laborers.id', '=', 'earnings.service_laborer_id')
+                    ->where('laborers.organization_id', '=', $organizationId);
+            })
+            ->join('branches', function ($join) use ($organizationId): void {
+                $join->on('branches.id', '=', 'earnings.branch_id')
+                    ->where('branches.organization_id', '=', $organizationId);
+            })
+            ->where('earnings.organization_id', $organizationId)
+            ->whereIn('earnings.branch_id', $branchIds)
+            ->whereBetween('earnings.work_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+            ->select('earnings.work_date', 'earnings.branch_id', 'branches.branch_name', 'earnings.service_laborer_id')
+            ->selectRaw('MAX(laborers.full_name) as full_name, SUM(earnings.amount) as total')
+            ->groupBy('earnings.work_date', 'earnings.branch_id', 'branches.branch_name', 'earnings.service_laborer_id')
+            ->orderBy('earnings.work_date')
+            ->orderBy('branches.branch_name')
+            ->orderBy('full_name')
+            ->get()
+            ->groupBy('work_date');
+
+        $rows = $laborers->map(function (ServiceLaborer $laborer) use (
+            $earnedByLaborer,
+            $paidByLaborer,
+            $pendingByLaborer,
+        ): array {
+            $earned = (float) ($earnedByLaborer[$laborer->id] ?? 0);
+            $paid = (float) ($paidByLaborer[$laborer->id] ?? 0);
+            $pending = (float) ($pendingByLaborer[$laborer->id] ?? 0);
+
+            return [
+                'laborer_id' => (int) $laborer->id,
+                'full_name' => $laborer->full_name,
+                'phone' => $laborer->phone,
+                'is_active' => (bool) $laborer->is_active,
+                'earned_total' => round($earned, 2),
+                'paid_total' => round($paid, 2),
+                'pending_total' => round($pending, 2),
+                'outstanding_total' => round(max(0, $earned - $paid), 2),
+                'available_to_pay' => round(max(0, $earned - $paid - $pending), 2),
+            ];
+        })->values();
+        $days = collect(range(0, 6))->map(function (int $offset) use ($weekStart, $dailyEarnings): array {
+            $date = $weekStart->copy()->addDays($offset);
+            $laborerRows = $dailyEarnings->get($date->toDateString(), collect())
+                ->map(fn ($row): array => [
+                    'branch_id' => (int) $row->branch_id,
+                    'branch_name' => (string) $row->branch_name,
+                    'laborer_id' => (int) $row->service_laborer_id,
+                    'full_name' => (string) $row->full_name,
+                    'earned_total' => round((float) $row->total, 2),
+                ])
+                ->values();
+
+            return [
+                'date' => $date->toDateString(),
+                'day_name' => $date->format('l'),
+                'earned_total' => round((float) $laborerRows->sum('earned_total'), 2),
+                'laborer_count' => $laborerRows->pluck('laborer_id')->unique()->count(),
+                'laborers' => $laborerRows,
+            ];
+        });
+        $branchSummaries = $branchRows->map(function (Branch $branch) use (
+            $earnedByBranch,
+            $paidByBranch,
+            $pendingByBranch,
+        ): array {
+            $earned = (float) ($earnedByBranch[$branch->id] ?? 0);
+            $paid = (float) ($paidByBranch[$branch->id] ?? 0);
+            $pending = (float) ($pendingByBranch[$branch->id] ?? 0);
+
+            return [
+                'branch_id' => (int) $branch->id,
+                'branch_name' => $branch->branch_name,
+                'earned_total' => round($earned, 2),
+                'paid_total' => round($paid, 2),
+                'pending_total' => round($pending, 2),
+                'outstanding_total' => round(max(0, $earned - $paid), 2),
+                'available_to_pay' => round(max(0, $earned - $paid - $pending), 2),
+            ];
+        })->values();
+
+        return response()->json([
+            'scope' => $scope,
+            'week_start' => $weekStart->toDateString(),
+            'week_end' => $weekEnd->toDateString(),
+            'branch_id' => $scope === 'branch' ? $branchIds[0] : null,
+            'branches' => $branchSummaries,
+            'data' => $rows,
+            'days' => $days,
+            'summary' => [
+                'earned_total' => round((float) $rows->sum('earned_total'), 2),
+                'paid_total' => round((float) $rows->sum('paid_total'), 2),
+                'pending_total' => round((float) $rows->sum('pending_total'), 2),
+                'outstanding_total' => round((float) $rows->sum('outstanding_total'), 2),
+                'available_to_pay' => round((float) $rows->sum('available_to_pay'), 2),
+            ],
+        ]);
+    }
+
+    public function show(Request $request, int $laborerId)
+    {
+        $this->ensureEnabled($request);
+        $data = $request->validate([
+            'week_start' => ['required', 'date_format:Y-m-d'],
+            'scope' => ['sometimes', 'in:branch,organization'],
+            'branch_id' => ['nullable', 'integer', 'min:1', 'prohibited_if:scope,organization'],
+        ]);
+        $weekStart = $this->weekStart($data['week_start']);
+        $weekEnd = $weekStart->copy()->addDays(6);
+        $organizationId = (int) $this->access->organizationId($request->user(), $request);
+        $scope = $data['scope'] ?? 'branch';
+        $branchIds = $this->branchIdsForScope(
+            $request,
+            $organizationId,
+            $scope,
+            $data['branch_id'] ?? null,
+        );
+        $laborer = $scope === 'organization'
+            ? ServiceLaborer::query()
+                ->where('organization_id', $organizationId)
+                ->whereKey($laborerId)
+                ->firstOrFail()
+            : $this->laborerForWeeklyHistory(
+                $organizationId,
+                $laborerId,
+                $branchIds[0],
+                $weekStart,
+                $weekEnd,
+            );
+
+        $earnings = DB::table('service_laborer_earnings as earnings')
+            ->join('branches', function ($join) use ($organizationId): void {
+                $join->on('branches.id', '=', 'earnings.branch_id')
+                    ->where('branches.organization_id', '=', $organizationId);
+            })
+            ->where('earnings.organization_id', $organizationId)
+            ->whereIn('earnings.branch_id', $branchIds)
+            ->where('earnings.service_laborer_id', $laborer->id)
+            ->whereBetween('earnings.work_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+            ->orderBy('earnings.work_date')
+            ->orderBy('branches.branch_name')
+            ->orderBy('earnings.id')
+            ->get([
+                'earnings.id',
+                'earnings.branch_id',
+                'branches.branch_name',
+                'earnings.work_date',
+                'earnings.amount',
+                'earnings.description',
+            ])
+            ->map(fn ($earning): array => [
+                'id' => (int) $earning->id,
+                'branch_id' => (int) $earning->branch_id,
+                'branch_name' => (string) $earning->branch_name,
+                'work_date' => Carbon::parse($earning->work_date)->toDateString(),
+                'amount' => (float) $earning->amount,
+                'description' => $earning->description,
+            ]);
+
+        $payouts = DB::table('service_laborer_payouts as payouts')
+            ->leftJoin('branches', function ($join) use ($organizationId): void {
+                $join->on('branches.id', '=', 'payouts.branch_id')
+                    ->where('branches.organization_id', '=', $organizationId);
+            })
+            ->leftJoin('expense_groups as groups', function ($join) use ($organizationId): void {
+                $join->on('groups.id', '=', 'payouts.expense_group_id')
+                    ->where('groups.organization_id', '=', $organizationId);
+            })
+            ->leftJoin('payment_methods as methods', function ($join) use ($organizationId): void {
+                $join->on('methods.id', '=', 'payouts.payment_method_id')
+                    ->where('methods.organization_id', '=', $organizationId);
+            })
+            ->where('payouts.organization_id', $organizationId)
+            ->whereIn('payouts.branch_id', $branchIds)
+            ->where('payouts.service_laborer_id', $laborer->id)
+            ->whereDate('payouts.week_start', $weekStart->toDateString())
+            ->orderBy('payouts.paid_on')
+            ->orderBy('branches.branch_name')
+            ->orderBy('payouts.id')
+            ->get([
+                'payouts.id',
+                'payouts.branch_id',
+                'branches.branch_name',
+                'payouts.paid_on',
+                'payouts.amount',
+                'payouts.status',
+                'payouts.expense_id',
+                'payouts.payment_method_id',
+                'payouts.payment_method_name',
+                'groups.group_name as expense_group_name',
+                'methods.method_name as current_payment_method_name',
+            ])
+            ->map(fn ($payout): array => [
+                'id' => (int) $payout->id,
+                'branch_id' => (int) $payout->branch_id,
+                'branch_name' => (string) $payout->branch_name,
+                'paid_on' => Carbon::parse($payout->paid_on)->toDateString(),
+                'amount' => (float) $payout->amount,
+                'status' => (string) $payout->status,
+                'expense_id' => $payout->expense_id === null ? null : (int) $payout->expense_id,
+                'expense_group_name' => $payout->expense_group_name,
+                'payment_method_id' => (int) $payout->payment_method_id,
+                'payment_method_name' => $payout->payment_method_name ?: $payout->current_payment_method_name,
+            ]);
+
+        $earned = (float) $earnings->sum('amount');
+        $paid = (float) $payouts->where('status', 'paid')->sum('amount');
+        $pending = (float) $payouts->where('status', 'pending')->sum('amount');
+
+        return response()->json([
+            'scope' => $scope,
+            'week_start' => $weekStart->toDateString(),
+            'week_end' => $weekEnd->toDateString(),
+            'branch_id' => $scope === 'branch' ? $branchIds[0] : null,
+            'laborer' => [
+                'id' => (int) $laborer->id,
+                'full_name' => $laborer->full_name,
+                'phone' => $laborer->phone,
+                'is_active' => (bool) $laborer->is_active,
+            ],
+            'earnings' => $earnings,
+            'payouts' => $payouts,
+            'summary' => [
+                'earned_total' => round($earned, 2),
+                'paid_total' => round($paid, 2),
+                'pending_total' => round($pending, 2),
+                'outstanding_total' => round(max(0, $earned - $paid), 2),
+                'available_to_pay' => round(max(0, $earned - $paid - $pending), 2),
+            ],
+        ]);
+    }
+
+    public function storeEarning(Request $request, int $laborerId)
+    {
+        $this->ensureEnabled($request);
+        $data = $request->validate([
+            'branch_id' => ['nullable', 'integer', 'min:1'],
+            'work_date' => ['required', 'date_format:Y-m-d'],
+            'amount' => ['required', 'numeric', 'min:0.01', 'max:9999999999999.99'],
+            'description' => ['nullable', 'string', 'max:200'],
+        ]);
+        $organizationId = (int) $this->access->organizationId($request->user(), $request);
+        $branchId = $this->resolveBranchId($request, $data['branch_id'] ?? null);
+        $laborer = $this->laborerForBranch($organizationId, $laborerId, $branchId);
+        abort_if(! $laborer->is_active, 422, 'Inactive labourers cannot receive new earnings.');
+
+        $earning = ServiceLaborerEarning::create([
+            'organization_id' => $organizationId,
+            'branch_id' => $branchId,
+            'service_laborer_id' => $laborer->id,
+            'work_date' => $data['work_date'],
+            'amount' => round((float) $data['amount'], 2),
+            'description' => isset($data['description'])
+                ? (trim($data['description']) ?: null)
+                : null,
+            'recorded_by' => (int) $request->user()->id,
+        ]);
+
+        return response()->json(['data' => $earning], 201);
+    }
+
+    public function storePayout(Request $request, int $laborerId)
+    {
+        $this->ensureEnabled($request);
+        $data = $request->validate([
+            'branch_id' => ['nullable', 'integer', 'min:1'],
+            'week_start' => ['required', 'date_format:Y-m-d'],
+            'paid_on' => ['required', 'date_format:Y-m-d'],
+            'amount' => ['required', 'numeric', 'min:0.01', 'max:9999999999999.99'],
+            'expense_group_id' => ['required', 'integer', 'min:1'],
+            'payment_method_id' => ['required', 'integer', 'min:1'],
+        ]);
+        $weekStart = $this->weekStart($data['week_start']);
+        $organizationId = (int) $this->access->organizationId($request->user(), $request);
+        $branchId = $this->resolveBranchId($request, $data['branch_id'] ?? null);
+        $user = $request->user();
+        $laborer = $this->laborerForBranch($organizationId, $laborerId, $branchId);
+        $amount = round((float) $data['amount'], 2);
+        $expenseData = [
+            'branch_id' => $branchId,
+            'expense_group_id' => (int) $data['expense_group_id'],
+            'description' => sprintf(
+                'Casual labour payment for %s (week starting %s)',
+                $laborer->full_name,
+                $weekStart->toDateString(),
+            ),
+            'expense_amount' => $amount,
+            'expense_date' => $data['paid_on'],
+            'payment_method_id' => (int) $data['payment_method_id'],
+            'billable_status' => 1,
+        ];
+        $approval = app(ExpenseApprovalService::class);
+        $approval->validateCreateDataForUser($user, $expenseData);
+        $paymentMethodName = PaymentMethod::query()
+            ->where('organization_id', $organizationId)
+            ->forBranch($branchId)
+            ->whereKey((int) $data['payment_method_id'])
+            ->value('method_name');
+        abort_unless(
+            ExpenseGroup::query()
+                ->where('organization_id', $organizationId)
+                ->whereKey((int) $data['expense_group_id'])
+                ->exists(),
+            422,
+            'Select an active expense category for this organization.',
+        );
+        $requiresApproval = ! $approval->canApprove($user)
+            && ! $approval->autoApprovalEnabledForClient($request, $user);
+
+        $payout = DB::transaction(function () use (
+            $request,
+            $approval,
+            $data,
+            $expenseData,
+            $laborer,
+            $organizationId,
+            $branchId,
+            $weekStart,
+            $amount,
+            $paymentMethodName,
+            $requiresApproval,
+            $user,
+        ): ServiceLaborerPayout {
+            ServiceLaborer::query()
+                ->where('organization_id', $organizationId)
+                ->whereKey($laborer->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $earned = (float) DB::table('service_laborer_earnings')
+                ->where('organization_id', $organizationId)
+                ->where('branch_id', $branchId)
+                ->where('service_laborer_id', $laborer->id)
+                ->whereBetween('work_date', [
+                    $weekStart->toDateString(),
+                    $weekStart->copy()->addDays(6)->toDateString(),
+                ])
+                ->sum('amount');
+            $reserved = (float) DB::table('service_laborer_payouts')
+                ->where('organization_id', $organizationId)
+                ->where('branch_id', $branchId)
+                ->where('service_laborer_id', $laborer->id)
+                ->whereDate('week_start', $weekStart->toDateString())
+                ->whereIn('status', ['pending', 'paid'])
+                ->sum('amount');
+            if ($amount > $earned - $reserved + 0.0001) {
+                throw ValidationException::withMessages([
+                    'amount' => ['The payout cannot exceed the unpaid earnings for this labourer and week.'],
+                ]);
+            }
+
+            $actionRequestId = null;
+            $expenseId = null;
+            $status = 'paid';
+            if ($requiresApproval) {
+                $actionRequest = $approval->requestCreate($user, $expenseData);
+                $actionRequestId = (int) $actionRequest->id;
+                $status = 'pending';
+            } else {
+                $expense = Expense::create([
+                    ...$expenseData,
+                    'organization_id' => $organizationId,
+                    'recorded_by' => (int) $user->id,
+                ]);
+                app(ExpenseJournalService::class)->postIfEnabled(
+                    $expense,
+                    $user,
+                    $this->erp->gateForUser($user),
+                );
+                $expenseId = (int) $expense->id;
+            }
+
+            return ServiceLaborerPayout::create([
+                'organization_id' => $organizationId,
+                'branch_id' => $branchId,
+                'service_laborer_id' => $laborer->id,
+                'week_start' => $weekStart->toDateString(),
+                'paid_on' => $data['paid_on'],
+                'amount' => $amount,
+                'expense_group_id' => (int) $data['expense_group_id'],
+                'payment_method_id' => (int) $data['payment_method_id'],
+                'payment_method_name' => $paymentMethodName,
+                'expense_id' => $expenseId,
+                'action_request_id' => $actionRequestId,
+                'status' => $status,
+                'recorded_by' => (int) $user->id,
+            ]);
+        });
+
+        $statusCode = $payout->status === 'pending' ? 202 : 201;
+
+        return response()->json([
+            'message' => $payout->status === 'pending'
+                ? 'Weekly payout submitted for expense approval.'
+                : 'Weekly payout recorded and posted as an expense.',
+            'pending_approval' => $payout->status === 'pending',
+            'data' => $payout,
+        ], $statusCode);
+    }
+
+    public function storeWeeklyPayout(Request $request)
+    {
+        $this->ensureEnabled($request);
+        $data = $request->validate([
+            'scope' => ['sometimes', 'in:branch,organization'],
+            'branch_id' => ['nullable', 'integer', 'min:1', 'prohibited_if:scope,organization'],
+            'week_start' => ['required', 'date_format:Y-m-d'],
+            'paid_on' => ['required', 'date_format:Y-m-d'],
+            'expense_group_id' => ['required', 'integer', 'min:1'],
+            'payment_method_mode' => ['sometimes', 'in:shared,per_branch'],
+            'payment_method_id' => ['nullable', 'integer', 'min:1'],
+            'branch_payment_methods' => ['nullable', 'array', 'min:1'],
+            'branch_payment_methods.*.branch_id' => ['required', 'integer', 'min:1', 'distinct'],
+            'branch_payment_methods.*.payment_method_id' => ['required', 'integer', 'min:1'],
+        ]);
+        $weekStart = $this->weekStart($data['week_start']);
+        $organizationId = (int) $this->access->organizationId($request->user(), $request);
+        $scope = $data['scope'] ?? 'branch';
+        $paymentMethodMode = $scope === 'organization'
+            ? ($data['payment_method_mode'] ?? 'per_branch')
+            : 'branch';
+        $user = $request->user();
+        $expenseGroupId = (int) $data['expense_group_id'];
+        if ($scope === 'organization') {
+            $this->ensureOrganizationAdmin($request);
+            $branchRows = Branch::query()
+                ->where('organization_id', $organizationId)
+                ->where('is_active', true)
+                ->orderBy('id')
+                ->get(['id', 'branch_name']);
+            $branchIds = $branchRows->pluck('id')->map(fn ($id): int => (int) $id)->all();
+            if ($branchIds === []) {
+                throw ValidationException::withMessages([
+                    'scope' => ['There are no active branches in this organization.'],
+                ]);
+            }
+            if ($paymentMethodMode === 'shared') {
+                if (! empty($data['branch_payment_methods'])) {
+                    $paymentMethodIdsByBranch = collect($data['branch_payment_methods'])
+                        ->mapWithKeys(fn (array $row): array => [
+                            (int) $row['branch_id'] => (int) $row['payment_method_id'],
+                        ])
+                        ->all();
+                } elseif (! empty($data['payment_method_id'])) {
+                    $paymentMethodIdsByBranch = array_fill_keys(
+                        $branchIds,
+                        (int) $data['payment_method_id'],
+                    );
+                } else {
+                    throw ValidationException::withMessages([
+                        'payment_method_mode' => ['Select one payment method for all branches.'],
+                    ]);
+                }
+            } else {
+                if (empty($data['branch_payment_methods'])) {
+                    throw ValidationException::withMessages([
+                        'branch_payment_methods' => ['Select a payment method for each branch with unpaid wages.'],
+                    ]);
+                }
+                $paymentMethodIdsByBranch = collect($data['branch_payment_methods'])
+                    ->mapWithKeys(fn (array $row): array => [
+                        (int) $row['branch_id'] => (int) $row['payment_method_id'],
+                    ])
+                    ->all();
+            }
+            $mappedBranchIds = array_keys($paymentMethodIdsByBranch);
+            $validMappedBranchCount = Branch::query()
+                ->where('organization_id', $organizationId)
+                ->where('is_active', true)
+                ->whereIn('id', $mappedBranchIds)
+                ->count();
+            if ($validMappedBranchCount !== count($mappedBranchIds)) {
+                throw ValidationException::withMessages([
+                    'branch_payment_methods' => ['Choose active branches from this organization.'],
+                ]);
+            }
+            $branchNames = $branchRows->mapWithKeys(fn (Branch $branch): array => [
+                (int) $branch->id => (string) $branch->branch_name,
+            ])->all();
+        } else {
+            if (empty($data['payment_method_id'])) {
+                throw ValidationException::withMessages([
+                    'payment_method_id' => ['Select a payment method.'],
+                ]);
+            }
+            $branchId = $this->resolveBranchId($request, $data['branch_id'] ?? null);
+            $branch = Branch::query()->whereKey($branchId)->firstOrFail();
+            $branchIds = [$branchId];
+            $branchNames = [$branchId => (string) $branch->branch_name];
+            $paymentMethodIdsByBranch = [$branchId => (int) $data['payment_method_id']];
+        }
+
+        $approval = app(ExpenseApprovalService::class);
+        $paymentMethodNamesByBranch = [];
+        $sharedMethodName = null;
+        foreach ($paymentMethodIdsByBranch as $branchId => $paymentMethodId) {
+            $paymentMethod = PaymentMethod::query()
+                ->where('organization_id', $organizationId)
+                ->forBranch((int) $branchId)
+                ->whereKey((int) $paymentMethodId)
+                ->first();
+            if (! $paymentMethod) {
+                throw ValidationException::withMessages([
+                    ($paymentMethodMode === 'shared' ? 'payment_method_mode' : 'branch_payment_methods') => [
+                        sprintf('Select a payment method available at %s.', $branchNames[$branchId] ?? 'the selected branch'),
+                    ],
+                ]);
+            }
+            if ($paymentMethodMode === 'shared') {
+                $currentName = mb_strtolower(trim((string) $paymentMethod->method_name));
+                if ($sharedMethodName !== null && $sharedMethodName !== $currentName) {
+                    throw ValidationException::withMessages([
+                        'payment_method_mode' => ['Choose the same payment method for every branch.'],
+                    ]);
+                }
+                $sharedMethodName = $currentName;
+            }
+            $paymentMethodNamesByBranch[(int) $branchId] = (string) $paymentMethod->method_name;
+            $approval->validateCreateDataForUser($user, [
+                'branch_id' => (int) $branchId,
+                'expense_group_id' => $expenseGroupId,
+                'description' => sprintf(
+                    'Casual labour weekly payment (week starting %s)',
+                    $weekStart->toDateString(),
+                ),
+                'expense_amount' => 0.01,
+                'expense_date' => $data['paid_on'],
+                'payment_method_id' => (int) $paymentMethodId,
+                'billable_status' => 1,
+            ]);
+        }
+        abort_unless(
+            ExpenseGroup::query()
+                ->where('organization_id', $organizationId)
+                ->whereKey($expenseGroupId)
+                ->exists(),
+            422,
+            'Select an active expense category for this organization.',
+        );
+        $requiresApproval = ! $approval->canApprove($user)
+            && ! $approval->autoApprovalEnabledForClient($request, $user);
+
+        $payouts = DB::transaction(function () use (
+            $approval,
+            $data,
+            $expenseGroupId,
+            $organizationId,
+            $branchIds,
+            $branchNames,
+            $paymentMethodIdsByBranch,
+            $paymentMethodNamesByBranch,
+            $scope,
+            $weekStart,
+            $requiresApproval,
+            $user,
+        ) {
+            $weekEnd = $weekStart->copy()->addDays(6);
+            $earnedRows = DB::table('service_laborer_earnings')
+                ->where('organization_id', $organizationId)
+                ->whereIn('branch_id', $branchIds)
+                ->whereBetween('work_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+                ->select('branch_id', 'service_laborer_id')
+                ->selectRaw('SUM(amount) as total')
+                ->groupBy('branch_id', 'service_laborer_id')
+                ->get();
+            if ($earnedRows->isEmpty()) {
+                throw ValidationException::withMessages([
+                    'week_start' => ['There are no unpaid casual wages for this week.'],
+                ]);
+            }
+
+            $laborerIds = $earnedRows->pluck('service_laborer_id')->unique()->values();
+            $laborers = ServiceLaborer::query()
+                ->where('organization_id', $organizationId)
+                ->whereIn('id', $laborerIds)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+            $reservedPayouts = DB::table('service_laborer_payouts')
+                ->where('organization_id', $organizationId)
+                ->whereIn('branch_id', $branchIds)
+                ->whereDate('week_start', $weekStart->toDateString())
+                ->whereIn('service_laborer_id', $laborerIds)
+                ->whereIn('status', ['pending', 'paid'])
+                ->lockForUpdate()
+                ->get(['branch_id', 'service_laborer_id', 'amount'])
+                ->groupBy(fn ($payout): string => $payout->branch_id.':'.$payout->service_laborer_id)
+                ->map(fn ($payouts): float => (float) $payouts->sum('amount'));
+
+            $createdPayouts = collect();
+            foreach ($earnedRows as $earnedRow) {
+                $branchId = (int) $earnedRow->branch_id;
+                $laborerId = (int) $earnedRow->service_laborer_id;
+                $laborer = $laborers->get((int) $laborerId);
+                if (! $laborer) {
+                    throw ValidationException::withMessages([
+                        'week_start' => ['A labourer with earnings in this week could not be found.'],
+                    ]);
+                }
+
+                $reservationKey = $branchId.':'.$laborerId;
+                $amount = round(max(
+                    0,
+                    (float) $earnedRow->total - (float) ($reservedPayouts[$reservationKey] ?? 0),
+                ), 2);
+                if ($amount <= 0) {
+                    continue;
+                }
+                $paymentMethodId = $paymentMethodIdsByBranch[$branchId] ?? null;
+                if ($paymentMethodId === null) {
+                    throw ValidationException::withMessages([
+                        'branch_payment_methods' => [
+                            sprintf('Choose a payment method for %s.', $branchNames[$branchId] ?? 'each branch with unpaid wages'),
+                        ],
+                    ]);
+                }
+
+                $expenseData = [
+                    'branch_id' => $branchId,
+                    'expense_group_id' => $expenseGroupId,
+                    'description' => $scope === 'organization'
+                        ? sprintf(
+                            'Casual labour payment for %s at %s (week starting %s)',
+                            $laborer->full_name,
+                            $branchNames[$branchId],
+                            $weekStart->toDateString(),
+                        )
+                        : sprintf(
+                            'Casual labour payment for %s (week starting %s)',
+                            $laborer->full_name,
+                            $weekStart->toDateString(),
+                        ),
+                    'expense_amount' => $amount,
+                    'expense_date' => $data['paid_on'],
+                    'payment_method_id' => $paymentMethodId,
+                    'billable_status' => 1,
+                ];
+                $actionRequestId = null;
+                $expenseId = null;
+                $status = 'paid';
+                if ($requiresApproval) {
+                    $actionRequest = $approval->requestCreate($user, $expenseData);
+                    $actionRequestId = (int) $actionRequest->id;
+                    $status = 'pending';
+                } else {
+                    $expense = Expense::create([
+                        ...$expenseData,
+                        'organization_id' => $organizationId,
+                        'recorded_by' => (int) $user->id,
+                    ]);
+                    app(ExpenseJournalService::class)->postIfEnabled(
+                        $expense,
+                        $user,
+                        $this->erp->gateForUser($user),
+                    );
+                    $expenseId = (int) $expense->id;
+                }
+
+                $createdPayouts->push(ServiceLaborerPayout::create([
+                    'organization_id' => $organizationId,
+                    'branch_id' => $branchId,
+                    'service_laborer_id' => $laborer->id,
+                    'week_start' => $weekStart->toDateString(),
+                    'paid_on' => $data['paid_on'],
+                    'amount' => $amount,
+                    'expense_group_id' => $expenseGroupId,
+                    'payment_method_id' => $paymentMethodId,
+                    'payment_method_name' => $paymentMethodNamesByBranch[$branchId],
+                    'expense_id' => $expenseId,
+                    'action_request_id' => $actionRequestId,
+                    'status' => $status,
+                    'recorded_by' => (int) $user->id,
+                ]));
+            }
+
+            if ($createdPayouts->isEmpty()) {
+                throw ValidationException::withMessages([
+                    'week_start' => ['There are no unpaid casual wages for this week.'],
+                ]);
+            }
+
+            return $createdPayouts;
+        });
+
+        $pending = $payouts->contains(fn (ServiceLaborerPayout $payout): bool => $payout->status === 'pending');
+
+        return response()->json([
+            'message' => $scope === 'organization'
+                ? ($pending
+                    ? 'Organization-wide weekly payouts submitted for expense approval.'
+                    : 'Organization-wide weekly payouts recorded and posted as expenses.')
+                : ($pending
+                    ? 'Weekly payouts submitted for expense approval.'
+                    : 'Weekly payouts recorded and posted as expenses.'),
+            'pending_approval' => $pending,
+            'payment_method_mode' => $paymentMethodMode,
+            'summary' => [
+                'payout_count' => $payouts->count(),
+                'branch_count' => $payouts->pluck('branch_id')->unique()->count(),
+                'payout_total' => round((float) $payouts->sum('amount'), 2),
+                'pending_total' => round((float) $payouts->where('status', 'pending')->sum('amount'), 2),
+                'paid_total' => round((float) $payouts->where('status', 'paid')->sum('amount'), 2),
+            ],
+            'data' => $payouts->values(),
+        ], $pending ? 202 : 201);
+    }
+
+    private function ensureEnabled(Request $request): void
+    {
+        $gate = $this->erp->gateForUser($request->user());
+        abort_unless($gate->serviceSalesEnabled(), 403, 'Services and Labour is not enabled for this organization.');
+        abort_unless($gate->casualEarningsEnabled(), 403, 'Casual earnings are not enabled for this organization.');
+    }
+
+    private function resolveBranchId(Request $request, mixed $requestedBranchId): int
+    {
+        $organizationId = (int) $this->access->organizationId($request->user(), $request);
+        $userBranchId = $this->access->branchId($request->user());
+        $branchId = $userBranchId ?? (int) ($requestedBranchId ?? 0);
+        if ($branchId <= 0) {
+            throw ValidationException::withMessages([
+                'branch_id' => ['Select a branch to view or record labourer payments.'],
+            ]);
+        }
+        if ($userBranchId !== null && $requestedBranchId !== null && (int) $requestedBranchId !== $userBranchId) {
+            abort(403, 'You cannot view or record labourer payments for another branch.');
+        }
+
+        $branch = Branch::query()
+            ->where('organization_id', $organizationId)
+            ->where('is_active', true)
+            ->find($branchId);
+        abort_if($branch === null, 404, 'Branch not found.');
+        $this->access->assertBranchAccess($request->user(), $branchId);
+
+        return $branchId;
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function branchIdsForScope(
+        Request $request,
+        int $organizationId,
+        string $scope,
+        mixed $requestedBranchId,
+    ): array {
+        if ($scope !== 'organization') {
+            return [$this->resolveBranchId($request, $requestedBranchId)];
+        }
+
+        $this->ensureOrganizationAdmin($request);
+        $branchIds = Branch::query()
+            ->where('organization_id', $organizationId)
+            ->where('is_active', true)
+            ->orderBy('id')
+            ->pluck('id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+        if ($branchIds === []) {
+            throw ValidationException::withMessages([
+                'scope' => ['There are no active branches in this organization.'],
+            ]);
+        }
+
+        return $branchIds;
+    }
+
+    private function ensureOrganizationAdmin(Request $request): void
+    {
+        $user = $request->user();
+        abort_unless(
+            $user !== null && (bool) $user->is_admin && $this->access->isOrgWide($user),
+            403,
+            'Only an organization administrator can settle wages across the organization.',
+        );
+    }
+
+    private function laborersForBranch(int $organizationId, int $branchId)
+    {
+        return ServiceLaborer::query()
+            ->where('organization_id', $organizationId)
+            ->where(function ($scope) use ($organizationId, $branchId): void {
+                $scope->where('is_org_wide', true)
+                    ->orWhereHas('branches', function ($query) use ($organizationId, $branchId): void {
+                        $query->where('branches.organization_id', $organizationId)
+                            ->where('branches.id', $branchId)
+                            ->where('service_laborer_branches.organization_id', $organizationId);
+                    });
+            });
+    }
+
+    /**
+     * @param  list<int>  $branchIds
+     */
+    private function laborersForBranches(int $organizationId, array $branchIds)
+    {
+        return ServiceLaborer::query()
+            ->where('organization_id', $organizationId)
+            ->where(function ($scope) use ($organizationId, $branchIds): void {
+                $scope->where('is_org_wide', true)
+                    ->orWhereHas('branches', function ($query) use ($organizationId, $branchIds): void {
+                        $query->where('branches.organization_id', $organizationId)
+                            ->whereIn('branches.id', $branchIds)
+                            ->where('service_laborer_branches.organization_id', $organizationId);
+                    });
+            });
+    }
+
+    private function laborerForBranch(int $organizationId, int $laborerId, int $branchId): ServiceLaborer
+    {
+        return $this->laborersForBranch($organizationId, $branchId)
+            ->whereKey($laborerId)
+            ->firstOrFail();
+    }
+
+    private function laborerForWeeklyHistory(
+        int $organizationId,
+        int $laborerId,
+        int $branchId,
+        Carbon $weekStart,
+        Carbon $weekEnd,
+    ): ServiceLaborer {
+        $laborer = $this->laborersForBranch($organizationId, $branchId)
+            ->whereKey($laborerId)
+            ->first();
+        if ($laborer) {
+            return $laborer;
+        }
+
+        return ServiceLaborer::query()
+            ->where('organization_id', $organizationId)
+            ->whereKey($laborerId)
+            ->whereExists(function ($query) use ($organizationId, $branchId, $weekStart, $weekEnd): void {
+                $query->selectRaw('1')
+                    ->from('service_laborer_earnings')
+                    ->whereColumn('service_laborer_earnings.service_laborer_id', 'service_laborers.id')
+                    ->where('service_laborer_earnings.organization_id', $organizationId)
+                    ->where('service_laborer_earnings.branch_id', $branchId)
+                    ->whereBetween('service_laborer_earnings.work_date', [
+                        $weekStart->toDateString(),
+                        $weekEnd->toDateString(),
+                    ]);
+            })
+            ->firstOrFail();
+    }
+
+    private function weekStart(string $value): Carbon
+    {
+        $weekStart = Carbon::parse($value)->startOfDay();
+        if ($weekStart->dayOfWeekIso !== 1) {
+            throw ValidationException::withMessages([
+                'week_start' => ['Choose a Monday as the start of the week.'],
+            ]);
+        }
+
+        return $weekStart;
+    }
+
+    private function payoutTotals(
+        int $organizationId,
+        array $branchIds,
+        Carbon $weekStart,
+        string $status,
+    ) {
+        return DB::table('service_laborer_payouts')
+            ->where('organization_id', $organizationId)
+            ->whereIn('branch_id', $branchIds)
+            ->whereDate('week_start', $weekStart->toDateString())
+            ->where('status', $status)
+            ->select('service_laborer_id')
+            ->selectRaw('SUM(amount) as total')
+            ->groupBy('service_laborer_id')
+            ->pluck('total', 'service_laborer_id');
+    }
+
+    /**
+     * @param  list<int>  $branchIds
+     * @return \Illuminate\Support\Collection<int, mixed>
+     */
+    private function branchPayoutTotals(
+        int $organizationId,
+        array $branchIds,
+        Carbon $weekStart,
+        string $status,
+    ) {
+        return DB::table('service_laborer_payouts')
+            ->where('organization_id', $organizationId)
+            ->whereIn('branch_id', $branchIds)
+            ->whereDate('week_start', $weekStart->toDateString())
+            ->where('status', $status)
+            ->select('branch_id')
+            ->selectRaw('SUM(amount) as total')
+            ->groupBy('branch_id')
+            ->pluck('total', 'branch_id');
+    }
+}

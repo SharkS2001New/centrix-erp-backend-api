@@ -1855,6 +1855,8 @@ Route::prefix('v1')->group(function () {
                 ->middleware('erp.permission:customers.manage');
             Route::delete('customers/{customer}/shop-image', [CustomerController::class, 'deleteShopImage'])
                 ->middleware('erp.permission:customers.manage');
+            Route::post('customers/{customer}/discount', [CustomerController::class, 'applyBalanceDiscount'])
+                ->middleware('erp.permission:customers.manage');
             Route::apiResource('customers', CustomerController::class)
                 ->middlewareFor(['index', 'show'], ['erp.permission:customers.view'])
                 ->middlewareFor(['store', 'update', 'destroy'], ['erp.permission:customers.manage']);

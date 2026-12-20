@@ -294,6 +294,7 @@ return [
     'platform_controlled' => [
         'sales' => [
             'service_sales_enabled',
+            'casual_earnings_enabled',
             'show_checkout_on_create_order',
             'as_mobile_new_order_pending',
             'enable_mobile_orders',
@@ -600,6 +601,7 @@ return [
             'enable_product_mixtures' => false,
             'enable_retail_pricing' => false,
             'enable_retail_package_selling' => false,
+            'enable_sell_by_amount' => false,
             'allow_discounts' => true,
             'allow_edit_line_discount' => true,
             'allow_pos_edit_line_discount' => true,

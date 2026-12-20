@@ -2255,6 +2255,18 @@ class MobileSalesApiTest extends TestCase
             collect($repReportRows)->pluck('cashier_id')->map(fn ($id) => (int) $id)->unique()->values()->all(),
             'Mobile sales users must only receive their own Sales by User row.',
         );
+        $repReportOrders = $this->flushHeaders()->withToken($repToken)
+            ->getJson('/api/v1/reports/sales-by-user-orders?'.http_build_query([
+                'from_date' => $today,
+                'to_date' => $today,
+                'cashier_id' => $otherRep->id,
+                'per_page' => 50,
+            ]))
+            ->assertOk()
+            ->json('data');
+        $repReportOrderIds = collect($repReportOrders)->pluck('id')->map(fn ($id) => (int) $id);
+        $this->assertTrue($repReportOrderIds->contains($repSale->id));
+        $this->assertFalse($repReportOrderIds->contains($otherSale->id));
 
         $mobileUser = $this->makeMobileUser([
             'username' => 'mobile_overview_user_'.uniqid(),
@@ -2314,6 +2326,49 @@ class MobileSalesApiTest extends TestCase
             collect($managerReportRows)->pluck('cashier_id')->map(fn ($id) => (int) $id)->unique()->values()->all(),
             'Permissioned mobile managers must be able to filter Sales by User.',
         );
+
+        $reportOnlyUser = $this->makeMobileUser([
+            'username' => 'mobile_sales_by_user_report_only_'.uniqid(),
+            'assigned_route_id' => null,
+            'mobile_order_scope' => 'normal_only',
+        ]);
+        $this->grantRolePermissions($reportOnlyUser, ['reports.sales_by_user.view']);
+        $routeScope->syncAssignedRoutes($reportOnlyUser, []);
+        $reportOnlySale = $this->createMobileReportSale($template, $otherRep, 400);
+        $this->app['auth']->forgetGuards();
+        $reportOnlyToken = $this->flushHeaders()->loginMobile($reportOnlyUser);
+        $this->app['auth']->forgetGuards();
+
+        $reportOnlyReportRows = $this->flushHeaders()->withToken($reportOnlyToken)
+            ->getJson('/api/v1/reports/sales-by-user?'.http_build_query([
+                'from_date' => $today,
+                'to_date' => $today,
+                'per_page' => 50,
+            ]))
+            ->assertOk()
+            ->json('data');
+        $this->assertContains(
+            (int) $otherRep->id,
+            collect($reportOnlyReportRows)->pluck('cashier_id')->map(fn ($id) => (int) $id)->all(),
+        );
+
+        $reportOnlyRows = $this->flushHeaders()->withToken($reportOnlyToken)
+            ->getJson('/api/v1/reports/sales-by-user-orders?'.http_build_query([
+                'from_date' => $today,
+                'to_date' => $today,
+                'cashier_id' => $otherRep->id,
+                'per_page' => 50,
+            ]))
+            ->assertOk()
+            ->json('data');
+        $reportOnlyOrderIds = collect($reportOnlyRows)->pluck('id')->map(fn ($id) => (int) $id);
+        $this->assertTrue($reportOnlyOrderIds->contains($reportOnlySale->id));
+        $this->assertFalse($reportOnlyOrderIds->contains($repSale->id));
+
+        $this->flushHeaders()->withToken($reportOnlyToken)
+            ->getJson("/api/v1/reports/sales-by-user-orders/{$reportOnlySale->id}")
+            ->assertOk()
+            ->assertJsonPath('id', $reportOnlySale->id);
     }
 
     public function test_mobile_eod_and_cashier_lookup_support_permissioned_managers(): void
