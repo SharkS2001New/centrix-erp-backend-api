@@ -1386,11 +1386,28 @@ class MobileSalesApiTest extends TestCase
                 'route_id' => $routeId,
                 'phone_number' => '0711'.random_int(100000, 999999),
                 'town' => 'Nairobi',
+                'address' => '123 Spa Road',
             ])
             ->assertCreated()
             ->json();
 
         $this->assertNotEmpty($created['customer_num'] ?? null);
+        $this->assertSame('123 Spa Road', $created['address']);
+
+        $listed = collect(
+            $this->withToken($token)
+                ->getJson('/api/v1/mobile/customers')
+                ->assertOk()
+                ->json('data')
+        )->firstWhere('customer_num', $created['customer_num']);
+        $this->assertSame('123 Spa Road', $listed['address'] ?? null);
+
+        $this->withToken($token)
+            ->putJson('/api/v1/mobile/customers/'.$created['customer_num'], [
+                'address' => '456 New Spa Road',
+            ])
+            ->assertOk()
+            ->assertJsonPath('address', '456 New Spa Road');
 
         $this->withToken($token)
             ->postJson('/api/v1/mobile/customers', [

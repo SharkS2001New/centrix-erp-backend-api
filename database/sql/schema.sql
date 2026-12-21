@@ -491,6 +491,7 @@ CREATE TABLE customers (
     additional_phone  VARCHAR(45),
     email             VARCHAR(200)  NULL,
     town              VARCHAR(200),
+    address           TEXT          NULL,
     latitude          DECIMAL(10,7) NULL,
     longitude         DECIMAL(10,7) NULL,
     shop_image        VARCHAR(255)  NULL,

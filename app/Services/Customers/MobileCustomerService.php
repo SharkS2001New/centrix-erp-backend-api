@@ -244,6 +244,7 @@ class MobileCustomerService
             'additional_phone',
             'email',
             'town',
+            'address',
             'latitude',
             'longitude',
             'route_id',
@@ -266,7 +267,7 @@ class MobileCustomerService
             $payload['customer_name'] = trim((string) $payload['customer_name']);
         }
 
-        foreach (['phone_number', 'additional_phone', 'kra_pin', 'terms_of_payment', 'town', 'email'] as $field) {
+        foreach (['phone_number', 'additional_phone', 'kra_pin', 'terms_of_payment', 'town', 'address', 'email'] as $field) {
             if (! array_key_exists($field, $payload)) {
                 continue;
             }
