@@ -44,3 +44,24 @@ Date: 2026-12-21
 - The user's `kanairobiz` order (#11 / SO011) was not queried directly. This
   fixes the client-side mismatch when the API reports `payment_status=paid`;
   whether the API reports that value for the exact order remains unverified.
+
+## Web unpaid queue follow-up — 2026-12-21
+
+- The web unpaid page requests `/sales` with `filter[payment_status]=unpaid`.
+  The shared backend bucket filter treated every workflow `status=unpaid` row
+  as payment-unpaid and excluded it from Paid, even when both `sales.amount_paid`
+  and real `sale_payments` rows covered the order total.
+- Updated payment bucket filtering and summaries to treat a consistent full
+  recorded tender as Paid despite a stale Unpaid workflow stage. Rows with a
+  phantom `amount_paid` and no matching full tender remain in the Unpaid bucket;
+  workflow status itself is not changed.
+- Added a regression test for a fully paid KopoKopo sale remaining in the
+  workflow `unpaid` stage. It verifies removal from Unpaid, inclusion in Paid,
+  and the All Orders summary. The existing phantom-tender test still passes.
+- Verification: PHP syntax checks passed for all changed PHP files;
+  `SaleOrderListDateFilterTest` targeted cases passed (2 tests, 12 assertions).
+- `vendor/bin/pint --test` reported file-wide style fixers for the touched PHP
+  files; no auto-fix was applied to avoid unrelated formatting churn.
+- No production order was queried. If SO011 lacks a full `amount_paid` value or
+  matching `sale_payments` rows, the payment-recording path still needs
+  record-specific investigation.

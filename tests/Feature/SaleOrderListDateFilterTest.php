@@ -2,8 +2,10 @@
 
 namespace Tests\Feature;
 
+use App\Models\PaymentMethod;
 use App\Models\PlatformSubscription;
 use App\Models\Sale;
+use App\Models\SalePayment;
 use App\Models\User;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
@@ -975,5 +977,66 @@ class SaleOrderListDateFilterTest extends TestCase
         )->assertOk()->json('summary');
         $this->assertSame(1, (int) ($summary['unpaid'] ?? 0), 'All Orders KPI must count workflow-unpaid as unpaid');
         $this->assertSame(0, (int) ($summary['paid'] ?? 0));
+    }
+
+    public function test_full_recorded_custom_tender_moves_workflow_unpaid_sale_to_paid_bucket(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+
+        $method = PaymentMethod::query()->create([
+            'method_name' => 'KopoKopo',
+            'method_code' => 'KOPOKOPO',
+            'requires_reference' => false,
+            'is_active' => true,
+            'organization_id' => $admin->organization_id,
+        ]);
+        $orderNumber = random_int(993600000, 993699999);
+        $sale = Sale::query()->create([
+            'order_num' => $orderNumber,
+            'branch_id' => $admin->branch_id,
+            'organization_id' => $admin->organization_id,
+            'channel' => 'pos',
+            'cashier_id' => $admin->id,
+            'status' => 'unpaid',
+            'payment_status' => 'unpaid',
+            'payment_method_code' => 'KOPOKOPO',
+            'is_credit_sale' => 0,
+            'order_total' => 1000,
+            'amount_paid' => 1000,
+            'archived' => 0,
+        ]);
+        SalePayment::query()->create([
+            'sale_id' => $sale->id,
+            'payment_method_id' => $method->id,
+            'amount' => 1000,
+            'paid_at' => now(),
+        ]);
+
+        $unpaidIds = collect(
+            $this->getJson(
+                '/api/v1/sales?filter[payment_status]=unpaid&outstanding_balance=1&per_page=200',
+            )->assertOk()->json('data'),
+        )->pluck('id');
+        $this->assertFalse(
+            $unpaidIds->contains($sale->id),
+            'A workflow-unpaid order with a full recorded tender must not appear in Unpaid Orders.',
+        );
+
+        $paidIds = collect(
+            $this->getJson(
+                '/api/v1/sales?filter[payment_status]=paid&per_page=200',
+            )->assertOk()->json('data'),
+        )->pluck('id');
+        $this->assertTrue(
+            $paidIds->contains($sale->id),
+            'A full recorded custom tender must place the order in Paid Orders.',
+        );
+
+        $summary = $this->getJson(
+            "/api/v1/sales?q={$orderNumber}&per_page=50&date_field=placed",
+        )->assertOk()->json('summary');
+        $this->assertSame(0, (int) ($summary['unpaid'] ?? 0));
+        $this->assertSame(1, (int) ($summary['paid'] ?? 0));
     }
 }

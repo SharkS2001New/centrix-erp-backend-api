@@ -681,9 +681,10 @@ class SaleController extends BaseResourceController
         $unpaidSql = SalePaymentStatus::isUnpaidSql('sales.');
         $partialSql = SalePaymentStatus::isPartialSql('sales.');
         $paidSql = SalePaymentStatus::isPaidSql('sales.');
-        // Keep KPI cards aligned with Unpaid Orders: workflow-unpaid counts as unpaid.
-        $unpaidBucketSql = "(({$unpaidSql}) OR sales.status = 'unpaid')";
-        $paidBucketSql = "(({$paidSql}) AND sales.status != 'unpaid')";
+        $fullRecordedTenderSql = SalePaymentStatus::hasFullRecordedTenderSql('sales.');
+        // Keep phantom workflow-unpaid rows unpaid, but trust a consistent full tender.
+        $unpaidBucketSql = "((({$unpaidSql}) OR sales.status = 'unpaid') AND NOT {$fullRecordedTenderSql})";
+        $paidBucketSql = "((({$paidSql}) AND sales.status != 'unpaid') OR {$fullRecordedTenderSql})";
 
         $row = (clone $activeQuery)->cloneWithout(['columns', 'orders'])
             ->selectRaw("
@@ -723,12 +724,15 @@ class SaleController extends BaseResourceController
             $settlements = $invoiceService->settlementsBySaleId($ids);
             foreach ($ids as $saleId) {
                 $workflowStatus = strtolower(trim((string) ($statuses[$saleId] ?? '')));
-                // Match the Unpaid badge: workflow-unpaid is never a Paid KPI.
-                if ($workflowStatus === SalePaymentStatus::UNPAID) {
+                $settlement = $settlements[$saleId] ?? [];
+                if (
+                    $workflowStatus === SalePaymentStatus::UNPAID
+                    && ! ($settlement['has_full_recorded_tender'] ?? false)
+                ) {
                     $counts['unpaid']++;
                     continue;
                 }
-                $bucket = (string) (($settlements[$saleId] ?? [])['payment_status'] ?? SalePaymentStatus::UNPAID);
+                $bucket = (string) ($settlement['payment_status'] ?? SalePaymentStatus::UNPAID);
                 if ($bucket === SalePaymentStatus::PAID) {
                     $counts['paid']++;
                 } elseif ($bucket === SalePaymentStatus::PARTIAL) {
@@ -779,11 +783,15 @@ class SaleController extends BaseResourceController
             ->pluck('status', 'id');
         foreach ($saleIds as $saleId) {
             $workflowStatus = strtolower(trim((string) ($statuses[$saleId] ?? '')));
-            if ($workflowStatus === SalePaymentStatus::UNPAID) {
+            $settlement = $settlements[$saleId] ?? [];
+            if (
+                $workflowStatus === SalePaymentStatus::UNPAID
+                && ! ($settlement['has_full_recorded_tender'] ?? false)
+            ) {
                 $counts['unpaid']++;
                 continue;
             }
-            $bucket = (string) (($settlements[$saleId] ?? [])['payment_status'] ?? SalePaymentStatus::UNPAID);
+            $bucket = (string) ($settlement['payment_status'] ?? SalePaymentStatus::UNPAID);
             if ($bucket === SalePaymentStatus::PAID) {
                 $counts['paid']++;
             } elseif ($bucket === SalePaymentStatus::PARTIAL) {

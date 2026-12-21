@@ -460,7 +460,7 @@ class CustomerInvoiceService
      * Same paid / balance / payment bucket Accounting uses, keyed by sale id.
      *
      * @param  list<int>  $saleIds
-     * @return array<int, array{amount_paid: float, return_credit_total: float, balance_due: float, payment_status: string}>
+     * @return array<int, array{amount_paid: float, return_credit_total: float, balance_due: float, payment_status: string, has_full_recorded_tender: bool}>
      */
     public function settlementsBySaleId(array $saleIds): array
     {
@@ -512,6 +512,10 @@ class CustomerInvoiceService
                         ),
                         (float) $balances['amount_paid'] + (float) $balances['return_credit_total'],
                     ),
+                    'has_full_recorded_tender' => $tenders > SalePaymentStatus::EPSILON
+                        && $tenders + SalePaymentStatus::EPSILON >= (float) ($sale->order_total ?? 0)
+                        && (float) ($sale->amount_paid ?? 0) + SalePaymentStatus::EPSILON
+                            >= (float) ($sale->order_total ?? 0),
                 ];
                 continue;
             }
@@ -530,6 +534,9 @@ class CustomerInvoiceService
                     $total,
                     $cash + $credits,
                 ),
+                'has_full_recorded_tender' => $tenders > SalePaymentStatus::EPSILON
+                    && $tenders + SalePaymentStatus::EPSILON >= $total
+                    && (float) ($sale->amount_paid ?? 0) + SalePaymentStatus::EPSILON >= $total,
             ];
         }
 

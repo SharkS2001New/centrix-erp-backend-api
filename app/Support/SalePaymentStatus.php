@@ -125,19 +125,34 @@ class SalePaymentStatus
            ." AND COALESCE({$prefix}amount_paid, 0) + {$eps} < COALESCE({$prefix}order_total, 0))";
     }
 
+    /** SQL boolean: recorded tender rows and the current sale amount cover the total. */
+    public static function hasFullRecordedTenderSql(string $prefix = 'sales.'): string
+    {
+        $eps = self::EPSILON;
+        $tenders = 'sale_payment_status_full_tenders';
+
+        return "EXISTS (SELECT 1 FROM sale_payments AS {$tenders}"
+            ." WHERE {$tenders}.sale_id = {$prefix}id"
+            ." GROUP BY {$tenders}.sale_id"
+            ." HAVING SUM({$tenders}.amount) > {$eps}"
+            ." AND SUM({$tenders}.amount) + {$eps} >= COALESCE({$prefix}order_total, 0)"
+            ." AND COALESCE({$prefix}amount_paid, 0) + {$eps} >= COALESCE({$prefix}order_total, 0))";
+    }
+
     /**
      * Restrict a list query to unpaid / partial / paid using amount maths.
      * Also accepts legacy partially_paid filter value.
      *
-     * Unpaid also includes rows whose workflow status is still `unpaid` even when
-     * amount_paid / tenders were written incorrectly (mobile save-only phantoms).
-     * Those show an Unpaid badge on All Orders and must appear on Unpaid Orders.
+     * Workflow-unpaid rows with phantom amount_paid values and no full recorded
+     * tender stay on Unpaid Orders. A consistent full tender overrides that stale
+     * workflow status.
      *
      * @param  Builder<\Illuminate\Database\Eloquent\Model>|QueryBuilder  $query
      */
     public static function applyListFilter($query, string $paymentStatus): void
     {
         $bucket = self::normalizeLabel($paymentStatus);
+        $hasFullRecordedTender = self::hasFullRecordedTenderSql('sales.');
         $query->whereRaw(self::activeStatusSql('sales.'));
         // Cancelled / expired never belong on unpaid/partial collection queues.
         // Do not exclude workflow "completed"/"paid" — POS can leave those labels
@@ -153,15 +168,20 @@ class SalePaymentStatus
         }
 
         match ($bucket) {
-            self::PAID => $query
-                ->whereRaw(self::isPaidSql('sales.'))
-                // Workflow-unpaid rows belong on Unpaid Orders even with phantom tenders.
-                ->where('sales.status', '!=', self::UNPAID),
-            self::PARTIAL => $query->whereRaw(self::isPartialSql('sales.')),
-            default => $query->where(function ($sub) {
-                $sub->whereRaw(self::isUnpaidSql('sales.'))
-                    ->orWhere('sales.status', self::UNPAID);
+            self::PAID => $query->where(function ($paid) use ($hasFullRecordedTender): void {
+                $paid->where(function ($amountPaid): void {
+                    $amountPaid
+                        ->whereRaw(self::isPaidSql('sales.'))
+                        ->where('sales.status', '!=', self::UNPAID);
+                })->orWhereRaw($hasFullRecordedTender);
             }),
+            self::PARTIAL => $query->whereRaw(self::isPartialSql('sales.')),
+            default => $query
+                ->where(function ($sub): void {
+                    $sub->whereRaw(self::isUnpaidSql('sales.'))
+                        ->orWhere('sales.status', self::UNPAID);
+                })
+                ->whereRaw("NOT {$hasFullRecordedTender}"),
         };
     }
 }
