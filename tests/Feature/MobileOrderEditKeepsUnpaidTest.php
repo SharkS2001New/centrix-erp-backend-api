@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Http\Middleware\EnsureOrganizationLicenseActive;
+use App\Models\Customer;
 use App\Models\Product;
 use App\Models\Sale;
 use App\Models\TemporaryCart;
@@ -27,6 +28,67 @@ class MobileOrderEditKeepsUnpaidTest extends TestCase
         $this->user = User::where('username', 'admin')->firstOrFail();
         $this->productCode = Product::first()->product_code;
         Sanctum::actingAs($this->user);
+    }
+
+    public function test_same_day_mobile_append_works_without_service_sales_enabled(): void
+    {
+        $routeId = (int) \App\Models\RouteModel::query()->value('id');
+        $this->assertGreaterThan(0, $routeId, 'Seed route required for mobile checkout');
+
+        $organization = $this->user->organization()->firstOrFail();
+        $settings = is_array($organization->module_settings) ? $organization->module_settings : [];
+        $sales = is_array($settings['sales'] ?? null) ? $settings['sales'] : [];
+        $sales['append_same_day_customer_orders'] = true;
+        $sales['service_sales_enabled'] = false;
+        $settings['sales'] = $sales;
+        $organization->update(['module_settings' => $settings]);
+
+        $customerNum = random_int(520000000, 529999999);
+        Customer::query()->create([
+            'organization_id' => $this->user->organization_id,
+            'branch_id' => $this->user->branch_id,
+            'customer_num' => $customerNum,
+            'customer_name' => 'Same day append '.uniqid(),
+            'customer_type' => 'route',
+            'route_id' => $routeId,
+            'created_by' => $this->user->id,
+        ]);
+        $productCode = Product::query()->where('is_service', false)->value('product_code');
+        $this->assertNotEmpty($productCode, 'Seed non-service product required for checkout');
+
+        $firstCartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'mobile',
+            'branch_id' => $this->user->branch_id,
+        ])->assertCreated()->json('id');
+        $this->postJson("/api/v1/sales/carts/{$firstCartId}/lines", [
+            'product_code' => $productCode,
+            'quantity' => 1,
+        ])->assertCreated();
+        $firstSale = $this->postJson("/api/v1/sales/carts/{$firstCartId}/checkout", [
+            'customer_num' => $customerNum,
+            'save_only' => true,
+            'pay_now' => 0,
+        ])->assertCreated()->json();
+
+        $secondCartId = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'mobile',
+            'branch_id' => $this->user->branch_id,
+        ])->assertCreated()->json('id');
+        $this->postJson("/api/v1/sales/carts/{$secondCartId}/lines", [
+            'product_code' => $productCode,
+            'quantity' => 1,
+        ])->assertCreated();
+        $secondSale = $this->postJson("/api/v1/sales/carts/{$secondCartId}/checkout", [
+            'customer_num' => $customerNum,
+            'save_only' => true,
+            'pay_now' => 0,
+        ])->assertCreated()->json();
+
+        $this->assertSame((int) $firstSale['order_num'], (int) $secondSale['order_num']);
+        $this->assertSame(
+            2,
+            Sale::query()->findOrFail((int) $secondSale['id'])->items()->count(),
+        );
     }
 
     public function test_previous_order_edit_of_unpaid_mobile_sale_stays_unpaid(): void

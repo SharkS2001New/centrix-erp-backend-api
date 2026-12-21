@@ -74,6 +74,7 @@ return [
                 'products_card' => ['label' => 'Products card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'suppliers_card' => ['label' => 'Suppliers card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'orders_card' => ['label' => 'Orders card', 'actions' => ['view', 'create', 'edit', 'delete']],
+                'casual_payouts' => ['label' => 'Casual wage payouts', 'actions' => ['create']],
                 'queue_card' => ['label' => 'Queue card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'staff_card' => ['label' => 'Staff card', 'actions' => ['view', 'create', 'edit', 'delete']],
                 'staff_earnings_card' => ['label' => 'Daily staff earnings card', 'actions' => ['view']],

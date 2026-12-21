@@ -208,28 +208,38 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::delete('carts/{cartId}/lines/{lineRef}', [CartOperationsController::class, 'deleteLine']);
         Route::delete('carts/{cartId}/lines', [CartOperationsController::class, 'clear']);
         Route::get('customers/lookup', [CartOperationsController::class, 'lookupCustomers']);
-        Route::get('service-laborers', [ServiceLaborerController::class, 'index']);
-        Route::get('service-laborer-payments', [ServiceLaborerPaymentsController::class, 'index'])
-            ->middleware('erp.permission:sales.view|sales.create|centrix_as_mobile.orders_card.view|centrix_as_mobile.orders_card.create|centrix_as_mobile.app.access');
-        Route::post('service-laborer-payments/payouts', [ServiceLaborerPaymentsController::class, 'storeWeeklyPayout'])
-            ->middleware('erp.permission:accounting.manage|pos.till_management.create|pos.till_management.edit|sales.create|centrix_as_mobile.app.access');
-        Route::get('service-laborers/{laborerId}/payments', [ServiceLaborerPaymentsController::class, 'show'])
-            ->middleware('erp.permission:sales.view|sales.create|centrix_as_mobile.orders_card.view|centrix_as_mobile.orders_card.create|centrix_as_mobile.app.access');
-        Route::post('service-laborers/{laborerId}/earnings', [ServiceLaborerPaymentsController::class, 'storeEarning'])
-            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create|centrix_as_mobile.app.access');
-        Route::post('service-laborers/{laborerId}/payouts', [ServiceLaborerPaymentsController::class, 'storePayout'])
-            ->middleware('erp.permission:accounting.manage|pos.till_management.create|pos.till_management.edit|sales.create|centrix_as_mobile.app.access');
-        Route::post('service-laborers', [ServiceLaborerController::class, 'store'])
-            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create');
-        Route::patch('service-laborers/{laborerId}', [ServiceLaborerController::class, 'update'])
-            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create');
-        Route::delete('service-laborers/{laborerId}', [ServiceLaborerController::class, 'destroy'])
-            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create');
         Route::get('orders/same-day-for-customer', [CartOperationsController::class, 'sameDayForCustomer']);
         Route::get('loyalty-cards/lookup', [CartOperationsController::class, 'lookupLoyaltyCard']);
         Route::post('carts/{cartId}/loyalty', [CartOperationsController::class, 'attachLoyaltyCard']);
         Route::post('carts/{cartId}/payment/voucher', [CartOperationsController::class, 'applyVoucherPayment']);
         Route::post('carts/{cartId}/payment/points', [CartOperationsController::class, 'applyPointsPayment']);
+    });
+
+    Route::prefix('sales')->group(function () {
+        Route::get('service-laborers', [ServiceLaborerController::class, 'index'])
+            ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.orders_card.create');
+        Route::get('service-laborer-payments', [ServiceLaborerPaymentsController::class, 'index'])
+            ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.orders_card.create')
+            ->middleware('erp.permission:sales.view|sales.create|centrix_as_mobile.orders_card.view|centrix_as_mobile.orders_card.create|centrix_as_mobile.app.access');
+        Route::get('service-laborers/{laborerId}/payments', [ServiceLaborerPaymentsController::class, 'show'])
+            ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.orders_card.create')
+            ->middleware('erp.permission:sales.view|sales.create|centrix_as_mobile.orders_card.view|centrix_as_mobile.orders_card.create|centrix_as_mobile.app.access');
+        Route::post('service-laborers/{laborerId}/earnings', [ServiceLaborerPaymentsController::class, 'storeEarning'])
+            ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.orders_card.create')
+            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create|centrix_as_mobile.app.access');
+        Route::post('service-laborers', [ServiceLaborerController::class, 'store'])
+            ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.orders_card.create')
+            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create');
+        Route::patch('service-laborers/{laborerId}', [ServiceLaborerController::class, 'update'])
+            ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.orders_card.create')
+            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create');
+        Route::delete('service-laborers/{laborerId}', [ServiceLaborerController::class, 'destroy'])
+            ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.orders_card.create')
+            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create');
+        Route::post('service-laborer-payments/payouts', [ServiceLaborerPaymentsController::class, 'storeWeeklyPayout'])
+            ->middleware('erp.permission:admin.manage|accounting.manage|centrix_as_mobile.casual_payouts.create');
+        Route::post('service-laborers/{laborerId}/payouts', [ServiceLaborerPaymentsController::class, 'storePayout'])
+            ->middleware('erp.permission:admin.manage|accounting.manage|centrix_as_mobile.casual_payouts.create');
         Route::patch('carts/{cartId}/payment/extras', [CartOperationsController::class, 'updateCartPaymentExtras']);
         Route::post('carts/{cartId}/payment/mpesa/stk-push', [MpesaPaymentController::class, 'stkPush']);
         Route::get('carts/{cartId}/payment/mpesa/status', [MpesaPaymentController::class, 'paymentStatus']);

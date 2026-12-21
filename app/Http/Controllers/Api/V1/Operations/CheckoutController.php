@@ -1438,13 +1438,15 @@ class CheckoutController extends Controller
                 if ($snapshottedName === '') {
                     $snapshottedName = $code;
                 }
-                $serviceLaborerId = $line->service_laborer_id !== null
+                $serviceLaborerId = ($line->service_laborer_id ?? null) !== null
                     ? (int) $line->service_laborer_id
                     : null;
-                $legacyServiceLaborerId = $line->service_laborer_employee_id !== null
+                $legacyServiceLaborerId = ($line->service_laborer_employee_id ?? null) !== null
                     ? (int) $line->service_laborer_employee_id
                     : null;
                 $serviceLaborerName = null;
+                $serviceComponentsUsed = $line->service_components_used ?? null;
+                $serviceExpenses = $line->service_expenses ?? null;
                 if ($product?->is_service) {
                     if (! $gate->serviceSalesEnabled()) {
                         throw ValidationException::withMessages([
@@ -1536,11 +1538,11 @@ class CheckoutController extends Controller
                     'service_laborer_employee_id' => $legacyServiceLaborerId,
                     'service_laborer_id' => $serviceLaborerId,
                     'service_laborer_name' => $serviceLaborerName,
-                    'service_components_used' => $line->service_components_used !== null
-                        ? json_encode($line->service_components_used, JSON_THROW_ON_ERROR)
+                    'service_components_used' => $serviceComponentsUsed !== null
+                        ? json_encode($serviceComponentsUsed, JSON_THROW_ON_ERROR)
                         : null,
-                    'service_expenses' => $line->service_expenses !== null
-                        ? json_encode($line->service_expenses, JSON_THROW_ON_ERROR)
+                    'service_expenses' => $serviceExpenses !== null
+                        ? json_encode($serviceExpenses, JSON_THROW_ON_ERROR)
                         : null,
                 ];
             }

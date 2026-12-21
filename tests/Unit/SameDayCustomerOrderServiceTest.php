@@ -32,6 +32,49 @@ class SameDayCustomerOrderServiceTest extends TestCase
         $this->assertNull($line->mixture_group_label);
         $this->assertNull($line->serial_unit_id);
         $this->assertNull($line->retail_measure_level);
+        $this->assertNull($line->service_laborer_employee_id);
+        $this->assertNull($line->service_laborer_id);
+        $this->assertNull($line->service_laborer_name);
+        $this->assertNull($line->service_components_used);
+        $this->assertNull($line->service_expenses);
+    }
+
+    public function test_prior_sale_checkout_lines_preserve_optional_service_fields(): void
+    {
+        $item = new SaleItem([
+            'product_code' => 'SERVICE',
+            'quantity' => 1,
+            'uom' => 'each',
+            'selling_price' => 100,
+            'amount' => 100,
+            'service_laborer_employee_id' => 24,
+            'service_laborer_id' => 35,
+            'service_laborer_name' => 'James',
+            'service_components_used' => [
+                ['product_code' => 'SHAMPOO', 'quantity' => 1],
+            ],
+            'service_expenses' => [
+                ['description' => 'Materials', 'amount' => 10],
+            ],
+        ]);
+        $sale = new Sale;
+        $sale->setRelation('items', collect([$item]));
+
+        $line = app(SameDayCustomerOrderService::class)
+            ->priorItemsAsCheckoutLines($sale)
+            ->sole();
+
+        $this->assertSame(24, $line->service_laborer_employee_id);
+        $this->assertSame(35, $line->service_laborer_id);
+        $this->assertSame('James', $line->service_laborer_name);
+        $this->assertSame(
+            [['product_code' => 'SHAMPOO', 'quantity' => 1]],
+            $line->service_components_used,
+        );
+        $this->assertSame(
+            [['description' => 'Materials', 'amount' => 10]],
+            $line->service_expenses,
+        );
     }
 
     public function test_prior_sale_checkout_lines_preserve_retail_measure_level(): void

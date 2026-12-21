@@ -423,6 +423,18 @@ class ServiceLaborerPaymentsTest extends TestCase
             ->assertForbidden();
     }
 
+    public function test_non_admin_needs_casual_payout_permission_to_pay_wages(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::query()->findOrFail($admin->organization_id);
+        $this->enableServiceSales($organization);
+        $requester = $this->createExpenseRequester($admin);
+        Sanctum::actingAs($requester);
+
+        $this->postJson('/api/v1/sales/service-laborer-payments/payouts', [])
+            ->assertForbidden();
+    }
+
     public function test_pending_weekly_payout_changes_status_only_after_expense_approval(): void
     {
         $admin = User::where('username', 'admin')->firstOrFail();
@@ -446,7 +458,7 @@ class ServiceLaborerPaymentsTest extends TestCase
             ->where('organization_id', $admin->organization_id)
             ->forBranch($branchId)
             ->value('id');
-        $requester = $this->createExpenseRequester($admin);
+        $requester = $this->createExpenseRequester($admin, canPayCasuals: true);
         Sanctum::actingAs($requester);
 
         $response = $this->postJson(
@@ -536,7 +548,7 @@ class ServiceLaborerPaymentsTest extends TestCase
             ->where('organization_id', $admin->organization_id)
             ->forBranch($branchId)
             ->value('id');
-        $requester = $this->createExpenseRequester($admin);
+        $requester = $this->createExpenseRequester($admin, canPayCasuals: true);
         Sanctum::actingAs($requester);
 
         $response = $this->postJson('/api/v1/sales/service-laborer-payments/payouts', [
@@ -706,19 +718,26 @@ class ServiceLaborerPaymentsTest extends TestCase
         return $laborer;
     }
 
-    private function createExpenseRequester(User $admin): User
+    private function createExpenseRequester(
+        User $admin,
+        bool $canPayCasuals = false,
+    ): User
     {
         PermissionMatrixService::ensure();
+        $permissionCodes = [
+            'centrix_as_mobile.app.access',
+            'centrix_as_mobile.orders_card.create',
+        ];
+        if ($canPayCasuals) {
+            $permissionCodes[] = 'centrix_as_mobile.casual_payouts.create';
+        }
         $role = Role::query()->create([
             'role_name' => 'Casual Expense Requester '.uniqid(),
             'scope' => 'org',
             'is_active' => true,
         ]);
         $permissionIds = DB::table('permissions')
-            ->whereIn('permission_code', [
-                'centrix_as_mobile.app.access',
-                'centrix_as_mobile.orders_card.create',
-            ])
+            ->whereIn('permission_code', $permissionCodes)
             ->pluck('id')
             ->all();
         DB::table('role_permissions')->insert(array_map(

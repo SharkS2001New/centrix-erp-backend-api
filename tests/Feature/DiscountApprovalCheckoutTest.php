@@ -695,6 +695,74 @@ class DiscountApprovalCheckoutTest extends TestCase
         ]);
     }
 
+    public function test_mobile_pos_order_discount_requires_approval_for_non_approver(): void
+    {
+        $this->enableDiscountApproval();
+        $staff = $this->mobileSalesRepUser();
+        $permissions = app(\App\Services\Auth\UserPermissionService::class);
+        $this->assertFalse($permissions->canGiveDiscountDirectly($staff));
+        $this->assertFalse($permissions->canApproveDiscountRequests($staff));
+        Sanctum::actingAs($staff);
+
+        $product = Product::query()->firstOrFail();
+        $cartPayload = [
+            'channel' => 'pos',
+            'order_source' => 'mobile',
+            'branch_id' => $staff->branch_id,
+        ];
+        if ($routeId = $this->demoRouteId($staff)) {
+            $cartPayload['route_id'] = $routeId;
+        }
+        $cart = $this->postJson('/api/v1/sales/carts', $cartPayload)
+            ->assertCreated()
+            ->json();
+
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/lines", [
+            'product_code' => $product->product_code,
+            'quantity' => 1,
+        ])->assertCreated();
+
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/discount-requests", [
+            'scope' => 'order',
+            'discount_amount' => 10,
+            'defer_approval' => true,
+        ])->assertOk()
+            ->assertJsonPath('applied', true)
+            ->assertJsonPath('deferred_approval', true);
+
+        $this->assertDatabaseMissing('action_requests', [
+            'reference_type' => 'temporary_cart',
+            'reference_id' => $cart['id'],
+            'status' => 'pending',
+        ]);
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$cart['id']}/checkout", [
+            'save_only' => true,
+            'deduct_stock' => false,
+            'submit_kra' => false,
+            'pay_now' => 0,
+            'amount_tendered' => 0,
+            'till_amount_due' => 0,
+            'sales_workspace' => 'centrix_as_mobile',
+            'discount_approval_reason' => 'Customer loyalty discount',
+        ])->assertCreated()
+            ->assertJsonPath('status', 'pending_approval')
+            ->json();
+
+        $this->assertDatabaseHas('sales', [
+            'id' => $sale['id'],
+            'status' => 'pending_approval',
+            'order_discount' => 10,
+        ]);
+        $this->assertDatabaseHas('action_requests', [
+            'type' => 'discount',
+            'reference_type' => 'sale',
+            'reference_id' => $sale['id'],
+            'status' => 'pending',
+            'reason' => 'Customer loyalty discount',
+        ]);
+    }
+
     public function test_cancelling_pending_approval_order_withdraws_discount_request_and_notifications(): void
     {
         $this->enableDiscountApproval();

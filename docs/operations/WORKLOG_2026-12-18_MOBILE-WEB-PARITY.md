@@ -541,3 +541,39 @@ counts alone.
   analyzing `erp_api.dart` also reports four pre-existing warnings in
   unrelated lines. PHP syntax and all diff checks passed.
 - No commit or push.
+
+## Follow-up — optional labourer checkout fields (2026-12-21)
+
+- The checkout alert at `CheckoutController.php:1441` came from the same-day
+  mobile append path: `SameDayCustomerOrderService::priorItemsAsCheckoutLines`
+  builds `stdClass` lines but omitted optional service/labourer fields. Checkout
+  dereferenced those fields as mandatory, so standard non-service mobile orders
+  could fail when an earlier order was appended.
+- Synthetic checkout lines now carry through labourer attribution, service
+  components, and service expenses. Checkout also treats these properties as
+  optional, so ordinary orders remain independent of the Service Sales feature.
+- Added unit coverage for absent and preserved service fields, plus a feature
+  test for same-day mobile append with `service_sales_enabled=false`.
+- Validation passed: 2 unit tests (14 assertions), the non-service mobile
+  append feature test (10 assertions), and the enabled service-labourer checkout
+  feature test (15 assertions). PHP lint and `git diff --check` passed.
+- `vendor/bin/pint --test` reports file-wide style fixers for the controller
+  and feature test; no auto-format was run to avoid unrelated formatting churn.
+- No production database was queried; no commit or push.
+
+## Follow-up — POS discounts require approval for non-approvers (2026-12-21)
+
+- Traced the mobile POS path: when mobile discount approval is enabled and a
+  user lacks `sales.discounts.give`, a non-zero discount prompts for a reason.
+  `ErpApi.checkoutPos` creates the cart without applying the order discount,
+  submits the discount as deferred, then checks out with `save_only`, no tender,
+  stock deduction disabled, and the approval reason.
+- Added a Flutter API regression proving that request sequence and pending
+  checkout response. Added a backend feature test using a POS/mobile cart and a
+  role without direct discount or approval permission; it confirms the deferred
+  discount creates no cart approval request, then checkout creates a
+  `pending_approval` sale and pending action request with the supplied reason.
+- Verification passed: the focused Flutter test (1 test), backend feature test
+  (1 test, 13 assertions), Dart analysis, PHP syntax check, and diff checks.
+  Backend test ran with `DB_DATABASE=pos_erp_test`; no production database was
+  used. No commit or push.

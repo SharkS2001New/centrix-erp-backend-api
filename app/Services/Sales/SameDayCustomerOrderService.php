@@ -137,6 +137,11 @@ class SameDayCustomerOrderService
                 'mixture_group_id' => $item->mixture_group_id ?? null,
                 'mixture_group_label' => $item->mixture_group_label ?? null,
                 'serial_unit_id' => $item->serial_unit_id ?? null,
+                'service_laborer_employee_id' => $item->service_laborer_employee_id ?? null,
+                'service_laborer_id' => $item->service_laborer_id ?? null,
+                'service_laborer_name' => $item->service_laborer_name ?? null,
+                'service_components_used' => $item->service_components_used ?? null,
+                'service_expenses' => $item->service_expenses ?? null,
             ];
         })->values();
     }
