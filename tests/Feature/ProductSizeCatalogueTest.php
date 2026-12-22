@@ -451,6 +451,77 @@ class ProductSizeCatalogueTest extends TestCase
         ]);
     }
 
+    public function test_single_product_create_accepts_an_optional_size(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureActiveSubscription($admin);
+        $this->enableStyleSize($admin);
+        Sanctum::actingAs($admin);
+
+        $unsizedCode = 'SINGLE-NOSIZE-'.strtoupper(substr(uniqid(), -6));
+        $this->postJson('/api/v1/products', [
+            'product_code' => $unsizedCode,
+            'product_name' => 'Plain tote',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 150,
+            'vat_id' => 1,
+            'catalog_scope' => 'branch',
+            'branch_id' => (int) $admin->branch_id,
+        ])->assertCreated()
+            ->assertJsonPath('size_label', null)
+            ->assertJsonPath('style_code', null);
+
+        $sizedCode = 'SINGLE-SIZE-'.strtoupper(substr(uniqid(), -6));
+        $this->postJson('/api/v1/products', [
+            'product_code' => $sizedCode,
+            'product_name' => 'Bathrobe',
+            'size_label' => 'Adult',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 800,
+            'vat_id' => 1,
+            'catalog_scope' => 'branch',
+            'branch_id' => (int) $admin->branch_id,
+        ])->assertCreated()
+            ->assertJsonPath('size_label', 'Adult')
+            ->assertJsonPath('style_code', $sizedCode);
+
+        $this->assertDatabaseHas('products', [
+            'product_code' => $sizedCode,
+            'product_name' => 'Bathrobe',
+            'size_label' => 'Adult',
+            'style_code' => $sizedCode,
+        ]);
+
+        $secondCode = 'SINGLE-SIZE2-'.strtoupper(substr(uniqid(), -6));
+        $this->postJson('/api/v1/products', [
+            'product_code' => $secondCode,
+            'product_name' => 'Bathrobe',
+            'size_label' => 'Kids',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 800,
+            'vat_id' => 1,
+            'catalog_scope' => 'branch',
+            'branch_id' => (int) $admin->branch_id,
+        ])->assertCreated()
+            ->assertJsonPath('size_label', 'Kids')
+            ->assertJsonPath('style_code', $sizedCode);
+
+        $this->postJson('/api/v1/products', [
+            'product_code' => 'SINGLE-DUP-'.strtoupper(substr(uniqid(), -6)),
+            'product_name' => 'Bathrobe',
+            'size_label' => 'Adult',
+            'subcategory_id' => 1,
+            'unit_id' => 1,
+            'unit_price' => 800,
+            'vat_id' => 1,
+            'catalog_scope' => 'branch',
+            'branch_id' => (int) $admin->branch_id,
+        ])->assertUnprocessable()->assertJsonValidationErrors(['size_label']);
+    }
+
     private function createStyleProduct(
         User $user,
         string $productCode,

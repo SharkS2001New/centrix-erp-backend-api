@@ -517,6 +517,113 @@ class ProductStyleCatalogueService
         return strtoupper($styleCode).'-'.$sizePart;
     }
 
+    /**
+     * Optional size on a single-product create/update.
+     * Empty size keeps the current unsized product behaviour.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    public function applyOptionalSizeOnProductWrite(
+        Organization $org,
+        User $user,
+        array $data,
+        ?Product $existing = null,
+    ): array {
+        if (! array_key_exists('size_label', $data) && ! array_key_exists('style_code', $data)) {
+            return $data;
+        }
+
+        $requestedSize = array_key_exists('size_label', $data)
+            ? trim((string) $data['size_label'])
+            : trim((string) ($existing?->size_label ?? ''));
+        $existingSize = trim((string) ($existing?->size_label ?? ''));
+        $existingStyle = strtoupper(trim((string) ($existing?->style_code ?? '')));
+
+        if ($requestedSize === '') {
+            // Empty size never clears an existing size SKU; omit the keys so
+            // partial updates and unsized creates keep current behaviour.
+            unset($data['size_label'], $data['style_code']);
+
+            return $data;
+        }
+
+        if (mb_strlen($requestedSize) > 40) {
+            throw ValidationException::withMessages([
+                'size_label' => ['Size must be at most 40 characters.'],
+            ]);
+        }
+        if (preg_replace('/[^A-Za-z0-9]+/', '', $requestedSize) === '') {
+            throw ValidationException::withMessages([
+                'size_label' => ['Enter a size containing at least one letter or number.'],
+            ]);
+        }
+
+        if ($existingSize !== '' && strtoupper($existingSize) !== strtoupper($requestedSize)) {
+            throw ValidationException::withMessages([
+                'size_label' => ['This product already has a size. Add or change sizes from the style catalogue.'],
+            ]);
+        }
+
+        $data['size_label'] = $existingSize !== '' ? $existingSize : $requestedSize;
+
+        if (! $this->isStyleSizeMode($org)) {
+            return $data;
+        }
+
+        $this->ensureSizeOptions($org, [$data['size_label']], $user);
+
+        $productName = trim((string) ($data['product_name'] ?? $existing?->product_name ?? ''));
+        $productCode = trim((string) ($data['product_code'] ?? $existing?->product_code ?? ''));
+        $branchId = isset($data['branch_id'])
+            ? (int) $data['branch_id']
+            : ($existing?->branch_id !== null ? (int) $existing->branch_id : null);
+
+        $styleCode = $existingStyle;
+        if ($styleCode === '') {
+            $styleCode = strtoupper(trim((string) ($data['style_code'] ?? '')));
+        }
+        if ($styleCode === '' && $productName !== '') {
+            $matchedStyle = Product::query()
+                ->where('organization_id', $org->id)
+                ->whereRaw('LOWER(TRIM(product_name)) = ?', [mb_strtolower($productName)])
+                ->whereNotNull('style_code')
+                ->where('style_code', '!=', '')
+                ->when($branchId, function ($query) use ($branchId) {
+                    $query->where(function ($inner) use ($branchId) {
+                        $inner->whereNull('branch_id')->orWhere('branch_id', $branchId);
+                    });
+                })
+                ->orderBy('product_code')
+                ->value('style_code');
+            $styleCode = strtoupper(trim((string) $matchedStyle));
+        }
+        if ($styleCode === '') {
+            $styleCode = $this->resolveStyleCode($org, $productCode !== '' ? $productCode : null, $productName, null);
+        } else {
+            $styleCode = preg_replace('/[^A-Z0-9\-_]/', '', $styleCode) ?: $this->generateStyleCode($org, $productName, $productCode);
+        }
+        if (strlen($styleCode) > 80) {
+            $styleCode = $this->generateStyleCode($org, $productName, $productCode);
+        }
+
+        $duplicate = Product::query()
+            ->where('organization_id', $org->id)
+            ->where('style_code', $styleCode)
+            ->whereRaw('UPPER(TRIM(size_label)) = ?', [strtoupper($data['size_label'])])
+            ->when($existing, fn ($query) => $query->where('product_code', '!=', $existing->product_code))
+            ->exists();
+        if ($duplicate) {
+            throw ValidationException::withMessages([
+                'size_label' => ['This size already exists for the selected product.'],
+            ]);
+        }
+
+        $data['style_code'] = $styleCode;
+
+        return $data;
+    }
+
     public function createSizeSku(
         Organization $org,
         User $user,

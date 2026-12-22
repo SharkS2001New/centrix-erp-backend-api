@@ -132,3 +132,15 @@ Real gaps found and addressed (additive):
 - A separate existing-import regression run could not initialize because
   `pos_erp_test.migrations` was missing while another backend test suite was
   active; it failed before assertions, so no rerun was attempted.
+
+## Follow-up 2026-12-22 — optional size on single product create
+
+- Style & size orgs can now add a size when creating a single product. Size
+  stays optional: a blank size still creates an unsized product, matching the
+  previous single-product path.
+- When a size is supplied, `POST/PUT /products` assigns `style_code` (reusing
+  an existing style with the same product name and branch when one exists) and
+  stores `size_label`, so the product groups with other sizes and **Add Size**
+  still works. Duplicate size on that style is rejected.
+- Existing clients that omit `size_label` are unchanged. Empty size on update
+  does not clear an existing size SKU.

@@ -14,6 +14,7 @@ use App\Services\Auth\UserPermissionService;
 use App\Services\Catalog\CatalogPricingBroadcastService;
 use App\Services\Catalog\ProductCatalogScopeService;
 use App\Services\Catalog\ProductAttributeService;
+use App\Services\Catalog\ProductStyleCatalogueService;
 use App\Services\Erp\ErpContext;
 use App\Services\Erp\IndustryRegistry;
 use App\Services\Inventory\BranchStockService;
@@ -50,6 +51,7 @@ class ProductController extends BaseResourceController
         protected ErpContext $erp,
         protected SalesRepStockAllocationService $repStock,
         protected ProductAttributeService $productAttributes,
+        protected ProductStyleCatalogueService $styles,
     ) {}
 
     protected function modelClass(): string
@@ -1012,6 +1014,8 @@ class ProductController extends BaseResourceController
         $rules['opening_stock.batch_no'] = 'prohibited';
         $rules['opening_stock.expiry_date'] = 'prohibited';
         $rules['shelf_location'] = 'nullable|string|max:50';
+        $rules['size_label'] = 'nullable|string|max:40';
+        $rules['style_code'] = 'nullable|string|max:80';
         if ($request->boolean('is_service') && $request->input('opening_stock') !== null) {
             throw ValidationException::withMessages([
                 'opening_stock' => ['Services cannot have opening stock.'],
@@ -1096,6 +1100,10 @@ class ProductController extends BaseResourceController
         if ($request->user()) {
             $data['created_by'] = $request->user()->id;
             $data = $this->catalogScope->normalizeWriteData($request->user(), $data, request: $request);
+            $organization = Organization::query()->find($request->user()->organization_id);
+            if ($organization) {
+                $data = $this->styles->applyOptionalSizeOnProductWrite($organization, $request->user(), $data);
+            }
         }
         if (array_key_exists('extra_attributes', $data)
             && ! $this->productAttributes->clientSupportsProductAttributes($request)) {
@@ -1239,6 +1247,8 @@ class ProductController extends BaseResourceController
         $rules['sell_by_amount_quantity'] = 'sometimes|nullable|numeric|min:0.0001';
         $rules['sell_by_amount_price'] = 'sometimes|nullable|numeric|min:0.01';
         $rules['shelf_location'] = 'nullable|string|max:50';
+        $rules['size_label'] = 'sometimes|nullable|string|max:40';
+        $rules['style_code'] = 'sometimes|nullable|string|max:80';
         $data = $request->validate($rules);
         unset($data['organization_id']);
         if (! $this->intermediaryWholesalePriceEnabledForRequest($request)) {
@@ -1324,6 +1334,10 @@ class ProductController extends BaseResourceController
         if ($request->user()) {
             $data['updated_by'] = $request->user()->id;
             $data = $this->catalogScope->normalizeWriteData($request->user(), $data, $model, $request);
+            $organization = Organization::query()->find($request->user()->organization_id);
+            if ($organization) {
+                $data = $this->styles->applyOptionalSizeOnProductWrite($organization, $request->user(), $data, $model);
+            }
         }
         if (array_key_exists('extra_attributes', $data)
             && ! $this->productAttributes->clientSupportsProductAttributes($request)) {
