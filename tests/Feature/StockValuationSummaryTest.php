@@ -183,12 +183,12 @@ class StockValuationSummaryTest extends TestCase
         $this->assertArrayHasKey('total_retail_value', $summary);
     }
 
-    public function test_inventory_valuation_summary_falls_back_to_latest_receipt_cost(): void
+    public function test_receive_updates_catalogue_cost_used_by_valuation(): void
     {
         $product = Product::query()->firstOrFail();
         $branchId = (int) $this->user->branch_id;
 
-        $product->update(['last_cost_price' => 0]);
+        $product->update(['last_cost_price' => null]);
 
         $this->postJson('/api/v1/inventory/receive', [
             'product_code' => $product->product_code,
@@ -199,6 +199,29 @@ class StockValuationSummaryTest extends TestCase
             'invoice_number' => 'GRN-VAL-SUMMARY-001',
         ])->assertCreated();
 
+        $row = $this->getJson(
+            '/api/v1/reports/stock-on-hand?branch_id='.$branchId.'&product_code='.$product->product_code,
+        )->json('data.0');
+
+        $this->assertNotNull($row);
+        $this->assertSame(80.0, (float) $row['effective_unit_cost']);
+        $this->assertSame(80.0, (float) $product->fresh()->last_cost_price);
+    }
+
+    public function test_explicit_zero_catalogue_cost_ignores_receipt_for_valuation(): void
+    {
+        $product = Product::query()->firstOrFail();
+        $branchId = (int) $this->user->branch_id;
+
+        $this->postJson('/api/v1/inventory/receive', [
+            'product_code' => $product->product_code,
+            'branch_id' => $branchId,
+            'units_received' => 2,
+            'cost_price' => 80,
+            'stock_location' => 'shop',
+            'invoice_number' => 'GRN-VAL-SUMMARY-ZERO',
+        ])->assertCreated();
+
         $product->update(['last_cost_price' => 0]);
 
         $row = $this->getJson(
@@ -206,7 +229,8 @@ class StockValuationSummaryTest extends TestCase
         )->json('data.0');
 
         $this->assertNotNull($row);
-        $this->assertSame(80.0, (float) $row['effective_unit_cost']);
+        $this->assertSame(0.0, (float) $row['effective_unit_cost']);
+        $this->assertSame(0.0, (float) $row['shop_cost_value']);
     }
 
     public function test_inventory_valuation_summary_uses_uom_conversion_factor(): void

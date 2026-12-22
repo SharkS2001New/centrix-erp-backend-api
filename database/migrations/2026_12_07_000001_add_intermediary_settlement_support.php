@@ -8,13 +8,16 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::table('products', function (Blueprint $table) {
-            $table->decimal('intermediary_wholesale_price', 14, 2)
-                ->nullable()
-                ->after('unit_price');
-        });
+        if (Schema::hasTable('products') && ! Schema::hasColumn('products', 'intermediary_wholesale_price')) {
+            Schema::table('products', function (Blueprint $table) {
+                $table->decimal('intermediary_wholesale_price', 14, 2)
+                    ->nullable()
+                    ->after('unit_price');
+            });
+        }
 
-        Schema::create('intermediary_sale_settlement_snapshots', function (Blueprint $table) {
+        if (! Schema::hasTable('intermediary_sale_settlement_snapshots')) {
+            Schema::create('intermediary_sale_settlement_snapshots', function (Blueprint $table) {
             $table->id();
             $table->unsignedBigInteger('sale_id')->unique();
             $table->unsignedBigInteger('organization_id');
@@ -28,9 +31,11 @@ return new class extends Migration
                 ['organization_id', 'branch_id', 'intermediary_user_id'],
                 'intermediary_sale_settlement_scope_idx',
             );
-        });
+            });
+        }
 
-        Schema::create('intermediary_remittances', function (Blueprint $table) {
+        if (! Schema::hasTable('intermediary_remittances')) {
+            Schema::create('intermediary_remittances', function (Blueprint $table) {
             $table->id();
             $table->unsignedBigInteger('organization_id');
             $table->unsignedBigInteger('branch_id');
@@ -44,7 +49,8 @@ return new class extends Migration
                 ['organization_id', 'branch_id', 'intermediary_user_id', 'created_at'],
                 'intermediary_remittance_scope_idx',
             );
-        });
+            });
+        }
     }
 
     public function down(): void

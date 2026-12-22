@@ -187,13 +187,11 @@ class StockChainReportService
                     ->on('cs.branch_id', '=', 'k.branch_id');
             });
 
-        $this->valuation->joinLatestReceiptCosts($query, $organizationId, 'p', 'b', 'lrc');
         $totalCostValueSql = $this->valuation->stockCostValueSql(
             '(COALESCE(cs.shop_quantity, 0) + COALESCE(cs.store_quantity, 0))',
             'p',
             'b',
             'u',
-            'lrc',
         );
 
         $query->select([

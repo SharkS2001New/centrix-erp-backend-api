@@ -347,3 +347,11 @@ Related operational context: [performance work log](./WORKLOG_2026-11-28_PERF.md
   ESLint reported 0 errors and 32 existing React-hook warnings. Dart analysis
   reported no errors and one existing `use_super_parameters` info.
 - No production database access, commit, or push was performed.
+
+## Follow-up 2026-12-23 — local retail package tenant column
+
+- 2026-12-22 local errors showed `/api/v1/retail-package-settings` querying
+  `retail_package_settings.organization_id` before that column existed on
+  `centrix_erp`. The column is present now, and the same list read for user 5
+  returned HTTP 200 with 10 rows. The three issue reports remain `open`.
+  Details are in the 2026-12-23 driving digest validation follow-up.

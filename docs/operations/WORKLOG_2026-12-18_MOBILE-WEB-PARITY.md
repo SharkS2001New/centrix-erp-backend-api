@@ -577,3 +577,11 @@ counts alone.
   (1 test, 13 assertions), Dart analysis, PHP syntax check, and diff checks.
   Backend test ran with `DB_DATABASE=pos_erp_test`; no production database was
   used. No commit or push.
+
+## Follow-up 2026-12-23 — local product attribute table
+
+- On 2026-12-22, local `GET /api/v1/product-attributes` failed because
+  `centrix_erp.product_attribute_definitions` did not exist. The table is
+  present now, and the same read for user 5 returned HTTP 200. The issue
+  report remains `open`. See the 2026-12-23 driving digest validation
+  follow-up.

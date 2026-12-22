@@ -40,3 +40,30 @@ Topic: Reported driving-school errors, SMTP failures, and frontend runtime error
 - Do not replay old schema errors as current until deployed migration status is
   checked; the local database is already migrated for the named driving tables.
 - No commit or push was made.
+
+## Follow-up 2026-12-23 — digest validation against local `centrix_erp`
+
+Read-only checks. No migration, issue-status change, mail send, commit, or push.
+
+- Local `centrix_erp` now has `driving_exam_settings` and
+  `driving_staff_attendance`. `GET /api/v1/driving-school/exam-settings`,
+  `/staff/attendance`, and `/settings` returned 200 for driving user 59.
+  The November missing-table reports remain `open`.
+- Current driving UI source defines `hasPermission` from auth context,
+  imports `usePathname`, and uses `reminderTarget` / `reminderReasonLines`.
+  The old identifiers `reminderStudent` and `reminderReasons` are absent.
+  ESLint on `screens.jsx` reported 0 errors and 3 existing `<img>` warnings.
+  Those pages were not opened in a browser.
+- `Unhandled promise rejection` from 2026-11-21 still has no stack, so it
+  cannot be confirmed fixed.
+- Last recorded SMTP failure is 2026-12-19. This machine currently resolves
+  `smtp.gmail.com` to `142.251.127.109`. No successful send after that failure
+  was found, so outbound mail is not confirmed fixed.
+- The same digest also listed 2026-12-22 schema errors. Local schema now has
+  `retail_package_settings.organization_id`,
+  `products.intermediary_wholesale_price`, and
+  `product_attribute_definitions`. Replayed reads returned 200:
+  `/api/v1/retail-package-settings` for user 5 returned 10 rows,
+  `/api/v1/products` returned 200, and `/api/v1/product-attributes` returned
+  200. `laravel.log` has no repeat of those schema errors after
+  2026-12-22 17:49:51. The matching issue reports are still `open`.

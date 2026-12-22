@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Stock quantities in the ledger and current_stock are always base (smallest) units.
- * Cost prices (last_cost_price, receipt cost_price) are per purchase/package unit.
+ * Catalogue cost prices ({@see Product::$last_cost_price}) are per purchase/package unit.
  *
  * Valuation: (base_qty / conversion_factor) × unit_cost
  */

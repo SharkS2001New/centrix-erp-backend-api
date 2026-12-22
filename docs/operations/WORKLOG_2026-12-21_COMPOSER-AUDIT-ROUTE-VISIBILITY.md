@@ -13,6 +13,21 @@ Date: 2026-12-21
 - Verified with `composer show mtdowling/jmespath.php` and `composer audit`;
   audit reports no advisories.
 
+## Follow-up 2026-12-22 — league/commonmark advisory
+
+- CI reported `PKSA-pfdn-kcbw-n4m7` / `GHSA-3jp3-hwvj-8g9p` for
+  `league/commonmark` `>=2.6.0,<2.11.1`. Locked version was 2.10.12,
+  pulled in by `laravel/framework` (`^2.8.1`).
+- Updated the locked package from 2.10.12 to 2.11.1. No root dependency
+  constraint was changed.
+- Verified with `composer show league/commonmark` and `composer audit`;
+  audit reports no advisories. Smoke suite: 104 passed. Critical suite:
+  177 passed (1068 assertions).
+- Commit `ead264ab` (`chore: upgrade league/commonmark to v2.11.1`) is on
+  `master`/`origin/master`. That commit also contains 245 generated
+  `storage/app/public/orgs/DEMO/products/**/*.jpg` files that are not part
+  of the advisory fix.
+
 ## Route-locked customer visibility
 
 - Investigated the correct mobile client at

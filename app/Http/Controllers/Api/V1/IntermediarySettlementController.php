@@ -799,9 +799,9 @@ class IntermediarySettlementController extends Controller
             'uom',
             'p',
         );
-        // Match inventory valuation / P&L: last cost, else latest receipt cost.
+        // Match inventory valuation / P&L: catalogue cost price only.
         $unitCost = app(StockValuationService::class)
-            ->effectiveUnitCostExpression('p', 'line_sale', 'lrc');
+            ->effectiveUnitCostExpression('p', 'line_sale');
         $costExpression = StockCostCalculation::costValueSqlExpression(
             'si.quantity',
             "({$unitCost})",
@@ -815,8 +815,6 @@ class IntermediarySettlementController extends Controller
                     ->on('p.organization_id', '=', 'line_sale.organization_id');
             })
             ->leftJoin('uoms as uom', 'uom.id', '=', 'p.unit_id');
-        app(StockValuationService::class)
-            ->joinLatestReceiptCosts($liveTotals, $organizationId, 'p', 'line_sale', 'lrc');
         $liveTotals
             ->select('si.sale_id')
             ->selectRaw("COALESCE(SUM({$wholesaleExpression}), 0) as wholesale_total")

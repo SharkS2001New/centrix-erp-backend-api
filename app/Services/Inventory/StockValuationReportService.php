@@ -87,8 +87,6 @@ class StockValuationReportService
             ->whereNull('p.deleted_at')
             ->whereIn('cs.branch_id', $branchIds);
 
-        $this->valuation->joinLatestReceiptCosts($query, $organizationId, 'p', 'b', 'lrc');
-
         if ($request->filled('product_code')) {
             $query->where('p.product_code', $request->input('product_code'));
         }

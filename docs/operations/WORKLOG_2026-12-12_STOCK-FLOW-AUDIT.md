@@ -254,3 +254,54 @@ made.
 - PHP syntax checks and `git diff --check` passed for the inventory changes.
 - No production database or inventory data was accessed or changed; no commit
   or push was made.
+
+## Follow-up 2026-12-22 — Items currently in stock valued at unit price
+
+- The web stock list (`Items currently in stock`) previously showed Shop cost /
+  Store cost as available pack quantity × cost price. Products with a selling
+  price and a zero cost price therefore appeared as KES 0.00.
+- That screen now values the same available quantity at product unit price.
+  Column labels are Shop value / Store value (Outlet / Storeroom in hotel
+  catalogues). Header totals use the existing `shop_retail_value`,
+  `store_retail_value`, and `total_retail_value` summary fields.
+- Cost-price API fields (`shop_cost_value`, `store_cost_value`,
+  `total_cost_value`) are unchanged for valuation reports, dashboard cost
+  totals, and clients that still read cost. Profit margin on the stock list
+  remains cost-based and still requires cost-price permission.
+- No production stock or product prices were changed.
+
+## Follow-up 2026-12-22 — Kisumu shop stock value check
+
+- A mobile Stocks Available screenshot for Kisumu-Branch showed Shop stock
+  values of purchasing cost KES 113,871 and retail value KES 461,145, with
+  In stock selected. The caption matches the app: totals exclude active
+  reservations; retail uses current selling price; purchasing cost uses cost
+  price, falling back to the latest receipt cost when cost is zero.
+- Those two totals are branch-wide for the In stock shop filter. The four
+  visible product rows do not include prices, so they cannot prove the sums.
+- Local databases on this machine have no Kisumu-Branch and none of product
+  codes 101321, 101322, 101273, or 101170. The live totals were not recomputed.
+- `212 Vip (Refillable)` showing `-` is the unmanaged-stock label
+  (`manage_stock` off), not a zero quantity.
+
+## Follow-up 2026-12-23 — stock totals and shop-only store visibility
+
+- Web Items currently in stock now shows Total purchasing cost of goods from
+  `shop_cost_value` / `store_cost_value`, and Total selling price of goods from
+  `shop_retail_value` / `store_retail_value`. Cost totals still require
+  cost-price permission. Selling-price totals still require stock-valuation
+  permission. Row selling values stay at unit price.
+- When store stock is not enabled, the web screen shows the shop amount only.
+  Combined, Store quantity totals, and the location filter are omitted.
+  Combined still appears when both shop and store are enabled.
+- Manager app stock lists now read `enable_store_stock`. A shop-only org no
+  longer gets the Store Stocks toggle, even if sales settings still allow store.
+  Checkout stock-source rules are unchanged.
+- AS app product list, stock level, size picker, and product performance hide
+  store quantities when store stock is not enabled. The stocks screen already
+  hid Store Stocks unless both locations were enabled.
+- Frontend vitest for stock display, inventory settings, and catalogue labels:
+  26 passed. Manager `pos_stock_display_test.dart`: 10 passed. AS
+  `mobile_ui_prefs_test.dart` shop-only and store-inventory cases: 2 passed.
+- Local web app was not running, so the Kisumu stock page was not opened in a
+  browser. No production data was changed. No commit or push.

@@ -63,49 +63,21 @@ class StockValuationService
     }
 
     /**
-     * Effective unit cost: product last cost, else latest purchase receipt, else zero.
-     * Cost is per purchase/package unit (not per base unit).
+     * Catalogue cost per purchase/package unit (not per base unit).
      *
-     * Prefer {@see joinLatestReceiptCosts()} + $receiptAlias so reports avoid per-row
-     * correlated subqueries. When $receiptAlias is null, falls back to a correlated lookup
-     * (single-product helpers).
+     * Operational reports, valuation, COGS, End of Day profit, and P&amp;L use
+     * {@see Product::$last_cost_price} only. NULL is treated as zero. Goods-receive
+     * costs update the catalogue via {@see StockReceiveService}; they are not read
+     * directly in report maths.
      */
     public function effectiveUnitCostExpression(
         string $productAlias = 'p',
         string $branchAlias = 'b',
         ?string $receiptAlias = null,
     ): string {
-        $productCode = "{$productAlias}.product_code";
-        $organizationId = $branchAlias !== ''
-            ? "{$branchAlias}.organization_id"
-            : "{$productAlias}.organization_id";
+        unset($branchAlias, $receiptAlias);
 
-        if ($receiptAlias !== null && $receiptAlias !== '') {
-            return <<<SQL
-COALESCE(
-    NULLIF({$productAlias}.last_cost_price, 0),
-    {$receiptAlias}.cost_price,
-    0
-)
-SQL;
-        }
-
-        return <<<SQL
-COALESCE(
-    NULLIF({$productAlias}.last_cost_price, 0),
-    (
-        SELECT sr.cost_price
-        FROM stock_receipts sr
-        WHERE sr.organization_id = {$organizationId}
-          AND sr.product_code = {$productCode}
-          AND sr.cost_price IS NOT NULL
-          AND sr.cost_price > 0
-        ORDER BY sr.id DESC
-        LIMIT 1
-    ),
-    0
-)
-SQL;
+        return "COALESCE({$productAlias}.last_cost_price, 0)";
     }
 
     public function stockCostValueSql(
@@ -197,8 +169,8 @@ SQL;
 
         $shopRetailValueSql = $this->stockRetailValueSql($shopAvailableSql);
         $storeRetailValueSql = $this->stockRetailValueSql($storeAvailableSql);
-        $shopCostValueSql = $this->stockCostValueSql($shopAvailableSql, 'p', 'b', 'u', 'lrc');
-        $storeCostValueSql = $this->stockCostValueSql($storeAvailableSql, 'p', 'b', 'u', 'lrc');
+        $shopCostValueSql = $this->stockCostValueSql($shopAvailableSql, 'p', 'b', 'u');
+        $storeCostValueSql = $this->stockCostValueSql($storeAvailableSql, 'p', 'b', 'u');
 
         $reservedSub = DB::table('stock_reservations')
             ->whereNull('released_at')
@@ -228,8 +200,6 @@ SQL;
             })
             ->where('b.organization_id', $organizationId)
             ->whereNull('p.deleted_at');
-
-        $this->joinLatestReceiptCosts($query, $organizationId, 'p', 'b', 'lrc');
 
         if ($branchId !== null) {
             $query->where('cs.branch_id', $branchId);

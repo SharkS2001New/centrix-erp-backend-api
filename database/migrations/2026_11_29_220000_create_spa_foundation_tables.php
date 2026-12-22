@@ -10,7 +10,8 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::create('spa_services', function (Blueprint $table) {
+        if (! Schema::hasTable('spa_services')) {
+            Schema::create('spa_services', function (Blueprint $table) {
             $table->id();
             $table->integer('organization_id');
             $table->integer('branch_id');
@@ -25,9 +26,11 @@ return new class extends Migration
             $table->index(['organization_id', 'branch_id', 'active'], 'spa_service_org_branch_active');
             $table->foreign('organization_id')->references('id')->on('organizations')->cascadeOnDelete();
             $table->foreign('branch_id')->references('id')->on('branches')->cascadeOnDelete();
-        });
+            });
+        }
 
-        Schema::create('spa_resources', function (Blueprint $table) {
+        if (! Schema::hasTable('spa_resources')) {
+            Schema::create('spa_resources', function (Blueprint $table) {
             $table->id();
             $table->integer('organization_id');
             $table->integer('branch_id');
@@ -40,9 +43,11 @@ return new class extends Migration
             $table->index(['organization_id', 'branch_id', 'type', 'status'], 'spa_resource_org_branch_type_status');
             $table->foreign('organization_id')->references('id')->on('organizations')->cascadeOnDelete();
             $table->foreign('branch_id')->references('id')->on('branches')->cascadeOnDelete();
-        });
+            });
+        }
 
-        Schema::create('spa_appointments', function (Blueprint $table) {
+        if (! Schema::hasTable('spa_appointments')) {
+            Schema::create('spa_appointments', function (Blueprint $table) {
             $table->id();
             $table->integer('organization_id');
             $table->integer('branch_id');
@@ -62,9 +67,11 @@ return new class extends Migration
             $table->foreign('organization_id')->references('id')->on('organizations')->cascadeOnDelete();
             $table->foreign('branch_id')->references('id')->on('branches')->cascadeOnDelete();
             $table->foreign('staff_id')->references('id')->on('employees')->nullOnDelete();
-        });
+            });
+        }
 
-        Schema::create('spa_queue_entries', function (Blueprint $table) {
+        if (! Schema::hasTable('spa_queue_entries')) {
+            Schema::create('spa_queue_entries', function (Blueprint $table) {
             $table->id();
             $table->integer('organization_id');
             $table->integer('branch_id');
@@ -84,7 +91,8 @@ return new class extends Migration
             $table->foreign('organization_id')->references('id')->on('organizations')->cascadeOnDelete();
             $table->foreign('branch_id')->references('id')->on('branches')->cascadeOnDelete();
             $table->foreign('staff_id')->references('id')->on('employees')->nullOnDelete();
-        });
+            });
+        }
 
         PermissionMatrixService::ensureRegistryPermissions();
     }
