@@ -211,17 +211,26 @@ class SalePaymentAllocationService
             static fn (array $row): int => (int) $row['payment_method_id'],
             $normalized,
         )));
-        $found = PaymentMethod::query()
+        $methods = PaymentMethod::query()
             ->where('organization_id', $organizationId)
             ->forBranch($branchId)
             ->whereIn('id', $methodIds)
-            ->pluck('id')
-            ->all();
-        $found = array_map('intval', $found);
+            ->get()
+            ->keyBy(fn (PaymentMethod $method) => (int) $method->id);
+        $cashEnabled = app(\App\Services\Organization\OrganizationReferenceDataService::class)
+            ->cashRecordingEnabled($organizationId);
         foreach ($methodIds as $methodId) {
-            if (! in_array($methodId, $found, true)) {
+            $method = $methods->get($methodId);
+            if (! $method) {
                 throw ValidationException::withMessages([
                     'payment_method_id' => ['Payment method is not available for this organization and branch.'],
+                ]);
+            }
+            if (OrgPaymentMethodFilter::isCashCode((string) $method->method_code)
+                && (! $cashEnabled || ! OrgPaymentMethodFilter::settingEnabled($method->is_active ?? true))
+            ) {
+                throw ValidationException::withMessages([
+                    'payment_method_id' => ['Cash payments are disabled for this organization.'],
                 ]);
             }
         }

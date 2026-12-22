@@ -617,6 +617,7 @@ return [
             'enable_barcode_scanner' => false,
             'enable_vat' => true,
             'default_tax_rate' => 16,
+            'enable_cash_amount' => true,
             'enable_mpesa_amount' => true,
             'enable_mpesa_code' => false,
             'enable_bank_select' => false,

@@ -3181,8 +3181,18 @@ class CheckoutController extends Controller
         ?int $branchId,
     ): ?PaymentMethod
     {
-        return app(OrganizationReferenceDataService::class)
-            ->resolvePaymentMethod($organizationId, $methodCode, $branchId);
+        $referenceData = app(\App\Services\Organization\OrganizationReferenceDataService::class);
+        $normalized = $referenceData->normalizeMethodCode($methodCode);
+        if ($normalized === 'CASH' && ! $referenceData->cashRecordingEnabled($organizationId)) {
+            throw new InvalidArgumentException('Cash payments are disabled for this organization.');
+        }
+
+        $method = $referenceData->resolvePaymentMethod($organizationId, $methodCode, $branchId);
+        if ($normalized === 'CASH' && ! $method) {
+            throw new InvalidArgumentException('Cash payments are disabled for this organization.');
+        }
+
+        return $method;
     }
 
     /**

@@ -168,7 +168,17 @@ class PaymentMethodController extends BaseResourceController
             ]);
         }
 
-        return parent::update($request, $id);
+        $response = parent::update($request, $id);
+        $fresh = $model->fresh() ?? $model;
+        if (
+            $this->referenceData->normalizeMethodCode((string) $fresh->method_code) === 'CASH'
+            && $request->exists('is_active')
+        ) {
+            $enabled = filter_var($fresh->is_active, FILTER_VALIDATE_BOOLEAN);
+            $this->referenceData->setCashRecordingEnabled((int) $fresh->organization_id, $enabled);
+        }
+
+        return $response;
     }
 
     public function destroy(Request $request, string $id)

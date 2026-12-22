@@ -2,7 +2,9 @@
 
 namespace App\Services\Organization;
 
+use App\Models\Organization;
 use App\Models\PaymentMethod;
+use App\Services\Sales\OrgPaymentMethodFilter;
 use Illuminate\Support\Facades\DB;
 
 class OrganizationReferenceDataService
@@ -62,7 +64,7 @@ class OrganizationReferenceDataService
                 'method_code' => $code,
                 'requires_reference' => $template['requires_reference'],
                 'organization_id' => $organizationId,
-                'is_active' => true,
+                'is_active' => $code === 'CASH' ? $this->cashRecordingEnabled($organizationId) : true,
             ]);
             $existingSet[$code] = true;
         }
@@ -81,11 +83,56 @@ class OrganizationReferenceDataService
         $this->ensurePaymentMethods($organizationId);
 
         foreach (['CASH', 'MPESA', 'EQUITY', 'KCB'] as $code) {
+            if ($code === 'CASH' && ! $this->cashRecordingEnabled($organizationId)) {
+                continue;
+            }
             DB::table('payment_methods')
                 ->where('organization_id', $organizationId)
                 ->whereRaw('UPPER(TRIM(method_code)) = ?', [$code])
                 ->update(['is_active' => true]);
         }
+    }
+
+    public function cashRecordingEnabled(int $organizationId): bool
+    {
+        if ($organizationId <= 0) {
+            return true;
+        }
+
+        $org = Organization::query()->find($organizationId);
+        $sales = is_array($org?->module_settings['sales'] ?? null)
+            ? $org->module_settings['sales']
+            : [];
+
+        return OrgPaymentMethodFilter::settingEnabled($sales['enable_cash_amount'] ?? true);
+    }
+
+    public function setCashRecordingEnabled(int $organizationId, bool $enabled): void
+    {
+        $org = Organization::query()->find($organizationId);
+        if (! $org) {
+            return;
+        }
+
+        $settings = is_array($org->module_settings) ? $org->module_settings : [];
+        $sales = is_array($settings['sales'] ?? null) ? $settings['sales'] : [];
+        $sales['enable_cash_amount'] = $enabled;
+        $settings['sales'] = $sales;
+        $org->forceFill(['module_settings' => $settings])->save();
+    }
+
+    public function syncCashMethodActive(int $organizationId, bool $enabled): void
+    {
+        if ($organizationId <= 0) {
+            return;
+        }
+
+        $this->ensurePaymentMethods($organizationId);
+
+        DB::table('payment_methods')
+            ->where('organization_id', $organizationId)
+            ->whereRaw('UPPER(TRIM(method_code)) = ?', ['CASH'])
+            ->update(['is_active' => $enabled]);
     }
 
     /** @return list<string> */
@@ -121,7 +168,15 @@ class OrganizationReferenceDataService
 
         $found = $this->findPaymentMethod($organizationId, $normalized, $branchId);
         if ($found) {
+            if ($normalized === 'CASH' && (! $this->cashRecordingEnabled($organizationId) || ! $this->methodIsActive($found))) {
+                return null;
+            }
+
             return $found;
+        }
+
+        if ($normalized === 'CASH' && ! $this->cashRecordingEnabled($organizationId)) {
+            return null;
         }
 
         foreach ($this->paymentMethodTemplates() as $template) {
@@ -140,6 +195,13 @@ class OrganizationReferenceDataService
         }
 
         return $this->findPaymentMethod($organizationId, $normalized, $branchId);
+    }
+
+    protected function methodIsActive(PaymentMethod $method): bool
+    {
+        $active = $method->is_active;
+
+        return $active === true || $active === 1 || $active === '1';
     }
 
     public function normalizeMethodCode(string $methodCode): string

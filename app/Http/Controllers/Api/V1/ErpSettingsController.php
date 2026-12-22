@@ -127,6 +127,7 @@ class ErpSettingsController extends Controller
             'enable_barcode_scanner',
             'enable_vat',
             'default_tax_rate',
+            'enable_cash_amount',
             'enable_mpesa_amount',
             'enable_mpesa_code',
             'enable_bank_select',
@@ -554,6 +555,14 @@ class ErpSettingsController extends Controller
         $nextSales = \App\Services\Sales\DiscountApprovalService::normalizeDiscountApprovalSettings($nextSales);
 
         $org->putModuleSettingsSection('sales', $nextSales);
+
+        if (array_key_exists('enable_cash_amount', $data)) {
+            app(\App\Services\Organization\OrganizationReferenceDataService::class)
+                ->syncCashMethodActive(
+                    (int) $org->id,
+                    \App\Services\Sales\OrgPaymentMethodFilter::settingEnabled($nextSales['enable_cash_amount'] ?? true),
+                );
+        }
 
         if (array_key_exists('allow_negative_stock', $data)) {
             $system = SystemSetting::query()->firstOrCreate(

@@ -61,7 +61,7 @@ class OrgPaymentMethodFilter
             : true;
 
         return [
-            'cash' => true,
+            'cash' => self::settingEnabled($sales['enable_cash_amount'] ?? true),
             'mpesa' => $mpesaPlatform && (($sales['enable_mpesa_amount'] ?? true) !== false),
             'equity' => $equityPlatform && (bool) ($sales['enable_equity_bank'] ?? true),
             'kcb' => (bool) ($sales['enable_kcb_bank'] ?? true),
@@ -141,6 +141,22 @@ class OrgPaymentMethodFilter
 
             return strcasecmp((string) $a->method_name, (string) $b->method_name);
         })->values();
+    }
+
+    public static function settingEnabled(mixed $value): bool
+    {
+        if ($value === false || $value === 0 || $value === '0' || $value === 'false') {
+            return false;
+        }
+
+        return true;
+    }
+
+    public static function isCashCode(string $methodCode): bool
+    {
+        $code = self::normalizeCode($methodCode);
+
+        return $code === 'CASH' || str_contains($code, 'CASH');
     }
 
     private static function normalizeCode(string $value): string

@@ -363,6 +363,38 @@ class PaymentMethodAccessTest extends TestCase
         $this->assertFalse($codes->contains('CREDIT'));
     }
 
+    public function test_recording_payments_can_disable_cash(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $this->ensureOrgSubscription($admin);
+
+        $org = Organization::query()->findOrFail($admin->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['sales'] = array_merge($settings['sales'] ?? [], [
+            'enable_cash_amount' => false,
+            'enable_mpesa_amount' => true,
+            'enable_equity_bank' => false,
+            'enable_kcb_bank' => false,
+            'enable_other_bank' => false,
+            'enable_cheque' => false,
+        ]);
+        $org->forceFill(['module_settings' => $settings])->save();
+
+        app(\App\Services\Organization\OrganizationReferenceDataService::class)
+            ->ensurePaymentMethods((int) $org->id);
+
+        Sanctum::actingAs($admin);
+
+        $codes = collect(
+            $this->getJson('/api/v1/payment-methods?recording_payments=1')
+                ->assertOk()
+                ->json('data'),
+        )->pluck('method_code')->map(fn ($code) => strtoupper((string) $code));
+
+        $this->assertFalse($codes->contains('CASH'));
+        $this->assertTrue($codes->contains('MPESA'));
+    }
+
     /** @param  list<string>  $codes */
     protected function grantRolePermissions(int $roleId, array $codes): void
     {

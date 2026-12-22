@@ -62,6 +62,21 @@ class OrgPaymentMethodFilterTest extends TestCase
         $this->assertSame(['CASH'], $codes);
     }
 
+    public function test_cash_can_be_disabled(): void
+    {
+        $methods = collect([
+            $this->method('CASH', 'Cash'),
+            $this->method('MPESA', 'M-Pesa'),
+        ]);
+
+        $codes = OrgPaymentMethodFilter::filter($methods, [
+            'enable_cash_amount' => false,
+            'enable_mpesa_amount' => true,
+        ])->pluck('method_code')->all();
+
+        $this->assertSame(['MPESA'], $codes);
+    }
+
     private function method(string $code, string $name): PaymentMethod
     {
         $method = new PaymentMethod;
