@@ -393,6 +393,13 @@ class PaymentMethodAccessTest extends TestCase
 
         $this->assertFalse($codes->contains('CASH'));
         $this->assertTrue($codes->contains('MPESA'));
+
+        $expenseOptions = $this->getJson('/api/v1/mobile/expense-options')->assertOk();
+        $expenseCodes = collect($expenseOptions->json('payment_methods'))
+            ->pluck('method_code')
+            ->map(fn ($code) => strtoupper((string) $code));
+        $this->assertFalse($expenseCodes->contains('CASH'));
+        $this->assertNull($expenseOptions->json('cash_payment_method_id'));
     }
 
     /** @param  list<string>  $codes */

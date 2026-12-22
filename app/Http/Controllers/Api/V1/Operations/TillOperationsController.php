@@ -417,7 +417,9 @@ class TillOperationsController extends Controller
             ]))
             ->all();
 
-        $cashId = $this->resolveCashPaymentMethodId($orgId);
+        $cashId = app(OrganizationReferenceDataService::class)->cashRecordingEnabled($orgId)
+            ? $this->resolveCashPaymentMethodId($orgId)
+            : null;
 
         return response()->json([
             'data' => $rows,
@@ -542,7 +544,12 @@ class TillOperationsController extends Controller
             return null;
         }
 
-        app(OrganizationReferenceDataService::class)->ensureExpensePaymentMethods($organizationId);
+        $referenceData = app(OrganizationReferenceDataService::class);
+        if (! $referenceData->cashRecordingEnabled($organizationId)) {
+            return null;
+        }
+
+        $referenceData->ensureExpensePaymentMethods($organizationId);
 
         $exact = PaymentMethod::query()
             ->where('organization_id', $organizationId)

@@ -227,15 +227,17 @@ class MobileRouteExpenseLedgerSync
     {
         $this->referenceData->ensureExpensePaymentMethods($organizationId);
 
-        $exact = PaymentMethod::query()
-            ->where('organization_id', $organizationId)
-            ->whereRaw('UPPER(TRIM(method_code)) = ?', ['CASH'])
-            ->where(function ($query) {
-                $query->where('is_active', true)->orWhere('is_active', 1);
-            })
-            ->value('id');
-        if ($exact) {
-            return (int) $exact;
+        if ($this->referenceData->cashRecordingEnabled($organizationId)) {
+            $exact = PaymentMethod::query()
+                ->where('organization_id', $organizationId)
+                ->whereRaw('UPPER(TRIM(method_code)) = ?', ['CASH'])
+                ->where(function ($query) {
+                    $query->where('is_active', true)->orWhere('is_active', 1);
+                })
+                ->value('id');
+            if ($exact) {
+                return (int) $exact;
+            }
         }
 
         $any = PaymentMethod::query()
@@ -250,7 +252,7 @@ class MobileRouteExpenseLedgerSync
         }
 
         throw ValidationException::withMessages([
-            'payment_method_id' => ['Ask an admin to enable at least one payment method (Cash) for expenses.'],
+            'payment_method_id' => ['Ask an admin to enable at least one payment method for expenses.'],
         ]);
     }
 
