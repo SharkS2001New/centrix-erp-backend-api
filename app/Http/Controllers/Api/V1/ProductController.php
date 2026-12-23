@@ -125,6 +125,8 @@ class ProductController extends BaseResourceController
                     ->values()
                     ->all();
             }
+            $data['service_casual_rates'] = app(\App\Services\Sales\ServiceCasualPayService::class)
+                ->presentRates($product);
         }
         if (! $this->canManageProductCost($request)) {
             unset($data['last_cost_price']);
@@ -995,6 +997,9 @@ class ProductController extends BaseResourceController
         $rules['service_components'] = 'sometimes|array';
         $rules['service_components.*.product_code'] = 'required|string|max:200|distinct';
         $rules['service_components.*.quantity'] = 'required|numeric|gt:0';
+        $rules['service_casual_rates'] = 'sometimes|array';
+        $rules['service_casual_rates.*.level_id'] = 'required|integer|min:1';
+        $rules['service_casual_rates.*.amount'] = 'required|numeric|min:0';
         $rules['extra_attributes'] = 'sometimes|array|max:12';
         $rules['manage_stock'] = 'sometimes|boolean';
         $rules['track_imei'] = 'sometimes|boolean';
@@ -1161,10 +1166,17 @@ class ProductController extends BaseResourceController
         $user = $request->user();
 
         try {
-            $model = DB::transaction(function () use ($data, $openingStock, $user, $serviceComponents) {
+            $serviceCasualRates = $request->exists('service_casual_rates')
+                ? $request->input('service_casual_rates', [])
+                : null;
+            unset($data['service_casual_rates']);
+            $model = DB::transaction(function () use ($data, $openingStock, $user, $serviceComponents, $serviceCasualRates) {
                 $model = Product::create($data);
                 if ($serviceComponents !== null) {
                     $this->syncServiceComponents($model, $serviceComponents);
+                }
+                if ($serviceCasualRates !== null) {
+                    app(\App\Services\Sales\ServiceCasualPayService::class)->syncRates($model, $serviceCasualRates);
                 }
 
                 if ($openingStock !== null) {
@@ -1240,6 +1252,9 @@ class ProductController extends BaseResourceController
         $rules['service_components'] = 'sometimes|array';
         $rules['service_components.*.product_code'] = 'required|string|max:200|distinct';
         $rules['service_components.*.quantity'] = 'required|numeric|gt:0';
+        $rules['service_casual_rates'] = 'sometimes|array';
+        $rules['service_casual_rates.*.level_id'] = 'required|integer|min:1';
+        $rules['service_casual_rates.*.amount'] = 'required|numeric|min:0';
         $rules['extra_attributes'] = 'sometimes|array|max:12';
         $rules['manage_stock'] = 'sometimes|boolean';
         $rules['track_imei'] = 'sometimes|boolean';
@@ -1358,10 +1373,20 @@ class ProductController extends BaseResourceController
         unset($data['stock_in_shop'], $data['stock_in_store']);
 
         $wasManagingStock = (bool) $model->manage_stock;
-        DB::transaction(function () use ($model, $data, $wasManagingStock, $serviceComponents): void {
+        $serviceCasualRates = $request->exists('service_casual_rates')
+            ? $request->input('service_casual_rates', [])
+            : null;
+        unset($data['service_casual_rates']);
+        DB::transaction(function () use ($model, $data, $wasManagingStock, $serviceComponents, $serviceCasualRates): void {
             $this->withPhysicalProductKey($model, fn () => $model->update($data));
             if ($serviceComponents !== null) {
                 $this->syncServiceComponents($model, $serviceComponents);
+            }
+            if ($serviceCasualRates !== null || ! (bool) $model->is_service) {
+                app(\App\Services\Sales\ServiceCasualPayService::class)->syncRates(
+                    $model->refresh(),
+                    $serviceCasualRates ?? [],
+                );
             }
             if ($wasManagingStock && ! (bool) ($data['manage_stock'] ?? $model->manage_stock)) {
                 StockReservation::query()

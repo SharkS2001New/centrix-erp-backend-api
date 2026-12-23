@@ -65,6 +65,7 @@ class SaleCancellationService
 
             app(CustomerInvoiceService::class)->voidForCancelledSale($sale->fresh(), $user);
             app(ServiceSaleExpenseService::class)->cancelForSale($sale, $user, $gate);
+            app(ServiceCasualPayService::class)->reverseEarningsForSale($sale);
 
             app(ReferenceJournalReversalService::class)->reverseIfEnabled(
                 'sale',

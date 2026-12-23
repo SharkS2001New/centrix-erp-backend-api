@@ -140,6 +140,8 @@ class SameDayCustomerOrderService
                 'service_laborer_employee_id' => $item->service_laborer_employee_id ?? null,
                 'service_laborer_id' => $item->service_laborer_id ?? null,
                 'service_laborer_name' => $item->service_laborer_name ?? null,
+                'service_casual_assignments' => $item->service_casual_assignments ?? null,
+                'service_casuals' => $item->service_casual_assignments ?? null,
                 'service_components_used' => $item->service_components_used ?? null,
                 'service_expenses' => $item->service_expenses ?? null,
             ];
@@ -167,8 +169,13 @@ class SameDayCustomerOrderService
             }
 
             $retail = (int) ($line->on_wholesale_retail ?? 0) ? 1 : 0;
+            $casualKey = json_encode($line->service_casual_assignments ?? $line->service_casuals ?? [
+                $line->service_laborer_id ?? null,
+                $line->service_laborer_employee_id ?? null,
+            ]);
             $key = $code.'|'.$retail.'|'.($line->price_basis ?? '')
-                .'|'.($line->retail_measure_level ?? '');
+                .'|'.($line->retail_measure_level ?? '')
+                .'|'.$casualKey;
 
             if (! isset($folded[$key])) {
                 $folded[$key] = (object) [
@@ -185,6 +192,13 @@ class SameDayCustomerOrderService
                     'on_wholesale_retail' => $retail,
                     'retail_measure_level' => $line->retail_measure_level ?? null,
                     'price_basis' => $line->price_basis ?? null,
+                    'service_laborer_employee_id' => $line->service_laborer_employee_id ?? null,
+                    'service_laborer_id' => $line->service_laborer_id ?? null,
+                    'service_laborer_name' => $line->service_laborer_name ?? null,
+                    'service_casual_assignments' => $line->service_casual_assignments ?? $line->service_casuals ?? null,
+                    'service_casuals' => $line->service_casuals ?? $line->service_casual_assignments ?? null,
+                    'service_components_used' => $line->service_components_used ?? null,
+                    'service_expenses' => $line->service_expenses ?? null,
                 ];
 
                 continue;

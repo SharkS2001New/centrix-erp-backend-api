@@ -16,10 +16,14 @@ class ServiceLaborerEarning extends Model
         'amount',
         'description',
         'recorded_by',
+        'sale_id',
+        'sale_item_id',
+        'reversed_at',
     ];
 
     protected $casts = [
         'work_date' => 'date',
         'amount' => 'decimal:2',
+        'reversed_at' => 'datetime',
     ];
 }

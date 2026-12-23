@@ -13,6 +13,8 @@ class ServiceLaborerPayout extends Model
         'branch_id',
         'service_laborer_id',
         'week_start',
+        'period_start',
+        'period_end',
         'paid_on',
         'amount',
         'expense_group_id',

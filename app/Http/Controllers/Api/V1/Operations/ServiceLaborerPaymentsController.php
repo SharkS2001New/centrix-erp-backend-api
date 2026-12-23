@@ -31,12 +31,13 @@ class ServiceLaborerPaymentsController extends Controller
     {
         $this->ensureEnabled($request);
         $data = $request->validate([
-            'week_start' => ['required', 'date_format:Y-m-d'],
+            'week_start' => ['required_without:period_start', 'nullable', 'date_format:Y-m-d'],
+            'period_start' => ['nullable', 'required_with:period_end', 'date_format:Y-m-d'],
+            'period_end' => ['nullable', 'required_with:period_start', 'date_format:Y-m-d', 'after_or_equal:period_start'],
             'scope' => ['sometimes', 'in:branch,organization'],
             'branch_id' => ['nullable', 'integer', 'min:1', 'prohibited_if:scope,organization'],
         ]);
-        $weekStart = $this->weekStart($data['week_start']);
-        $weekEnd = $weekStart->copy()->addDays(6);
+        [$rangeStart, $weekEnd, $weekStart] = $this->periodBounds($data);
         $organizationId = (int) $this->access->organizationId($request->user(), $request);
         $scope = $data['scope'] ?? 'branch';
         $branchIds = $this->branchIdsForScope(
@@ -54,7 +55,11 @@ class ServiceLaborerPaymentsController extends Controller
         $historicalLaborerIds = DB::table('service_laborer_earnings')
             ->where('organization_id', $organizationId)
             ->whereIn('branch_id', $branchIds)
-            ->whereBetween('work_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+            ->whereBetween('work_date', [$rangeStart->toDateString(), $weekEnd->toDateString()])
+            ->when(
+                \Illuminate\Support\Facades\Schema::hasColumn('service_laborer_earnings', 'reversed_at'),
+                fn ($query) => $query->whereNull('reversed_at'),
+            )
             ->distinct()
             ->pluck('service_laborer_id');
         $laborerQuery = $this->laborersForBranches($organizationId, $branchIds);
@@ -72,33 +77,39 @@ class ServiceLaborerPaymentsController extends Controller
         $earnedByLaborer = DB::table('service_laborer_earnings')
             ->where('organization_id', $organizationId)
             ->whereIn('branch_id', $branchIds)
-            ->whereBetween('work_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+            ->whereBetween('work_date', [$rangeStart->toDateString(), $weekEnd->toDateString()])
+            ->when(
+                \Illuminate\Support\Facades\Schema::hasColumn('service_laborer_earnings', 'reversed_at'),
+                fn ($query) => $query->whereNull('reversed_at'),
+            )
             ->select('service_laborer_id')
             ->selectRaw('SUM(amount) as total')
             ->groupBy('service_laborer_id')
             ->pluck('total', 'service_laborer_id');
-        $paidByLaborer = $this->payoutTotals(
-            $organizationId,
-            $branchIds,
-            $weekStart,
-            'paid',
-        );
-        $pendingByLaborer = $this->payoutTotals(
-            $organizationId,
-            $branchIds,
-            $weekStart,
-            'pending',
-        );
+        $balances = app(\App\Services\Sales\CasualPayoutBalanceService::class)
+            ->laborerBalances($organizationId, $branchIds, $rangeStart, $weekEnd);
+        $paidByLaborer = collect($balances)->map(fn (array $row) => $row['paid']);
+        $pendingByLaborer = collect($balances)->map(fn (array $row) => $row['pending']);
         $earnedByBranch = DB::table('service_laborer_earnings')
             ->where('organization_id', $organizationId)
             ->whereIn('branch_id', $branchIds)
-            ->whereBetween('work_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+            ->whereBetween('work_date', [$rangeStart->toDateString(), $weekEnd->toDateString()])
+            ->when(
+                \Illuminate\Support\Facades\Schema::hasColumn('service_laborer_earnings', 'reversed_at'),
+                fn ($query) => $query->whereNull('reversed_at'),
+            )
             ->select('branch_id')
             ->selectRaw('SUM(amount) as total')
             ->groupBy('branch_id')
             ->pluck('total', 'branch_id');
-        $paidByBranch = $this->branchPayoutTotals($organizationId, $branchIds, $weekStart, 'paid');
-        $pendingByBranch = $this->branchPayoutTotals($organizationId, $branchIds, $weekStart, 'pending');
+        $paidByBranch = [];
+        $pendingByBranch = [];
+        foreach ($branchIds as $branchId) {
+            $branchBalances = app(\App\Services\Sales\CasualPayoutBalanceService::class)
+                ->laborerBalances($organizationId, [(int) $branchId], $rangeStart, $weekEnd);
+            $paidByBranch[$branchId] = round(array_sum(array_column($branchBalances, 'paid')), 2);
+            $pendingByBranch[$branchId] = round(array_sum(array_column($branchBalances, 'pending')), 2);
+        }
         $dailyEarnings = DB::table('service_laborer_earnings as earnings')
             ->join('service_laborers as laborers', function ($join) use ($organizationId): void {
                 $join->on('laborers.id', '=', 'earnings.service_laborer_id')
@@ -110,7 +121,11 @@ class ServiceLaborerPaymentsController extends Controller
             })
             ->where('earnings.organization_id', $organizationId)
             ->whereIn('earnings.branch_id', $branchIds)
-            ->whereBetween('earnings.work_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+            ->whereBetween('earnings.work_date', [$rangeStart->toDateString(), $weekEnd->toDateString()])
+            ->when(
+                \Illuminate\Support\Facades\Schema::hasColumn('service_laborer_earnings', 'reversed_at'),
+                fn ($query) => $query->whereNull('earnings.reversed_at'),
+            )
             ->select('earnings.work_date', 'earnings.branch_id', 'branches.branch_name', 'earnings.service_laborer_id')
             ->selectRaw('MAX(laborers.full_name) as full_name, SUM(earnings.amount) as total')
             ->groupBy('earnings.work_date', 'earnings.branch_id', 'branches.branch_name', 'earnings.service_laborer_id')
@@ -124,25 +139,30 @@ class ServiceLaborerPaymentsController extends Controller
             $earnedByLaborer,
             $paidByLaborer,
             $pendingByLaborer,
+            $balances,
         ): array {
             $earned = (float) ($earnedByLaborer[$laborer->id] ?? 0);
             $paid = (float) ($paidByLaborer[$laborer->id] ?? 0);
             $pending = (float) ($pendingByLaborer[$laborer->id] ?? 0);
+            $available = (float) ($balances[$laborer->id]['available'] ?? max(0, $earned - $paid - $pending));
 
             return [
                 'laborer_id' => (int) $laborer->id,
                 'full_name' => $laborer->full_name,
                 'phone' => $laborer->phone,
+                'id_number' => $laborer->id_number,
+                'level_id' => $laborer->level_id !== null ? (int) $laborer->level_id : null,
                 'is_active' => (bool) $laborer->is_active,
                 'earned_total' => round($earned, 2),
                 'paid_total' => round($paid, 2),
                 'pending_total' => round($pending, 2),
                 'outstanding_total' => round(max(0, $earned - $paid), 2),
-                'available_to_pay' => round(max(0, $earned - $paid - $pending), 2),
+                'available_to_pay' => round(max(0, $available), 2),
             ];
         })->values();
-        $days = collect(range(0, 6))->map(function (int $offset) use ($weekStart, $dailyEarnings): array {
-            $date = $weekStart->copy()->addDays($offset);
+        $dayCount = $rangeStart->diffInDays($weekEnd) + 1;
+        $days = collect(range(0, $dayCount - 1))->map(function (int $offset) use ($rangeStart, $dailyEarnings): array {
+            $date = $rangeStart->copy()->addDays($offset);
             $laborerRows = $dailyEarnings->get($date->toDateString(), collect())
                 ->map(fn ($row): array => [
                     'branch_id' => (int) $row->branch_id,
@@ -184,7 +204,9 @@ class ServiceLaborerPaymentsController extends Controller
         return response()->json([
             'scope' => $scope,
             'week_start' => $weekStart->toDateString(),
-            'week_end' => $weekEnd->toDateString(),
+            'week_end' => $weekStart->copy()->addDays(6)->toDateString(),
+            'period_start' => $rangeStart->toDateString(),
+            'period_end' => $weekEnd->toDateString(),
             'branch_id' => $scope === 'branch' ? $branchIds[0] : null,
             'branches' => $branchSummaries,
             'data' => $rows,
@@ -203,12 +225,13 @@ class ServiceLaborerPaymentsController extends Controller
     {
         $this->ensureEnabled($request);
         $data = $request->validate([
-            'week_start' => ['required', 'date_format:Y-m-d'],
+            'week_start' => ['required_without:period_start', 'nullable', 'date_format:Y-m-d'],
+            'period_start' => ['nullable', 'required_with:period_end', 'date_format:Y-m-d'],
+            'period_end' => ['nullable', 'required_with:period_start', 'date_format:Y-m-d', 'after_or_equal:period_start'],
             'scope' => ['sometimes', 'in:branch,organization'],
             'branch_id' => ['nullable', 'integer', 'min:1', 'prohibited_if:scope,organization'],
         ]);
-        $weekStart = $this->weekStart($data['week_start']);
-        $weekEnd = $weekStart->copy()->addDays(6);
+        [$rangeStart, $weekEnd, $weekStart] = $this->periodBounds($data);
         $organizationId = (int) $this->access->organizationId($request->user(), $request);
         $scope = $data['scope'] ?? 'branch';
         $branchIds = $this->branchIdsForScope(
@@ -226,7 +249,7 @@ class ServiceLaborerPaymentsController extends Controller
                 $organizationId,
                 $laborerId,
                 $branchIds[0],
-                $weekStart,
+                $rangeStart,
                 $weekEnd,
             );
 
@@ -238,7 +261,11 @@ class ServiceLaborerPaymentsController extends Controller
             ->where('earnings.organization_id', $organizationId)
             ->whereIn('earnings.branch_id', $branchIds)
             ->where('earnings.service_laborer_id', $laborer->id)
-            ->whereBetween('earnings.work_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+            ->whereBetween('earnings.work_date', [$rangeStart->toDateString(), $weekEnd->toDateString()])
+            ->when(
+                \Illuminate\Support\Facades\Schema::hasColumn('service_laborer_earnings', 'reversed_at'),
+                fn ($query) => $query->whereNull('earnings.reversed_at'),
+            )
             ->orderBy('earnings.work_date')
             ->orderBy('branches.branch_name')
             ->orderBy('earnings.id')
@@ -279,7 +306,16 @@ class ServiceLaborerPaymentsController extends Controller
             ->where('payouts.organization_id', $organizationId)
             ->whereIn('payouts.branch_id', $branchIds)
             ->where('payouts.service_laborer_id', $laborer->id)
-            ->whereDate('payouts.week_start', $weekStart->toDateString())
+            ->where(function ($query) use ($rangeStart, $weekEnd, $weekStart): void {
+                $query->where(function ($period) use ($rangeStart, $weekEnd): void {
+                    $period->whereNotNull('payouts.period_start')
+                        ->whereDate('payouts.period_start', '<=', $weekEnd->toDateString())
+                        ->whereDate('payouts.period_end', '>=', $rangeStart->toDateString());
+                })->orWhere(function ($legacy) use ($weekStart): void {
+                    $legacy->whereNull('payouts.period_start')
+                        ->whereDate('payouts.week_start', $weekStart->toDateString());
+                });
+            })
             ->orderBy('payouts.paid_on')
             ->orderBy('branches.branch_name')
             ->orderBy('payouts.id')
@@ -310,18 +346,25 @@ class ServiceLaborerPaymentsController extends Controller
             ]);
 
         $earned = (float) $earnings->sum('amount');
-        $paid = (float) $payouts->where('status', 'paid')->sum('amount');
-        $pending = (float) $payouts->where('status', 'pending')->sum('amount');
+        $balance = app(\App\Services\Sales\CasualPayoutBalanceService::class)
+            ->laborerBalances($organizationId, $branchIds, $rangeStart, $weekEnd)[$laborer->id]
+            ?? ['paid' => 0.0, 'pending' => 0.0, 'available' => 0.0];
+        $paid = (float) $balance['paid'];
+        $pending = (float) $balance['pending'];
 
         return response()->json([
             'scope' => $scope,
             'week_start' => $weekStart->toDateString(),
-            'week_end' => $weekEnd->toDateString(),
+            'week_end' => $weekStart->copy()->addDays(6)->toDateString(),
+            'period_start' => $rangeStart->toDateString(),
+            'period_end' => $weekEnd->toDateString(),
             'branch_id' => $scope === 'branch' ? $branchIds[0] : null,
             'laborer' => [
                 'id' => (int) $laborer->id,
                 'full_name' => $laborer->full_name,
                 'phone' => $laborer->phone,
+                'id_number' => $laborer->id_number,
+                'level_id' => $laborer->level_id !== null ? (int) $laborer->level_id : null,
                 'is_active' => (bool) $laborer->is_active,
             ],
             'earnings' => $earnings,
@@ -331,7 +374,7 @@ class ServiceLaborerPaymentsController extends Controller
                 'paid_total' => round($paid, 2),
                 'pending_total' => round($pending, 2),
                 'outstanding_total' => round(max(0, $earned - $paid), 2),
-                'available_to_pay' => round(max(0, $earned - $paid - $pending), 2),
+                'available_to_pay' => round(max(0, (float) $balance['available']), 2),
             ],
         ]);
     }
@@ -370,13 +413,15 @@ class ServiceLaborerPaymentsController extends Controller
         $this->ensureEnabled($request);
         $data = $request->validate([
             'branch_id' => ['nullable', 'integer', 'min:1'],
-            'week_start' => ['required', 'date_format:Y-m-d'],
+            'week_start' => ['required_without:period_start', 'nullable', 'date_format:Y-m-d'],
+            'period_start' => ['nullable', 'required_with:period_end', 'date_format:Y-m-d'],
+            'period_end' => ['nullable', 'required_with:period_start', 'date_format:Y-m-d', 'after_or_equal:period_start'],
             'paid_on' => ['required', 'date_format:Y-m-d'],
             'amount' => ['required', 'numeric', 'min:0.01', 'max:9999999999999.99'],
-            'expense_group_id' => ['required', 'integer', 'min:1'],
+            'expense_group_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'payment_method_id' => ['required', 'integer', 'min:1'],
         ]);
-        $weekStart = $this->weekStart($data['week_start']);
+        [$periodStart, $periodEnd, $weekStart] = $this->periodBounds($data);
         $organizationId = (int) $this->access->organizationId($request->user(), $request);
         $branchId = $this->resolveBranchId($request, $data['branch_id'] ?? null);
         $user = $request->user();
@@ -389,9 +434,10 @@ class ServiceLaborerPaymentsController extends Controller
             'branch_id' => $branchId,
             'expense_group_id' => (int) $data['expense_group_id'],
             'description' => sprintf(
-                'Casual labour payment for %s (week starting %s)',
+                'Casual payment for %s (%s to %s)',
                 $laborer->full_name,
-                $weekStart->toDateString(),
+                $periodStart->toDateString(),
+                $periodEnd->toDateString(),
             ),
             'expense_amount' => $amount,
             'expense_date' => $data['paid_on'],
@@ -425,6 +471,8 @@ class ServiceLaborerPaymentsController extends Controller
             $organizationId,
             $branchId,
             $weekStart,
+            $periodStart,
+            $periodEnd,
             $amount,
             $paymentMethodName,
             $requiresApproval,
@@ -436,25 +484,16 @@ class ServiceLaborerPaymentsController extends Controller
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            $earned = (float) DB::table('service_laborer_earnings')
-                ->where('organization_id', $organizationId)
-                ->where('branch_id', $branchId)
-                ->where('service_laborer_id', $laborer->id)
-                ->whereBetween('work_date', [
-                    $weekStart->toDateString(),
-                    $weekStart->copy()->addDays(6)->toDateString(),
-                ])
-                ->sum('amount');
-            $reserved = (float) DB::table('service_laborer_payouts')
-                ->where('organization_id', $organizationId)
-                ->where('branch_id', $branchId)
-                ->where('service_laborer_id', $laborer->id)
-                ->whereDate('week_start', $weekStart->toDateString())
-                ->whereIn('status', ['pending', 'paid'])
-                ->sum('amount');
-            if ($amount > $earned - $reserved + 0.0001) {
+            $available = app(\App\Services\Sales\CasualPayoutBalanceService::class)->availableForLaborer(
+                $organizationId,
+                $branchId,
+                (int) $laborer->id,
+                $periodStart,
+                $periodEnd,
+            );
+            if ($amount > $available + 0.0001) {
                 throw ValidationException::withMessages([
-                    'amount' => ['The payout cannot exceed the unpaid earnings for this labourer and week.'],
+                    'amount' => ['The payout cannot exceed the unpaid earnings for this casual and selected dates.'],
                 ]);
             }
 
@@ -484,6 +523,8 @@ class ServiceLaborerPaymentsController extends Controller
                 'branch_id' => $branchId,
                 'service_laborer_id' => $laborer->id,
                 'week_start' => $weekStart->toDateString(),
+                'period_start' => $periodStart->toDateString(),
+                'period_end' => $periodEnd->toDateString(),
                 'paid_on' => $data['paid_on'],
                 'amount' => $amount,
                 'expense_group_id' => (int) $data['expense_group_id'],
@@ -513,20 +554,24 @@ class ServiceLaborerPaymentsController extends Controller
         $data = $request->validate([
             'scope' => ['sometimes', 'in:branch,organization'],
             'branch_id' => ['nullable', 'integer', 'min:1', 'prohibited_if:scope,organization'],
-            'week_start' => ['required', 'date_format:Y-m-d'],
+            'week_start' => ['required_without:period_start', 'nullable', 'date_format:Y-m-d'],
+            'period_start' => ['nullable', 'required_with:period_end', 'date_format:Y-m-d'],
+            'period_end' => ['nullable', 'required_with:period_start', 'date_format:Y-m-d', 'after_or_equal:period_start'],
             'week_number' => ['sometimes', 'integer', 'between:1,6'],
             'paid_on' => ['required', 'date_format:Y-m-d'],
-            'expense_group_id' => ['required', 'integer', 'min:1'],
+            'expense_group_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'payment_method_mode' => ['sometimes', 'in:shared,per_branch'],
             'payment_method_id' => ['nullable', 'integer', 'min:1'],
             'branch_payment_methods' => ['nullable', 'array', 'min:1'],
             'branch_payment_methods.*.branch_id' => ['required', 'integer', 'min:1', 'distinct'],
             'branch_payment_methods.*.payment_method_id' => ['required', 'integer', 'min:1'],
         ]);
-        $weekStart = $this->weekStart($data['week_start']);
-        $weekDescription = isset($data['week_number'])
-            ? sprintf('Casual Payment - Week %d', (int) $data['week_number'])
-            : sprintf('Casual Payment - Week starting %s', $weekStart->toDateString());
+        [$periodStart, $periodEnd, $weekStart] = $this->periodBounds($data);
+        $weekDescription = isset($data['period_start'])
+            ? sprintf('Casual Payment - %s to %s', $periodStart->toDateString(), $periodEnd->toDateString())
+            : (isset($data['week_number'])
+                ? sprintf('Casual Payment - Week %d', (int) $data['week_number'])
+                : sprintf('Casual Payment - Week starting %s', $weekStart->toDateString()));
         $organizationId = (int) $this->access->organizationId($request->user(), $request);
         $scope = $data['scope'] ?? 'branch';
         $paymentMethodMode = $scope === 'organization'
@@ -662,15 +707,21 @@ class ServiceLaborerPaymentsController extends Controller
             $paymentMethodIdsByBranch,
             $paymentMethodNamesByBranch,
             $weekStart,
+            $periodStart,
+            $periodEnd,
             $weekDescription,
             $requiresApproval,
             $user,
         ) {
-            $weekEnd = $weekStart->copy()->addDays(6);
+            $weekEnd = $periodEnd;
             $earnedRows = DB::table('service_laborer_earnings')
                 ->where('organization_id', $organizationId)
                 ->whereIn('branch_id', $branchIds)
-                ->whereBetween('work_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+                ->whereBetween('work_date', [$periodStart->toDateString(), $weekEnd->toDateString()])
+                ->when(
+                    \Illuminate\Support\Facades\Schema::hasColumn('service_laborer_earnings', 'reversed_at'),
+                    fn ($query) => $query->whereNull('reversed_at'),
+                )
                 ->select('branch_id', 'service_laborer_id')
                 ->selectRaw('SUM(amount) as total')
                 ->groupBy('branch_id', 'service_laborer_id')
@@ -689,16 +740,18 @@ class ServiceLaborerPaymentsController extends Controller
                 ->lockForUpdate()
                 ->get()
                 ->keyBy('id');
-            $reservedPayouts = DB::table('service_laborer_payouts')
+            DB::table('service_laborer_payouts')
                 ->where('organization_id', $organizationId)
                 ->whereIn('branch_id', $branchIds)
-                ->whereDate('week_start', $weekStart->toDateString())
                 ->whereIn('service_laborer_id', $laborerIds)
                 ->whereIn('status', ['pending', 'paid'])
                 ->lockForUpdate()
-                ->get(['branch_id', 'service_laborer_id', 'amount'])
-                ->groupBy(fn ($payout): string => $payout->branch_id.':'.$payout->service_laborer_id)
-                ->map(fn ($payouts): float => (float) $payouts->sum('amount'));
+                ->get(['id']);
+            $balancesByBranch = [];
+            foreach ($branchIds as $balanceBranchId) {
+                $balancesByBranch[(int) $balanceBranchId] = app(\App\Services\Sales\CasualPayoutBalanceService::class)
+                    ->laborerBalances($organizationId, [(int) $balanceBranchId], $periodStart, $periodEnd);
+            }
 
             $unpaidRows = collect();
             foreach ($earnedRows as $earnedRow) {
@@ -711,10 +764,9 @@ class ServiceLaborerPaymentsController extends Controller
                     ]);
                 }
 
-                $reservationKey = $branchId.':'.$laborerId;
                 $amount = round(max(
                     0,
-                    (float) $earnedRow->total - (float) ($reservedPayouts[$reservationKey] ?? 0),
+                    (float) ($balancesByBranch[$branchId][$laborerId]['available'] ?? 0),
                 ), 2);
                 if ($amount <= 0) {
                     continue;
@@ -780,6 +832,8 @@ class ServiceLaborerPaymentsController extends Controller
                     'organization_id' => $organizationId,
                     'branch_id' => $branchId,
                     'week_start' => $weekStart->toDateString(),
+                    'period_start' => $periodStart->toDateString(),
+                    'period_end' => $periodEnd->toDateString(),
                     'paid_on' => $data['paid_on'],
                     'amount' => $expenseData['expense_amount'],
                     'expense_group_id' => $expenseGroupId,
@@ -797,6 +851,8 @@ class ServiceLaborerPaymentsController extends Controller
                         'branch_id' => $branchId,
                         'service_laborer_id' => $row['laborer']->id,
                         'week_start' => $weekStart->toDateString(),
+                        'period_start' => $periodStart->toDateString(),
+                        'period_end' => $periodEnd->toDateString(),
                         'paid_on' => $data['paid_on'],
                         'amount' => $row['amount'],
                         'expense_group_id' => $expenseGroupId,
@@ -976,6 +1032,31 @@ class ServiceLaborerPaymentsController extends Controller
                     ]);
             })
             ->firstOrFail();
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @return array{0: Carbon, 1: Carbon, 2: Carbon}
+     */
+    private function periodBounds(array $data): array
+    {
+        $periodStart = isset($data['period_start']) ? (string) $data['period_start'] : null;
+        $periodEnd = isset($data['period_end']) ? (string) $data['period_end'] : null;
+        if ($periodStart !== null && $periodEnd !== null) {
+            $start = Carbon::parse($periodStart)->startOfDay();
+            $end = Carbon::parse($periodEnd)->startOfDay();
+            if ($start->diffInDays($end) > 62) {
+                throw ValidationException::withMessages([
+                    'period_end' => ['Choose a payout period of 62 days or fewer.'],
+                ]);
+            }
+
+            return [$start, $end, $start->copy()->startOfWeek(Carbon::MONDAY)];
+        }
+
+        $weekStart = $this->weekStart((string) ($data['week_start'] ?? ''));
+
+        return [$weekStart, $weekStart->copy()->addDays(6), $weekStart];
     }
 
     private function weekStart(string $value): Carbon

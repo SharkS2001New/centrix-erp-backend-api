@@ -1445,6 +1445,7 @@ class CheckoutController extends Controller
                     ? (int) $line->service_laborer_employee_id
                     : null;
                 $serviceLaborerName = null;
+                $resolvedCasuals = null;
                 $serviceComponentsUsed = $line->service_components_used ?? null;
                 $serviceExpenses = $line->service_expenses ?? null;
                 if ($product?->is_service) {
@@ -1453,12 +1454,34 @@ class CheckoutController extends Controller
                             'service_laborer_id' => ['Services and labourer sales are not enabled for this organization.'],
                         ]);
                     }
-                    if ($serviceLaborerId === null && $legacyServiceLaborerId === null) {
+                    $casualPay = app(\App\Services\Sales\ServiceCasualPayService::class);
+                    $lineInput = [
+                        'service_casuals' => $line->service_casuals ?? $line->service_casual_assignments ?? null,
+                    ];
+                    $casualAssignments = $casualPay->assignmentsFromInput($lineInput, $serviceLaborerId);
+                    if ($casualAssignments === [] && $serviceLaborerId === null && $legacyServiceLaborerId === null) {
                         throw ValidationException::withMessages([
-                            'service_laborer_id' => ['Select a registered labourer for each service.'],
+                            'service_laborer_id' => ['Select a registered casual for each service.'],
                         ]);
                     }
-                    if ($serviceLaborerId !== null) {
+                    $resolvedCasuals = null;
+                    if ($casualAssignments !== []) {
+                        if ($sale->branch_id === null) {
+                            throw ValidationException::withMessages([
+                                'service_laborer_id' => ['A sale branch is required for service casual assignment.'],
+                            ]);
+                        }
+                        $legacyServiceLaborerId = null;
+                        $resolvedCasuals = $casualPay->resolveSaleAssignments(
+                            $product,
+                            (int) $sale->organization_id,
+                            (int) $sale->branch_id,
+                            (float) $line->quantity,
+                            $casualAssignments,
+                        );
+                        $serviceLaborerId = $resolvedCasuals[0]['service_laborer_id'];
+                        $serviceLaborerName = collect($resolvedCasuals)->pluck('full_name')->implode(', ');
+                    } elseif ($serviceLaborerId !== null) {
                         if ($sale->branch_id === null) {
                             throw ValidationException::withMessages([
                                 'service_laborer_id' => ['A sale branch is required for service labourer assignment.'],
@@ -1538,6 +1561,9 @@ class CheckoutController extends Controller
                     'service_laborer_employee_id' => $legacyServiceLaborerId,
                     'service_laborer_id' => $serviceLaborerId,
                     'service_laborer_name' => $serviceLaborerName,
+                    'service_casual_assignments' => $resolvedCasuals !== null
+                        ? json_encode($resolvedCasuals, JSON_THROW_ON_ERROR)
+                        : null,
                     'service_components_used' => $serviceComponentsUsed !== null
                         ? json_encode($serviceComponentsUsed, JSON_THROW_ON_ERROR)
                         : null,
@@ -1953,6 +1979,8 @@ class CheckoutController extends Controller
             if ($runSideEffects) {
                 app(\App\Services\Sales\ServiceSaleExpenseService::class)
                     ->syncForSale($sale, $user, $gate);
+                app(\App\Services\Sales\ServiceCasualPayService::class)
+                    ->recordEarningsForSale($sale, $user, $gate);
                 $chargedMeta = app(SaleTokenCharge::class)->charge(
                     $user,
                     is_array($sale->fulfillment_meta) ? $sale->fulfillment_meta : [],

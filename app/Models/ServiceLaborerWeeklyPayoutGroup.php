@@ -12,6 +12,8 @@ class ServiceLaborerWeeklyPayoutGroup extends Model
         'organization_id',
         'branch_id',
         'week_start',
+        'period_start',
+        'period_end',
         'paid_on',
         'amount',
         'expense_group_id',

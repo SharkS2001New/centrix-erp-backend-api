@@ -62,7 +62,11 @@ class ServiceLaborerController extends Controller
         }
         $term = trim((string) ($data['q'] ?? ''));
         if ($term !== '') {
-            $query->where('full_name', 'like', '%' . $term . '%');
+            $query->where(function ($query) use ($term): void {
+                $query->where('full_name', 'like', '%' . $term . '%')
+                    ->orWhere('phone', 'like', '%' . $term . '%')
+                    ->orWhere('id_number', 'like', '%' . $term . '%');
+            });
         }
 
         return response()->json([
@@ -78,6 +82,8 @@ class ServiceLaborerController extends Controller
         $data = $request->validate([
             'full_name' => ['required', 'string', 'max:150'],
             'phone' => ['nullable', 'string', 'max:50'],
+            'id_number' => ['nullable', 'string', 'max:50'],
+            'level_id' => ['nullable', 'integer', 'min:1'],
             'is_active' => ['sometimes', 'boolean'],
             'is_org_wide' => ['sometimes', 'boolean'],
             'branch_ids' => ['sometimes', 'array', 'max:100'],
@@ -100,7 +106,11 @@ class ServiceLaborerController extends Controller
         if (array_key_exists('phone', $data)) {
             $data['phone'] = trim((string) $data['phone']) ?: null;
         }
+        if (array_key_exists('id_number', $data)) {
+            $data['id_number'] = trim((string) $data['id_number']) ?: null;
+        }
         $data['organization_id'] = (int) $this->access->organizationId($request->user(), $request);
+        $this->assertLevel($data['organization_id'], $data['level_id'] ?? null);
 
         $laborer = DB::transaction(function () use ($request, $data, $branchIds): ServiceLaborer {
             $laborer = ServiceLaborer::create($data);
@@ -118,6 +128,8 @@ class ServiceLaborerController extends Controller
         $data = $request->validate([
             'full_name' => ['sometimes', 'required', 'string', 'max:150'],
             'phone' => ['sometimes', 'nullable', 'string', 'max:50'],
+            'id_number' => ['sometimes', 'nullable', 'string', 'max:50'],
+            'level_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'is_active' => ['sometimes', 'boolean'],
             'is_org_wide' => ['sometimes', 'boolean'],
             'branch_ids' => ['sometimes', 'array', 'max:100'],
@@ -134,8 +146,14 @@ class ServiceLaborerController extends Controller
         if (array_key_exists('phone', $data)) {
             $data['phone'] = trim((string) $data['phone']) ?: null;
         }
+        if (array_key_exists('id_number', $data)) {
+            $data['id_number'] = trim((string) $data['id_number']) ?: null;
+        }
 
         $laborer = $this->laborerForOrganization($request, $laborerId);
+        if (array_key_exists('level_id', $data)) {
+            $this->assertLevel((int) $laborer->organization_id, $data['level_id']);
+        }
         $currentIsOrgWide = (bool) $laborer->is_org_wide;
         $isOrgWide = array_key_exists('is_org_wide', $data)
             ? (bool) $data['is_org_wide']
@@ -315,6 +333,15 @@ class ServiceLaborerController extends Controller
     private function present(ServiceLaborer $laborer): array
     {
         $data = $laborer->toArray();
+        $data['id_number'] = $laborer->id_number;
+        $data['level_id'] = $laborer->level_id !== null ? (int) $laborer->level_id : null;
+        $data['level_name'] = null;
+        if ($laborer->level_id) {
+            $data['level_name'] = \App\Models\ServiceLaborerLevel::query()
+                ->where('organization_id', $laborer->organization_id)
+                ->whereKey($laborer->level_id)
+                ->value('name');
+        }
         $data['branch_ids'] = $laborer->branches
             ->pluck('id')
             ->map(fn ($id) => (int) $id)
@@ -322,6 +349,20 @@ class ServiceLaborerController extends Controller
             ->all();
 
         return $data;
+    }
+
+    private function assertLevel(int $organizationId, mixed $levelId): void
+    {
+        if ($levelId === null || $levelId === '') {
+            return;
+        }
+        app(\App\Services\Sales\ServiceCasualPayService::class)->ensureDefaultLevels($organizationId);
+        $exists = \App\Models\ServiceLaborerLevel::query()
+            ->where('organization_id', $organizationId)
+            ->whereKey((int) $levelId)
+            ->where('is_active', true)
+            ->exists();
+        abort_unless($exists, 422, 'Choose an active casual level.');
     }
 
     private function assertBranchInOrganization(Request $request, int $branchId): void

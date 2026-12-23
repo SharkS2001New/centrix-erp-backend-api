@@ -13,6 +13,8 @@ class ServiceLaborer extends Model
         'organization_id',
         'full_name',
         'phone',
+        'id_number',
+        'level_id',
         'is_active',
         'is_org_wide',
     ];

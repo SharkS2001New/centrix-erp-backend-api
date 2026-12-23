@@ -637,6 +637,9 @@ class CartOperationsController extends Controller
             'lines.*.mixture_group_label' => 'nullable|string|max:500',
             'lines.*.service_laborer_employee_id' => 'nullable|integer|min:1',
             'lines.*.service_laborer_id' => 'nullable|integer|min:1',
+            'lines.*.service_casuals' => 'sometimes|array|max:20',
+            'lines.*.service_casuals.*.service_laborer_id' => 'required|integer|min:1',
+            'lines.*.service_casuals.*.amount' => 'nullable|numeric|min:0.01',
             'lines.*.service_components_used' => 'sometimes|array',
             'lines.*.service_components_used.*.product_code' => 'required|string|max:200|distinct',
             'lines.*.service_components_used.*.quantity' => 'required|numeric|min:0',
@@ -1818,6 +1821,7 @@ class CartOperationsController extends Controller
                 'mixture_group_label' => $item->mixture_group_label,
                 'service_laborer_employee_id' => $item->service_laborer_employee_id,
                 'service_laborer_id' => $item->service_laborer_id,
+                'service_casual_assignments' => $item->service_casual_assignments ?? null,
                 'service_components_used' => $item->service_components_used,
                 'service_expenses' => $item->service_expenses,
             ];
@@ -2169,7 +2173,10 @@ class CartOperationsController extends Controller
                 'mixture_group_label' => $line['mixture_group_label'] ?? null,
                 'serial_unit_id' => $serialUnitId,
                 'service_laborer_employee_id' => $legacyLaborerId !== null ? (int) $legacyLaborerId : null,
-                'service_laborer_id' => $laborerId !== null ? (int) $laborerId : null,
+                'service_laborer_id' => $this->primaryCasualId($line, $laborerId),
+                'service_casual_assignments' => ($encodedCasuals = $this->casualAssignmentsForStorage($line, $laborerId)) !== null
+                    ? json_encode($encodedCasuals, JSON_THROW_ON_ERROR)
+                    : null,
                 'service_components_used' => array_key_exists('service_components_used', $line)
                     ? json_encode($serviceComponentsUsed, JSON_THROW_ON_ERROR)
                     : null,
@@ -2775,7 +2782,8 @@ class CartOperationsController extends Controller
             'mixture_group_label' => $line['mixture_group_label'] ?? null,
             'serial_unit_id' => $serialUnitId,
             'service_laborer_employee_id' => $line['service_laborer_employee_id'] ?? null,
-            'service_laborer_id' => $line['service_laborer_id'] ?? null,
+            'service_laborer_id' => $this->primaryCasualId($line),
+            'service_casual_assignments' => $this->casualAssignmentsForStorage($line),
             'service_components_used' => array_key_exists('service_components_used', $line)
                 ? $serviceComponentsUsed
                 : null,
@@ -3126,9 +3134,12 @@ class CartOperationsController extends Controller
                     : $row->service_laborer_employee_id),
             'service_laborer_id' => array_key_exists('service_laborer_employee_id', $input)
                 ? null
-                : (array_key_exists('service_laborer_id', $input)
+                : ($this->primaryCasualId($input, array_key_exists('service_laborer_id', $input)
                     ? $input['service_laborer_id']
-                    : $row->service_laborer_id),
+                    : $row->service_laborer_id)),
+            'service_casual_assignments' => array_key_exists('service_casuals', $input) || array_key_exists('service_laborer_id', $input)
+                ? $this->casualAssignmentsForStorage($input)
+                : $row->service_casual_assignments,
             'service_components_used' => $serviceComponentsUsed,
             'service_expenses' => $serviceExpenses,
         ]);
@@ -4043,5 +4054,27 @@ class CartOperationsController extends Controller
             })
             ->get()
             ->keyBy(fn (Product $product) => strtolower((string) $product->product_code));
+    }
+
+    private function primaryCasualId(array $line, mixed $fallback = null): ?int
+    {
+        $assignments = app(\App\Services\Sales\ServiceCasualPayService::class)
+            ->assignmentsFromInput($line, $fallback ?? ($line['service_laborer_id'] ?? null));
+
+        return $assignments[0]['service_laborer_id'] ?? null;
+    }
+
+    /**
+     * @return list<array{service_laborer_id: int, amount: float|null}>|null
+     */
+    private function casualAssignmentsForStorage(array $line, mixed $fallback = null): ?array
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasColumn('cart_lines', 'service_casual_assignments')) {
+            return null;
+        }
+        $assignments = app(\App\Services\Sales\ServiceCasualPayService::class)
+            ->assignmentsFromInput($line, $fallback ?? ($line['service_laborer_id'] ?? null));
+
+        return $assignments === [] ? null : $assignments;
     }
 }

@@ -34,6 +34,7 @@ use App\Http\Controllers\Api\V1\Operations\BranchStockTransferController;
 use App\Http\Controllers\Api\V1\Operations\CartOperationsController;
 use App\Http\Controllers\Api\V1\Operations\CheckoutController;
 use App\Http\Controllers\Api\V1\Operations\ServiceLaborerController;
+use App\Http\Controllers\Api\V1\Operations\ServiceLaborerLevelController;
 use App\Http\Controllers\Api\V1\Operations\ServiceLaborerPaymentsController;
 use App\Http\Controllers\Api\V1\Operations\CompanyPremisesController;
 use App\Http\Controllers\Api\V1\Operations\EquityReconciliationController;
@@ -216,6 +217,14 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     Route::prefix('sales')->group(function () {
+        Route::get('service-laborer-levels', [ServiceLaborerLevelController::class, 'index'])
+            ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.orders_card.create');
+        Route::post('service-laborer-levels', [ServiceLaborerLevelController::class, 'store'])
+            ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.orders_card.create')
+            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create');
+        Route::patch('service-laborer-levels/{levelId}', [ServiceLaborerLevelController::class, 'update'])
+            ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.orders_card.create')
+            ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create');
         Route::get('service-laborers', [ServiceLaborerController::class, 'index'])
             ->middleware('erp.permission:sales.create|pos.checkout.create|pos.terminal.view|pos.till_management.create|centrix_as_mobile.orders_card.create');
         Route::get('service-laborer-payments', [ServiceLaborerPaymentsController::class, 'index'])
