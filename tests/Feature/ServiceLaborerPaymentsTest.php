@@ -93,10 +93,15 @@ class ServiceLaborerPaymentsTest extends TestCase
             ->assertJsonPath('data.status', 'paid')
             ->json('data');
 
+        $casualCategoryId = (int) ExpenseGroup::query()
+            ->where('organization_id', $user->organization_id)
+            ->where('group_name', 'Casual payments')
+            ->value('id');
+        $this->assertGreaterThan(0, $casualCategoryId);
         $this->assertDatabaseHas('expenses', [
             'id' => $payout['expense_id'],
             'branch_id' => $branchId,
-            'expense_group_id' => $expenseGroupId,
+            'expense_group_id' => $casualCategoryId,
             'expense_amount' => 600,
             'payment_method_id' => $paymentMethodId,
         ]);
@@ -175,7 +180,12 @@ class ServiceLaborerPaymentsTest extends TestCase
             ->first();
         $this->assertNotNull($weeklyExpense);
         $this->assertSame(900.0, (float) $weeklyExpense->expense_amount);
-        $this->assertSame($expenseGroupId, (int) $weeklyExpense->expense_group_id);
+        $casualCategoryId = (int) ExpenseGroup::query()
+            ->where('organization_id', $user->organization_id)
+            ->where('group_name', 'Casual payments')
+            ->value('id');
+        $this->assertGreaterThan(0, $casualCategoryId);
+        $this->assertSame($casualCategoryId, (int) $weeklyExpense->expense_group_id);
         $this->assertSame($paymentMethod->id, (int) $weeklyExpense->payment_method_id);
         $this->assertSame(
             1,

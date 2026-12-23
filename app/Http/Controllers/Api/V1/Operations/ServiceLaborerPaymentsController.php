@@ -382,6 +382,9 @@ class ServiceLaborerPaymentsController extends Controller
         $user = $request->user();
         $laborer = $this->laborerForBranch($organizationId, $laborerId, $branchId);
         $amount = round((float) $data['amount'], 2);
+        $data['expense_group_id'] = (int) app(\App\Services\Accounting\CasualPaymentExpenseCategoryService::class)
+            ->ensure($organizationId)
+            ->id;
         $expenseData = [
             'branch_id' => $branchId,
             'expense_group_id' => (int) $data['expense_group_id'],
@@ -530,7 +533,9 @@ class ServiceLaborerPaymentsController extends Controller
             ? ($data['payment_method_mode'] ?? 'per_branch')
             : 'branch';
         $user = $request->user();
-        $expenseGroupId = (int) $data['expense_group_id'];
+        $expenseGroupId = (int) app(\App\Services\Accounting\CasualPaymentExpenseCategoryService::class)
+            ->ensure($organizationId)
+            ->id;
         if ($scope === 'organization') {
             $this->ensureOrganizationAdmin($request);
             $branchRows = Branch::query()

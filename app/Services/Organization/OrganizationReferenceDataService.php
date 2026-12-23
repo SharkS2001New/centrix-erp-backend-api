@@ -255,7 +255,7 @@ class OrganizationReferenceDataService
             return;
         }
 
-        foreach (['Fuel', 'Utilities', 'Rent', 'Salaries', 'Office Supplies', 'Maintenance', 'Other'] as $groupName) {
+        foreach (['Fuel', 'Utilities', 'Rent', 'Salaries', 'Office Supplies', 'Maintenance', 'Other', 'Casual payments'] as $groupName) {
             DB::table('expense_groups')->insert([
                 'group_name' => $groupName,
                 'organization_id' => $organizationId,

@@ -15,6 +15,7 @@ use App\Services\Erp\FloatSessionValidator;
 use App\Services\Erp\OrderWorkflowService;
 use App\Services\Erp\TillSessionAuthorization;
 use App\Services\Erp\TillVarianceJournal;
+use App\Services\Accounting\CasualPaymentExpenseCategoryService;
 use App\Services\Organization\OrganizationReferenceDataService;
 use App\Services\Pos\TillReportMetrics;
 use App\Services\Sales\OrgPaymentMethodFilter;
@@ -352,10 +353,12 @@ class TillOperationsController extends Controller
                 'data' => [],
                 'cash_payment_method_id' => null,
                 'payment_methods' => [],
+                'casual_payment_category' => null,
             ]);
         }
 
         app(OrganizationReferenceDataService::class)->ensureExpensePaymentMethods($orgId);
+        $casualCategory = app(CasualPaymentExpenseCategoryService::class)->ensure($orgId);
         $access = app(UserAccessService::class);
         $branchId = $access->branchId($request->user());
         if ($request->filled('branch_id')) {
@@ -425,6 +428,10 @@ class TillOperationsController extends Controller
             'data' => $rows,
             'cash_payment_method_id' => $cashId,
             'payment_methods' => $paymentMethods,
+            'casual_payment_category' => [
+                'id' => (int) $casualCategory->id,
+                'group_name' => (string) $casualCategory->group_name,
+            ],
         ]);
     }
 
