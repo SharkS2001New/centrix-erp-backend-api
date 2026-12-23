@@ -75,6 +75,11 @@ Schedule::command('erp:notify-expiring-stock')
     ->withoutOverlapping()
     ->appendOutputTo(storage_path('logs/expiring-stock-alerts.log'));
 
+Schedule::command('erp:clear-stale-in-app-notifications')
+    ->everyFiveMinutes()
+    ->withoutOverlapping()
+    ->appendOutputTo(storage_path('logs/clear-stale-in-app-notifications.log'));
+
 Schedule::command('erp:send-ai-insights')
     ->everyMinute()
     ->withoutOverlapping()

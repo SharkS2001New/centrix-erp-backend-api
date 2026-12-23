@@ -65,4 +65,29 @@ class NotificationWorkspaceMatcherTest extends TestCase
         $this->assertTrue($this->matcher->belongsToWorkspace($item, 'backoffice'));
         $this->assertFalse($this->matcher->belongsToWorkspace($item, 'distribution'));
     }
+
+    public function test_inventory_expiry_alert_belongs_to_backoffice(): void
+    {
+        $item = [
+            'type' => 'alert',
+            'title' => 'Inventory expiry alert',
+            'action_url' => '/inventory/expiring',
+        ];
+
+        $this->assertTrue($this->matcher->belongsToWorkspace($item, 'backoffice'));
+        $this->assertTrue($this->matcher->belongsToWorkspace($item, 'hospitality_backoffice'));
+        $this->assertFalse($this->matcher->belongsToWorkspace($item, 'pos'));
+    }
+
+    public function test_pos_catalog_pricing_does_not_belong_to_backoffice(): void
+    {
+        $item = [
+            'type' => 'catalog_pricing',
+            'title' => 'Price updated',
+            'action_url' => '/pos',
+        ];
+
+        $this->assertTrue($this->matcher->belongsToWorkspace($item, 'pos'));
+        $this->assertFalse($this->matcher->belongsToWorkspace($item, 'backoffice'));
+    }
 }

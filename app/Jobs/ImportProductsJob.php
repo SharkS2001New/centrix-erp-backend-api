@@ -92,6 +92,13 @@ class ImportProductsJob implements ShouldQueue
             $adminSettings = is_array($organization->module_settings['admin'] ?? null)
                 ? $organization->module_settings['admin']
                 : [];
+            $inventorySettings = is_array($organization->module_settings['inventory'] ?? null)
+                ? $organization->module_settings['inventory']
+                : [];
+            $orgTracksBatches = filter_var(
+                $inventorySettings['enable_receive_batch_tracking'] ?? false,
+                FILTER_VALIDATE_BOOLEAN,
+            );
             $allowDuplicateProductNames = (bool) ($adminSettings['allow_duplicate_product_names'] ?? false);
             $created = 0;
             $skipped = 0;
@@ -231,18 +238,27 @@ class ImportProductsJob implements ShouldQueue
                         $body['manage_stock'] = true;
                     }
 
-                    unset($body['stock_in_shop'], $body['stock_in_store']);
+                    unset($body['stock_in_shop'], $body['stock_in_store'], $body['batch_no'], $body['expiry_date']);
                     $openingShop = (float) ($row['stock_in_shop'] ?? $row['outlet_stock'] ?? $row['quantity'] ?? 0);
                     $openingStore = (float) ($row['stock_in_store'] ?? $row['storeroom_stock'] ?? 0);
                     $openingBranchId = $this->resolveOpeningBranchId($row, $user, $organizationId, $access, $catalogBranchId);
+                    $opening = $this->openingStockPayload(
+                        $row,
+                        $body,
+                        $openingBranchId,
+                        $openingShop,
+                        $openingStore,
+                        $orgTracksBatches,
+                    );
 
                     $product = Product::create($body);
-                    if ($openingBranchId > 0 && ($openingShop > 0 || $openingStore > 0)) {
-                        app(OpeningStockService::class)->applyOnProductCreate($user, $product->product_code, (int) $product->id, [
-                            'branch_id' => $openingBranchId,
-                            'shop_quantity' => $openingShop,
-                            'store_quantity' => $openingStore,
-                        ]);
+                    if ($opening !== null) {
+                        app(OpeningStockService::class)->applyOnProductCreate(
+                            $user,
+                            $product->product_code,
+                            (int) $product->id,
+                            $opening,
+                        );
                     }
                     if ($codeKey !== '') {
                         $seenCodes[$codeKey] = true;
@@ -624,7 +640,106 @@ class ImportProductsJob implements ShouldQueue
             }
         }
 
+        $trackBatch = $this->parseImportFlag(
+            $row['track_batch_expiry'] ?? $row['track_batch'] ?? $row['batch_tracking'] ?? null,
+        );
+        if ($trackBatch !== null) {
+            $body['track_batch_expiry'] = $trackBatch;
+        }
+
         return $body;
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     * @param  array<string, mixed>  $body
+     * @return array{branch_id: int, shop_quantity: float, store_quantity: float, batch_no?: string, expiry_date?: string}|null
+     */
+    protected function openingStockPayload(
+        array $row,
+        array $body,
+        int $openingBranchId,
+        float $openingShop,
+        float $openingStore,
+        bool $orgTracksBatches,
+    ): ?array {
+        if ($openingBranchId <= 0 || ($openingShop <= 0 && $openingStore <= 0)) {
+            return null;
+        }
+
+        $opening = [
+            'branch_id' => $openingBranchId,
+            'shop_quantity' => $openingShop,
+            'store_quantity' => $openingStore,
+        ];
+        $productTracksBatches = array_key_exists('track_batch_expiry', $body)
+            ? (bool) $body['track_batch_expiry']
+            : true;
+        if (! $orgTracksBatches || ! $productTracksBatches) {
+            return $opening;
+        }
+
+        $batchNo = trim((string) (
+            $row['batch_no']
+            ?? $row['batch_number']
+            ?? $row['lot_number']
+            ?? $row['batch']
+            ?? $row['lot']
+            ?? ''
+        ));
+        $expiryDate = $this->parseImportExpiryDate(
+            $row['expiry_date'] ?? $row['expiry'] ?? $row['batch_expiry'] ?? $row['expires_on'] ?? null,
+        );
+        if ($batchNo === '') {
+            throw new \InvalidArgumentException(
+                'Batch number is required for opening stock when batch tracking is enabled.',
+            );
+        }
+        if ($expiryDate === null) {
+            throw new \InvalidArgumentException(
+                'Expiry date is required for opening stock when batch tracking is enabled.',
+            );
+        }
+
+        $opening['batch_no'] = $batchNo;
+        $opening['expiry_date'] = $expiryDate;
+
+        return $opening;
+    }
+
+    protected function parseImportExpiryDate(mixed $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $raw = trim((string) $value);
+        if ($raw === '') {
+            return null;
+        }
+
+        if (preg_match('/^(\d{4}-\d{2}-\d{2})(?:[T\s].*)?$/', $raw, $matches) === 1) {
+            return $matches[1];
+        }
+
+        if (is_numeric($raw) && (float) $raw > 20000 && (float) $raw < 80000) {
+            $unix = ((int) round((float) $raw) - 25569) * 86400;
+
+            return gmdate('Y-m-d', $unix);
+        }
+
+        foreach (['d/m/Y', 'd-m-Y', 'j/n/Y', 'j-n-Y'] as $format) {
+            $parsed = \DateTimeImmutable::createFromFormat('!'.$format, $raw);
+            if ($parsed instanceof \DateTimeImmutable && $parsed->format($format) === $raw) {
+                return $parsed->format('Y-m-d');
+            }
+        }
+
+        try {
+            return \Carbon\Carbon::parse($raw)->format('Y-m-d');
+        } catch (\Throwable) {
+            throw new \InvalidArgumentException('Expiry date must be a valid date (YYYY-MM-DD).');
+        }
     }
 
     protected function parseImportFlag(mixed $value): ?bool

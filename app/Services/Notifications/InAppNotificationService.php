@@ -8,10 +8,14 @@ use App\Models\User;
 use App\Services\Mobile\FcmPushNotificationService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use InvalidArgumentException;
 
 class InAppNotificationService
 {
+    /** Normal (non-approval) notifications stay in the inbox for this many hours. */
+    public const NORMAL_TTL_HOURS = 2;
+
     /** @param  array<string, mixed>  $data */
     public function createForUser(User $recipient, array $data): InAppNotification
     {
@@ -40,12 +44,64 @@ class InAppNotificationService
 
     public function unreadCount(User $user, ?string $workspace = null): int
     {
+        $this->expireStaleNormalNotificationsForUserThrottled($user);
+
         $query = $this->visibleQuery($user)
             ->where('is_read', false)
             ->whereNull('resolved_at');
         $this->applyWorkspaceFilter($query, $workspace);
 
         return $query->count();
+    }
+
+    /** Unread items plus pending approvals still shown in the bell. */
+    public function activeCount(User $user, ?string $workspace = null): int
+    {
+        $this->expireStaleNormalNotificationsForUserThrottled($user);
+
+        $query = $this->activeQuery($user);
+        $this->applyWorkspaceFilter($query, $workspace);
+
+        return $query->count();
+    }
+
+    public function expireStaleNormalNotificationsForUserThrottled(User $user): void
+    {
+        $cacheKey = 'in_app_notifications_expire:'.$user->id;
+        if (! Cache::add($cacheKey, 1, 60)) {
+            return;
+        }
+
+        $this->expireStaleNormalNotifications((int) $user->id, (int) $user->organization_id);
+    }
+
+    /**
+     * Auto-clear informational notifications after NORMAL_TTL_HOURS.
+     * Pending approval notifications stay until the request is resolved.
+     */
+    public function expireStaleNormalNotifications(?int $userId = null, ?int $organizationId = null): int
+    {
+        $cutoff = now()->subHours(self::NORMAL_TTL_HOURS);
+        $query = InAppNotification::query()
+            ->whereNull('dismissed_at')
+            ->where('created_at', '<=', $cutoff)
+            ->where(function ($query) {
+                $query->where('type', '!=', 'approval')
+                    ->orWhereDoesntHave('actionRequest', fn ($actionRequest) => $actionRequest->where('status', 'pending'));
+            });
+
+        if ($userId) {
+            $query->where('user_id', $userId);
+        }
+        if ($organizationId) {
+            $query->where('organization_id', $organizationId);
+        }
+
+        return $query->update([
+            'dismissed_at' => now(),
+            'is_read' => true,
+            'read_at' => now(),
+        ]);
     }
 
     /** Highest visible notification id (any read state) for client watermark polls. */
@@ -75,6 +131,8 @@ class InAppNotificationService
     /** @return Collection<int, array<string, mixed>> */
     public function listRecent(User $user, int $limit = 20, ?string $workspace = null): Collection
     {
+        $this->expireStaleNormalNotificationsForUserThrottled($user);
+
         $query = $this->activeQuery($user)
             ->with(['actionRequest.requester', 'creator'])
             ->orderByDesc('created_at')
@@ -87,6 +145,8 @@ class InAppNotificationService
     /** @param  array<string, mixed>  $filters */
     public function paginate(User $user, array $filters = []): LengthAwarePaginator
     {
+        $this->expireStaleNormalNotificationsForUserThrottled($user);
+
         $query = $this->visibleQuery($user)
             ->with(['actionRequest.requester', 'creator']);
         $this->applyWorkspaceFilter($query, $filters['workspace'] ?? null);

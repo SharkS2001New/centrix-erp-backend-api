@@ -150,9 +150,8 @@ class NotificationWorkspaceMatcher
                 return false;
             }
 
-            $owning = $this->workspaceForActionPath($path);
-            if ($owning !== null) {
-                return $owning === $workspace;
+            if ($this->pathMatchesAnyWorkspace($path)) {
+                return $this->pathBelongsToWorkspace($path, $workspace);
             }
         }
 
@@ -184,12 +183,15 @@ class NotificationWorkspaceMatcher
             });
         }
 
-        if ($workspace === 'backoffice' || $workspace === 'pos') {
-            $belongs->orWhere('type', 'catalog_pricing');
-        }
-
         foreach (self::PREFIXES_BY_WORKSPACE[$workspace] ?? [] as $prefix) {
-            $belongs->orWhere('action_url', 'like', $prefix.'%');
+            $belongs->orWhere(function (Builder $url) use ($prefix) {
+                $url->where('action_url', 'like', $prefix.'%');
+                foreach ($this->allPrefixesLongestFirst() as $otherPrefix) {
+                    if (strlen($otherPrefix) > strlen($prefix)) {
+                        $url->where('action_url', 'not like', $otherPrefix.'%');
+                    }
+                }
+            });
         }
 
         $modules = self::MODULES_BY_WORKSPACE[$workspace] ?? [];
@@ -259,24 +261,54 @@ class NotificationWorkspaceMatcher
         return $path;
     }
 
-    private function workspaceForActionPath(string $path): ?string
+    private function pathPrefixScore(string $path, array $prefixes): int
     {
-        $bestId = null;
-        $bestLen = -1;
-
-        foreach (self::PREFIXES_BY_WORKSPACE as $workspaceId => $prefixes) {
-            foreach ($prefixes as $prefix) {
-                if ($path === $prefix || str_starts_with($path, $prefix.'/') || str_starts_with($path, $prefix)) {
-                    $score = strlen($prefix);
-                    if ($score > $bestLen) {
-                        $bestLen = $score;
-                        $bestId = $workspaceId;
-                    }
-                }
+        $best = -1;
+        foreach ($prefixes as $prefix) {
+            if ($path === $prefix || str_starts_with($path, $prefix.'/') || str_starts_with($path, $prefix)) {
+                $best = max($best, strlen($prefix));
             }
         }
 
-        return $bestId;
+        return $best;
+    }
+
+    private function pathBelongsToWorkspace(string $path, string $workspace): bool
+    {
+        if ($path === '' || $path === '/notifications') {
+            return false;
+        }
+
+        $score = $this->pathPrefixScore($path, self::PREFIXES_BY_WORKSPACE[$workspace] ?? []);
+        if ($score < 0) {
+            return false;
+        }
+
+        foreach (self::PREFIXES_BY_WORKSPACE as $otherId => $prefixes) {
+            if ($otherId === $workspace) {
+                continue;
+            }
+            if ($this->pathPrefixScore($path, $prefixes) > $score) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function pathMatchesAnyWorkspace(string $path): bool
+    {
+        if ($path === '' || $path === '/notifications') {
+            return false;
+        }
+
+        foreach (self::PREFIXES_BY_WORKSPACE as $prefixes) {
+            if ($this->pathPrefixScore($path, $prefixes) >= 0) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

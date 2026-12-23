@@ -411,4 +411,108 @@ class InAppNotificationTest extends TestCase
             ->assertOk()
             ->assertJsonPath('count', 1);
     }
+
+    public function test_backoffice_count_matches_visible_inventory_alerts_and_excludes_pos_price_updates(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+        DB::table('in_app_notifications')->where('user_id', $admin->id)->delete();
+
+        app(\App\Services\Notifications\InAppNotificationService::class)->createForUser($admin, [
+            'organization_id' => $admin->organization_id,
+            'type' => 'alert',
+            'severity' => 'warning',
+            'title' => 'Inventory expiry alert',
+            'message' => 'Batches expiring',
+            'action_url' => '/inventory/expiring',
+        ]);
+        app(\App\Services\Notifications\InAppNotificationService::class)->createForUser($admin, [
+            'organization_id' => $admin->organization_id,
+            'type' => 'catalog_pricing',
+            'severity' => 'default',
+            'title' => 'Price updated',
+            'message' => 'POS prices changed',
+            'action_url' => '/pos',
+        ]);
+
+        $this->getJson('/api/v1/notifications/unread-count?workspace=backoffice')
+            ->assertOk()
+            ->assertJsonPath('count', 1);
+
+        $backoffice = $this->getJson('/api/v1/notifications?workspace=backoffice')
+            ->assertOk()
+            ->json('data');
+        $this->assertCount(1, $backoffice);
+        $this->assertSame('/inventory/expiring', $backoffice[0]['action_url']);
+
+        $this->getJson('/api/v1/notifications/unread-count?workspace=pos')
+            ->assertOk()
+            ->assertJsonPath('count', 1);
+    }
+
+    public function test_normal_notifications_auto_clear_after_two_hours_but_pending_approvals_remain(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($admin);
+        DB::table('in_app_notifications')->where('user_id', $admin->id)->delete();
+
+        $notifications = app(\App\Services\Notifications\InAppNotificationService::class);
+        $notifications->createForUser($admin, [
+            'organization_id' => $admin->organization_id,
+            'type' => 'alert',
+            'severity' => 'warning',
+            'title' => 'Inventory expiry alert',
+            'message' => 'Batches expiring',
+            'action_url' => '/inventory/expiring',
+        ]);
+
+        $actionRequestId = DB::table('action_requests')->insertGetId([
+            'organization_id' => $admin->organization_id,
+            'type' => 'discount',
+            'module' => 'sales',
+            'reference_type' => 'sale',
+            'reference_id' => 1,
+            'requested_by' => $admin->id,
+            'status' => 'pending',
+            'title' => 'Discount approval requested',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $notifications->createForUser($admin, [
+            'organization_id' => $admin->organization_id,
+            'action_request_id' => $actionRequestId,
+            'type' => 'approval',
+            'severity' => 'warning',
+            'title' => 'Discount approval requested',
+            'message' => 'A discount needs approval',
+            'action_url' => '/sales/orders/queues/pending-approval',
+        ]);
+
+        $this->getJson('/api/v1/notifications/unread-count')
+            ->assertOk()
+            ->assertJsonPath('count', 2)
+            ->assertJsonPath('active_count', 2);
+
+        $this->travel(3)->hours();
+        \Illuminate\Support\Facades\Cache::flush();
+
+        $this->getJson('/api/v1/notifications/unread-count')
+            ->assertOk()
+            ->assertJsonPath('count', 1)
+            ->assertJsonPath('active_count', 1)
+            ->assertJsonPath('pending_approvals_count', 1);
+
+        $this->assertNotNull(
+            DB::table('in_app_notifications')
+                ->where('user_id', $admin->id)
+                ->where('title', 'Inventory expiry alert')
+                ->value('dismissed_at')
+        );
+        $this->assertNull(
+            DB::table('in_app_notifications')
+                ->where('user_id', $admin->id)
+                ->where('title', 'Discount approval requested')
+                ->value('dismissed_at')
+        );
+    }
 }

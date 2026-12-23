@@ -10,6 +10,7 @@ use App\Models\CurrentStock;
 use App\Models\Organization;
 use App\Models\Product;
 use App\Models\ProductAttributeDefinition;
+use App\Models\StockReceipt;
 use App\Models\ProductSize;
 use App\Models\SubCategory;
 use App\Models\Uom;
@@ -637,6 +638,78 @@ class ImportProductsTest extends TestCase
     }
 
     /** @return array{0: Category, 1: SubCategory, 2: Uom} */
+    public function test_product_import_records_opening_stock_batch_and_expiry(): void
+    {
+        $admin = User::query()->where('username', 'admin')->firstOrFail();
+        $organizationId = (int) $admin->organization_id;
+        [, $subcategory, $uom] = $this->catalogFixtures($organizationId);
+        $organization = Organization::query()->findOrFail($organizationId);
+        $originalSettings = $organization->module_settings;
+        $settings = is_array($originalSettings) ? $originalSettings : [];
+        $settings['inventory']['enable_receive_batch_tracking'] = true;
+        $organization->update(['module_settings' => $settings]);
+
+        try {
+            $task = BackgroundTask::createPending('product_import', $organizationId, (int) $admin->id, [
+                'rows' => [
+                    [
+                        'product_code' => 'IMPORT-BATCH-001',
+                        'product_name' => 'Imported batch product',
+                        'subcategory_id' => $subcategory->id,
+                        'unit_id' => $uom->id,
+                        'unit_price' => 100,
+                        'stock_in_shop' => 6,
+                        'batch_no' => 'IMP-LOT-01',
+                        'expiry_date' => '2027-12-31',
+                        'branch_id' => $admin->branch_id,
+                    ],
+                    [
+                        'product_code' => 'IMPORT-BATCH-MISSING',
+                        'product_name' => 'Imported missing batch',
+                        'subcategory_id' => $subcategory->id,
+                        'unit_id' => $uom->id,
+                        'unit_price' => 100,
+                        'stock_in_shop' => 3,
+                        'branch_id' => $admin->branch_id,
+                    ],
+                ],
+            ]);
+
+            $this->app->call([new ImportProductsJob($task->id), 'handle']);
+            $task->refresh();
+
+            $this->assertSame(1, $task->result['created'] ?? null);
+            $this->assertSame(1, $task->result['failed'] ?? null);
+            $this->assertStringContainsString(
+                'Batch number is required',
+                $task->result['failures'][0]['message'] ?? '',
+            );
+            $this->assertDatabaseHas('products', [
+                'organization_id' => $organizationId,
+                'product_code' => 'IMPORT-BATCH-001',
+            ]);
+            $this->assertDatabaseMissing('products', [
+                'organization_id' => $organizationId,
+                'product_code' => 'IMPORT-BATCH-MISSING',
+            ]);
+            $this->assertDatabaseHas('stock_receipts', [
+                'product_code' => 'IMPORT-BATCH-001',
+                'batch_no' => 'IMP-LOT-01',
+            ]);
+            $this->assertSame(
+                '2027-12-31',
+                StockReceipt::query()
+                    ->where('product_code', 'IMPORT-BATCH-001')
+                    ->where('batch_no', 'IMP-LOT-01')
+                    ->firstOrFail()
+                    ->expiry_date
+                    ?->format('Y-m-d'),
+            );
+        } finally {
+            $organization->update(['module_settings' => $originalSettings]);
+        }
+    }
+
     protected function catalogFixtures(int $organizationId): array
     {
         $category = Category::query()
