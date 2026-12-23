@@ -320,3 +320,23 @@ made.
   amounts from the live screenshot were not reproduced locally. Temporary
   local login token used for the check was revoked. No production data was
   changed. No commit or push.
+
+## Follow-up 2026-12-23 — sales-rep product catalog reservation crash
+
+- Production alert for BONISO user Fida Wangui: `GET /api/v1/products`
+  failed with `Undefined property: Illuminate\Database\MySqlConnection::$stock_location`
+  at `SalesRepStockAllocationService.php:631`.
+- Cause: commit `92dda09b` split the reservation query so
+  `constrainActiveReservations()` could run, then continued the builder chain
+  without assigning `->get()` back to `$reserved`. `foreach ($reserved as $row)`
+  then iterated the query builder's public properties, starting with the MySQL
+  connection. The same `catalogBalances()` path is used by current-stock
+  responses for reps.
+- Fix: assign the reservation query result again. Active holds still go through
+  `constrainActiveReservations()`. Response fields are unchanged.
+- Reproduction before the fix: `SalesRepStockAllocationTest::test_admin_allocates_shop_stock_and_rep_catalog_only_exposes_own_balance`
+  returned 500 with the same MySqlConnection error.
+- After the fix, `php artisan test tests/Feature/SalesRepStockAllocationTest.php`
+  passed 18 tests and 240 assertions, including a new catalog case that keeps an
+  active reservation of 2 and ignores a released hold of 1. No production data
+  was changed. No commit or push.

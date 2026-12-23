@@ -590,7 +590,7 @@ class SalesRepStockAllocationService
             ->whereIn('sr.branch_id', $branchIds)
             ->whereIn('sr.product_code', $codes);
         app(BranchStockService::class)->constrainActiveReservations($reserved, 'sr');
-        $reserved
+        $reserved = $reserved
             ->when(
                 $usesUnassignedPool,
                 fn ($query) => $query->join('users as reservation_users', 'reservation_users.id', '=', 'sr.reserved_by')

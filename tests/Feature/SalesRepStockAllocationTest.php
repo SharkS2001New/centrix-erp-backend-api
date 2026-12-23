@@ -8,6 +8,7 @@ use App\Models\Product;
 use App\Models\RetailPackageSetting;
 use App\Models\Role;
 use App\Models\Sale;
+use App\Models\StockReservation;
 use App\Models\Uom;
 use App\Models\User;
 use App\Services\Catalog\ProductStyleCatalogueService;
@@ -1007,6 +1008,50 @@ class SalesRepStockAllocationTest extends TestCase
         $this->assertFalse(
             app(\App\Services\Inventory\SalesRepStockAllocationService::class)->enabledFor($this->admin),
         );
+    }
+
+    public function test_rep_product_catalog_subtracts_active_reservations_without_error(): void
+    {
+        $this->allocate(5);
+
+        StockReservation::query()->create([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'quantity' => 2,
+            'reserved_by' => $this->rep->id,
+        ]);
+        StockReservation::query()->create([
+            'organization_id' => $this->admin->organization_id,
+            'branch_id' => $this->branchId,
+            'product_code' => $this->product->product_code,
+            'stock_location' => 'shop',
+            'quantity' => 1,
+            'reserved_by' => $this->rep->id,
+            'released_at' => now(),
+        ]);
+
+        Sanctum::actingAs($this->rep);
+        $product = $this->getJson('/api/v1/products?'.http_build_query([
+            'branch_id' => $this->branchId,
+            'product_codes' => $this->product->product_code,
+            'sales_stock' => 1,
+        ]))->assertOk()->json('data.0');
+
+        $this->assertEquals(5, (float) ($product['stock_on_hand_shop'] ?? 0));
+        $this->assertEquals(5, (float) ($product['rep_stock']['shop_quantity'] ?? 0));
+        $this->assertEquals(2, (float) ($product['rep_stock']['shop_reserved'] ?? 0));
+        $this->assertEquals(3, (float) ($product['rep_stock']['shop_available'] ?? 0));
+        $this->assertEquals(3, (float) ($product['stock_available_shop'] ?? 0));
+        $this->assertEquals(3, (float) ($product['stock_in_shop'] ?? 0));
+
+        $shown = $this->getJson("/api/v1/products/{$this->product->product_code}?".http_build_query([
+            'branch_id' => $this->branchId,
+            'sales_stock' => 1,
+        ]))->assertOk()->json();
+        $this->assertEquals(2, (float) ($shown['rep_stock']['shop_reserved'] ?? 0));
+        $this->assertEquals(3, (float) ($shown['rep_stock']['shop_available'] ?? 0));
     }
 
     protected function allocate(float $quantity): array
