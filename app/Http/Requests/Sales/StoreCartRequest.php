@@ -52,6 +52,11 @@ class StoreCartRequest extends FormRequest
             'lines.*.service_expenses' => 'sometimes|array|max:50',
             'lines.*.service_expenses.*.description' => 'required|string|max:200',
             'lines.*.service_expenses.*.amount' => 'required|numeric|gt:0|max:1000000000',
+            'lines.*.service_expenses.*.quantity' => 'nullable|numeric|gt:0|max:1000000000',
+            'lines.*.service_expenses.*.is_paid' => 'nullable|boolean',
+            'lines.*.service_expenses.*.supplier_id' => 'nullable|integer|min:1',
+            'lines.*.service_expenses.*.taken_by_casuals' => 'nullable|boolean',
+            'lines.*.service_expenses.*.taken_by_name' => 'nullable|string|max:120',
             'order_discount' => 'sometimes|numeric|min:0',
             // Outbox sync: create a dedicated TemporaryCart so till DELETE / next-order
             // wipe cannot empty the cart between PUT lines and checkout.

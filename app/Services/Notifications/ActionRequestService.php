@@ -156,7 +156,12 @@ class ActionRequestService
                     'approvers' => ['No inventory managers are assigned to the destination branch.'],
                 ]);
             }
-            if ($type === 'branch_stock_transfer_acceptance' || $this->inAppApprovalRequestEnabled($requester)) {
+            // Discount requests always notify approvers — the workflow is unusable without the bell.
+            if (
+                $type === 'branch_stock_transfer_acceptance'
+                || $type === 'discount'
+                || $this->inAppApprovalRequestEnabled($requester)
+            ) {
                 foreach ($recipients as $recipient) {
                     $this->notifications->createForUser($recipient, [
                         'organization_id' => $requester->organization_id,

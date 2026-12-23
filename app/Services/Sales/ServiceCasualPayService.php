@@ -186,6 +186,7 @@ class ServiceCasualPayService
         int $branchId,
         float $quantity,
         array $assignments,
+        ?float $unitPrice = null,
     ): array {
         if ($assignments === []) {
             throw ValidationException::withMessages([
@@ -193,7 +194,17 @@ class ServiceCasualPayService
             ]);
         }
 
-        $rates = collect($this->presentRates($product))->keyBy('level_id');
+        $salePrice = $unitPrice ?? (float) ($product->unit_price ?? 0);
+        $ruleRates = app(ServicePaymentRuleService::class)->saleRates($product, $salePrice);
+        $sharedAmount = null;
+        if ($ruleRates !== null && ($ruleRates['mode'] ?? '') === 'shared') {
+            $sharedAmount = (float) ($ruleRates['shared_amount'] ?? 0);
+            $rates = collect();
+        } elseif ($ruleRates !== null) {
+            $rates = collect($ruleRates['rates'] ?? [])->keyBy('level_id');
+        } else {
+            $rates = collect($this->presentRates($product))->keyBy('level_id');
+        }
         $resolved = [];
         foreach ($assignments as $assignment) {
             $laborer = ServiceLaborer::query()
@@ -236,14 +247,16 @@ class ServiceCasualPayService
             ];
         }
 
-        if ($rates->isEmpty()) {
+        if ($sharedAmount === null && $rates->isEmpty()) {
             $custom = collect($resolved)->contains(fn (array $row): bool => $row['amount'] !== null);
             if (! $custom) {
                 return $resolved;
             }
         }
 
-        $defaults = $this->defaultSplit($resolved, $rates->all(), $quantity);
+        $defaults = $sharedAmount !== null
+            ? $this->defaultSharedSplit($resolved, $sharedAmount, $quantity)
+            : $this->defaultSplit($resolved, $rates->all(), $quantity);
         $provided = collect($resolved)->every(fn (array $row): bool => $row['amount'] !== null);
         if ($provided) {
             $expected = round(array_sum(array_column($defaults, 'amount')), 2);
@@ -275,6 +288,8 @@ class ServiceCasualPayService
 
         $this->reverseEarningsForSale($sale);
 
+        $sale->loadMissing('customer');
+        $customerName = $sale->customerDisplayName();
         $items = SaleItem::query()->where('sale_id', $sale->id)->orderBy('line_no')->get();
         $workDate = Carbon::parse($sale->created_at ?? now())->toDateString();
         foreach ($items as $item) {
@@ -291,17 +306,21 @@ class ServiceCasualPayService
                 if ($amount <= 0 || $laborerId <= 0 || $sale->branch_id === null) {
                     continue;
                 }
-                ServiceLaborerEarning::query()->create([
+                $earning = [
                     'organization_id' => $sale->organization_id,
                     'branch_id' => $sale->branch_id,
                     'service_laborer_id' => $laborerId,
                     'work_date' => $workDate,
                     'amount' => $amount,
-                    'description' => trim((string) ($item->product_name ?: 'Service')).' casual pay',
+                    'description' => trim((string) ($item->product_name ?: 'Service')).' for '.$customerName,
                     'recorded_by' => (int) $user->id,
                     'sale_id' => $sale->id,
                     'sale_item_id' => $item->id,
-                ]);
+                ];
+                if (Schema::hasColumn('service_laborer_earnings', 'customer_name')) {
+                    $earning['customer_name'] = $customerName;
+                }
+                ServiceLaborerEarning::query()->create($earning);
             }
         }
     }
@@ -389,6 +408,35 @@ class ServiceCasualPayService
             $split[] = [
                 ...$casual,
                 'amount' => $amounts[$index],
+            ];
+        }
+
+        return $split;
+    }
+
+    /**
+     * @param  list<array{service_laborer_id: int, full_name: string, level_id: int|null, level_name: string|null, amount: float|null}>  $casuals
+     * @return list<array{service_laborer_id: int, full_name: string, level_id: int|null, level_name: string|null, amount: float}>
+     */
+    private function defaultSharedSplit(array $casuals, float $sharedAmount, float $quantity): array
+    {
+        $pool = round(max(0, $sharedAmount) * max(0, $quantity), 2);
+        $count = count($casuals);
+        if ($count === 0) {
+            return [];
+        }
+
+        $share = round($pool / $count, 2);
+        $allocated = 0.0;
+        $split = [];
+        foreach ($casuals as $offset => $casual) {
+            $amount = $offset === $count - 1
+                ? round($pool - $allocated, 2)
+                : $share;
+            $allocated = round($allocated + $amount, 2);
+            $split[] = [
+                ...$casual,
+                'amount' => $amount,
             ];
         }
 

@@ -15,6 +15,7 @@ class ServiceLaborerEarning extends Model
         'work_date',
         'amount',
         'description',
+        'customer_name',
         'recorded_by',
         'sale_id',
         'sale_item_id',

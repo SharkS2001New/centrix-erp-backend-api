@@ -16,6 +16,7 @@ class ServiceLaborerWeeklyPayoutGroup extends Model
         'period_end',
         'paid_on',
         'amount',
+        'loan_deduction',
         'expense_group_id',
         'payment_method_id',
         'payment_method_name',
@@ -29,5 +30,6 @@ class ServiceLaborerWeeklyPayoutGroup extends Model
         'week_start' => 'date',
         'paid_on' => 'date',
         'amount' => 'decimal:2',
+        'loan_deduction' => 'decimal:2',
     ];
 }

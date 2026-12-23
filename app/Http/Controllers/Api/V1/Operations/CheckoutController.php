@@ -1478,6 +1478,7 @@ class CheckoutController extends Controller
                             (int) $sale->branch_id,
                             (float) $line->quantity,
                             $casualAssignments,
+                            (float) $line->unit_price,
                         );
                         $serviceLaborerId = $resolvedCasuals[0]['service_laborer_id'];
                         $serviceLaborerName = collect($resolvedCasuals)->pluck('full_name')->implode(', ');
@@ -1567,9 +1568,21 @@ class CheckoutController extends Controller
                     'service_components_used' => $serviceComponentsUsed !== null
                         ? json_encode($serviceComponentsUsed, JSON_THROW_ON_ERROR)
                         : null,
-                    'service_expenses' => $serviceExpenses !== null
-                        ? json_encode($serviceExpenses, JSON_THROW_ON_ERROR)
-                        : null,
+                    'service_expenses' => $product?->is_service && $serviceExpenses !== null
+                        ? json_encode(
+                            app(\App\Services\Sales\ServiceExpenseNormalizer::class)->normalize($product, [
+                                'service_expenses' => $serviceExpenses,
+                                'service_casuals' => $resolvedCasuals
+                                    ?? $line->service_casuals
+                                    ?? $line->service_casual_assignments
+                                    ?? null,
+                                'service_laborer_id' => $serviceLaborerId,
+                            ]) ?? [],
+                            JSON_THROW_ON_ERROR,
+                        )
+                        : ($serviceExpenses !== null
+                            ? json_encode($serviceExpenses, JSON_THROW_ON_ERROR)
+                            : null),
                 ];
             }
             if ($saleItemRows !== []) {
@@ -1979,6 +1992,8 @@ class CheckoutController extends Controller
             if ($runSideEffects) {
                 app(\App\Services\Sales\ServiceSaleExpenseService::class)
                     ->syncForSale($sale, $user, $gate);
+                app(\App\Services\Sales\ServiceMaterialDebtService::class)
+                    ->syncForSale($sale);
                 app(\App\Services\Sales\ServiceCasualPayService::class)
                     ->recordEarningsForSale($sale, $user, $gate);
                 $chargedMeta = app(SaleTokenCharge::class)->charge(

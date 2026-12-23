@@ -3,11 +3,14 @@
 namespace App\Services\Notifications\Handlers;
 
 use App\Models\ActionRequest;
+use App\Models\ServiceLaborerLoan;
 use App\Models\ServiceLaborerPayout;
 use App\Models\ServiceLaborerWeeklyPayoutGroup;
 use App\Models\User;
+use Illuminate\Support\Facades\Schema;
 use App\Services\Accounting\ExpenseApprovalService;
 use App\Services\Notifications\Contracts\ActionRequestHandler;
+use App\Services\Sales\CasualLoanService;
 
 class ExpenseActionRequestHandler implements ActionRequestHandler
 {
@@ -55,6 +58,17 @@ class ExpenseActionRequestHandler implements ActionRequestHandler
                     'status' => 'paid',
                     'updated_at' => now(),
                 ]);
+
+            if (Schema::hasTable('service_laborer_loans')
+                && Schema::hasColumn('service_laborer_loans', 'action_request_id')) {
+                ServiceLaborerLoan::query()
+                    ->where('action_request_id', $request->id)
+                    ->whereNull('expense_id')
+                    ->update([
+                        'expense_id' => $expense->id,
+                        'updated_at' => now(),
+                    ]);
+            }
         }
     }
 
@@ -65,6 +79,10 @@ class ExpenseActionRequestHandler implements ActionRequestHandler
             ->where('status', 'pending')
             ->first();
         if ($weeklyGroup !== null) {
+            $payoutIds = ServiceLaborerPayout::query()
+                ->where('weekly_payout_group_id', $weeklyGroup->id)
+                ->where('status', 'pending')
+                ->pluck('id');
             $weeklyGroup->update(['status' => 'rejected']);
             ServiceLaborerPayout::query()
                 ->where('weekly_payout_group_id', $weeklyGroup->id)
@@ -73,10 +91,18 @@ class ExpenseActionRequestHandler implements ActionRequestHandler
                     'status' => 'rejected',
                     'updated_at' => now(),
                 ]);
+            $loans = app(CasualLoanService::class);
+            foreach ($payoutIds as $payoutId) {
+                $loans->reversePayoutDeduction((int) $payoutId);
+            }
 
             return;
         }
 
+        $payoutIds = ServiceLaborerPayout::query()
+            ->where('action_request_id', $request->id)
+            ->where('status', 'pending')
+            ->pluck('id');
         ServiceLaborerPayout::query()
             ->where('action_request_id', $request->id)
             ->where('status', 'pending')
@@ -84,5 +110,22 @@ class ExpenseActionRequestHandler implements ActionRequestHandler
                 'status' => 'rejected',
                 'updated_at' => now(),
             ]);
+        $loans = app(CasualLoanService::class);
+        foreach ($payoutIds as $payoutId) {
+            $loans->reversePayoutDeduction((int) $payoutId);
+        }
+
+        if (Schema::hasTable('service_laborer_loans')
+            && Schema::hasColumn('service_laborer_loans', 'action_request_id')) {
+            ServiceLaborerLoan::query()
+                ->where('action_request_id', $request->id)
+                ->whereNull('expense_id')
+                ->where('status', 'open')
+                ->update([
+                    'status' => 'cancelled',
+                    'balance' => 0,
+                    'updated_at' => now(),
+                ]);
+        }
     }
 }

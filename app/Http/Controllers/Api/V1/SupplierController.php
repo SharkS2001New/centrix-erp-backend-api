@@ -276,7 +276,7 @@ class SupplierController extends BaseResourceController
     public function recalculateBalances(Request $request)
     {
         return response()->json([
-            'message' => 'Supplier balances are computed from LPO receipts, payments, and approved supplier credits.',
+            'message' => 'Supplier balances are computed from LPO receipts, unpaid service materials, payments, and approved supplier credits.',
             'recalculated' => true,
         ]);
     }

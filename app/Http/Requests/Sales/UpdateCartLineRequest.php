@@ -39,6 +39,11 @@ class UpdateCartLineRequest extends FormRequest
             'service_expenses' => 'sometimes|array|max:50',
             'service_expenses.*.description' => 'required|string|max:200',
             'service_expenses.*.amount' => 'required|numeric|gt:0|max:1000000000',
+            'service_expenses.*.quantity' => 'nullable|numeric|gt:0|max:1000000000',
+            'service_expenses.*.is_paid' => 'nullable|boolean',
+            'service_expenses.*.supplier_id' => 'nullable|integer|min:1',
+            'service_expenses.*.taken_by_casuals' => 'nullable|boolean',
+            'service_expenses.*.taken_by_name' => 'nullable|string|max:120',
             'update_no' => 'sometimes|integer|min:0',
         ];
     }

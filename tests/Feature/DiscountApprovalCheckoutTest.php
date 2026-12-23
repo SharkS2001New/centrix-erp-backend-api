@@ -573,6 +573,55 @@ class DiscountApprovalCheckoutTest extends TestCase
         ]);
     }
 
+    public function test_discount_request_notifies_approver_and_increments_pending_count(): void
+    {
+        $this->enableDiscountApproval();
+        $staff = $this->salesStaff();
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $org = Organization::findOrFail($admin->organization_id);
+        $settings = $org->module_settings ?? [];
+        $settings['notifications'] = array_merge($settings['notifications'] ?? [], [
+            'in_app_notify_on_approval_request' => false,
+            'in_app_notify_on_approval_outcome' => true,
+        ]);
+        $org->update(['module_settings' => $settings]);
+
+        Sanctum::actingAs($staff);
+
+        $cart = $this->createCartWithLine($staff);
+
+        $this->postJson("/api/v1/sales/carts/{$cart['id']}/discount-requests", [
+            'scope' => 'order',
+            'discount_amount' => 25,
+            'reason' => 'Promotional offer',
+        ])->assertAccepted();
+
+        $sale = $this->postJson("/api/v1/sales/carts/{$cart['id']}/checkout", [
+            'save_only' => true,
+        ])->assertCreated()
+            ->assertJsonPath('status', 'pending_approval')
+            ->json();
+
+        $this->assertDatabaseHas('in_app_notifications', [
+            'user_id' => $admin->id,
+            'type' => 'approval',
+            'is_read' => false,
+        ]);
+
+        Sanctum::actingAs($admin);
+
+        $this->getJson('/api/v1/notifications/unread-count')
+            ->assertOk()
+            ->assertJsonPath('pending_approvals_count', 1);
+
+        $this->assertDatabaseHas('action_requests', [
+            'reference_type' => 'sale',
+            'reference_id' => $sale['id'],
+            'status' => 'pending',
+            'type' => 'discount',
+        ]);
+    }
+
     public function test_approving_discount_notifies_requester(): void
     {
         $this->enableDiscountApproval();

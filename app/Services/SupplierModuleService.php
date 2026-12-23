@@ -85,12 +85,16 @@ class SupplierModuleService
                 ->pluck('total_credits', 'supplier_id')
             : collect();
 
-        return $ids->mapWithKeys(function (int $supplierId) use ($payableBySupplier, $paidBySupplier, $creditsBySupplier) {
+        $serviceMaterials = app(\App\Services\Sales\ServiceMaterialDebtService::class)
+            ->unpaidBySupplier($ids->all(), $organizationId);
+
+        return $ids->mapWithKeys(function (int $supplierId) use ($payableBySupplier, $paidBySupplier, $creditsBySupplier, $serviceMaterials) {
             $payable = (float) ($payableBySupplier[$supplierId] ?? 0);
             $paid = (float) ($paidBySupplier[$supplierId] ?? 0);
             $credits = (float) ($creditsBySupplier[$supplierId] ?? 0);
+            $materials = (float) ($serviceMaterials[$supplierId] ?? 0);
 
-            return [$supplierId => round($payable - $paid - $credits, 2)];
+            return [$supplierId => round($payable - $paid - $credits + $materials, 2)];
         });
     }
 
@@ -602,6 +606,12 @@ class SupplierModuleService
             if ($lpoNo) {
                 $this->syncLpoClearedStatus($lpoNo);
             }
+
+            app(\App\Services\Sales\ServiceMaterialDebtService::class)->applySupplierPayment(
+                (int) $supplier->organization_id,
+                (int) $supplier->id,
+                (float) $amount,
+            );
 
             return $payment;
         });

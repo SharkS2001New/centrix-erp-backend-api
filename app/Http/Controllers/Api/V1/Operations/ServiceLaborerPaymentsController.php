@@ -7,6 +7,8 @@ use App\Models\Branch;
 use App\Models\Expense;
 use App\Models\ExpenseGroup;
 use App\Models\PaymentMethod;
+use App\Models\Sale;
+use App\Models\SaleItem;
 use App\Models\ServiceLaborer;
 use App\Models\ServiceLaborerEarning;
 use App\Models\ServiceLaborerPayout;
@@ -88,6 +90,8 @@ class ServiceLaborerPaymentsController extends Controller
             ->pluck('total', 'service_laborer_id');
         $balances = app(\App\Services\Sales\CasualPayoutBalanceService::class)
             ->laborerBalances($organizationId, $branchIds, $rangeStart, $weekEnd);
+        $loanPlans = app(\App\Services\Sales\CasualLoanService::class)
+            ->payoutPlansForLaborers($organizationId, $branchIds, $laborers->pluck('id')->map(fn ($id): int => (int) $id)->all());
         $paidByLaborer = collect($balances)->map(fn (array $row) => $row['paid']);
         $pendingByLaborer = collect($balances)->map(fn (array $row) => $row['pending']);
         $earnedByBranch = DB::table('service_laborer_earnings')
@@ -140,11 +144,17 @@ class ServiceLaborerPaymentsController extends Controller
             $paidByLaborer,
             $pendingByLaborer,
             $balances,
+            $loanPlans,
         ): array {
             $earned = (float) ($earnedByLaborer[$laborer->id] ?? 0);
             $paid = (float) ($paidByLaborer[$laborer->id] ?? 0);
             $pending = (float) ($pendingByLaborer[$laborer->id] ?? 0);
             $available = (float) ($balances[$laborer->id]['available'] ?? max(0, $earned - $paid - $pending));
+            $loanPlan = $loanPlans[(int) $laborer->id] ?? [
+                'loan_balance' => 0.0,
+                'installment_amount' => 0.0,
+                'expected_total' => 0.0,
+            ];
 
             return [
                 'laborer_id' => (int) $laborer->id,
@@ -158,6 +168,9 @@ class ServiceLaborerPaymentsController extends Controller
                 'pending_total' => round($pending, 2),
                 'outstanding_total' => round(max(0, $earned - $paid), 2),
                 'available_to_pay' => round(max(0, $available), 2),
+                'loan_balance' => $loanPlan['loan_balance'],
+                'loan_installment' => $loanPlan['installment_amount'],
+                'loan_expected_total' => $loanPlan['expected_total'],
             ];
         })->values();
         $dayCount = $rangeStart->diffInDays($weekEnd) + 1;
@@ -319,25 +332,30 @@ class ServiceLaborerPaymentsController extends Controller
             ->orderBy('payouts.paid_on')
             ->orderBy('branches.branch_name')
             ->orderBy('payouts.id')
-            ->get([
+            ->get(array_values(array_filter([
                 'payouts.id',
                 'payouts.branch_id',
                 'branches.branch_name',
                 'payouts.paid_on',
                 'payouts.amount',
+                \Illuminate\Support\Facades\Schema::hasColumn('service_laborer_payouts', 'loan_deduction')
+                    ? 'payouts.loan_deduction'
+                    : null,
                 'payouts.status',
                 DB::raw('COALESCE(payouts.expense_id, weekly_groups.expense_id) as expense_id'),
                 'payouts.payment_method_id',
                 'payouts.payment_method_name',
                 'groups.group_name as expense_group_name',
                 'methods.method_name as current_payment_method_name',
-            ])
+            ])))
             ->map(fn ($payout): array => [
                 'id' => (int) $payout->id,
                 'branch_id' => (int) $payout->branch_id,
                 'branch_name' => (string) $payout->branch_name,
                 'paid_on' => Carbon::parse($payout->paid_on)->toDateString(),
                 'amount' => (float) $payout->amount,
+                'loan_deduction' => (float) ($payout->loan_deduction ?? 0),
+                'net_amount' => round((float) $payout->amount - (float) ($payout->loan_deduction ?? 0), 2),
                 'status' => (string) $payout->status,
                 'expense_id' => $payout->expense_id === null ? null : (int) $payout->expense_id,
                 'expense_group_name' => $payout->expense_group_name,
@@ -351,6 +369,9 @@ class ServiceLaborerPaymentsController extends Controller
             ?? ['paid' => 0.0, 'pending' => 0.0, 'available' => 0.0];
         $paid = (float) $balance['paid'];
         $pending = (float) $balance['pending'];
+        $loanPlan = app(\App\Services\Sales\CasualLoanService::class)
+            ->payoutPlansForLaborers($organizationId, $branchIds, [(int) $laborer->id])[(int) $laborer->id]
+            ?? ['loan_balance' => 0.0, 'installment_amount' => 0.0, 'expected_total' => 0.0];
 
         return response()->json([
             'scope' => $scope,
@@ -375,6 +396,9 @@ class ServiceLaborerPaymentsController extends Controller
                 'pending_total' => round($pending, 2),
                 'outstanding_total' => round(max(0, $earned - $paid), 2),
                 'available_to_pay' => round(max(0, (float) $balance['available']), 2),
+                'loan_balance' => $loanPlan['loan_balance'],
+                'loan_installment' => $loanPlan['installment_amount'],
+                'loan_expected_total' => $loanPlan['expected_total'],
             ],
         ]);
     }
@@ -387,25 +411,140 @@ class ServiceLaborerPaymentsController extends Controller
             'work_date' => ['required', 'date_format:Y-m-d'],
             'amount' => ['required', 'numeric', 'min:0.01', 'max:9999999999999.99'],
             'description' => ['nullable', 'string', 'max:200'],
+            'sale_item_id' => ['nullable', 'integer', 'min:1'],
         ]);
         $organizationId = (int) $this->access->organizationId($request->user(), $request);
         $branchId = $this->resolveBranchId($request, $data['branch_id'] ?? null);
         $laborer = $this->laborerForBranch($organizationId, $laborerId, $branchId);
         abort_if(! $laborer->is_active, 422, 'Inactive labourers cannot receive new earnings.');
 
-        $earning = ServiceLaborerEarning::create([
+        $linked = $this->serviceSaleLink(
+            $organizationId,
+            $branchId,
+            $data['work_date'],
+            $data['sale_item_id'] ?? null,
+            (int) $laborer->id,
+        );
+        $description = isset($data['description']) ? (trim($data['description']) ?: null) : null;
+        if ($description === null && $linked !== null) {
+            $description = $linked['description'];
+        }
+
+        $payload = [
             'organization_id' => $organizationId,
             'branch_id' => $branchId,
             'service_laborer_id' => $laborer->id,
             'work_date' => $data['work_date'],
             'amount' => round((float) $data['amount'], 2),
-            'description' => isset($data['description'])
-                ? (trim($data['description']) ?: null)
-                : null,
+            'description' => $description,
             'recorded_by' => (int) $request->user()->id,
-        ]);
+        ];
+        if ($linked !== null) {
+            $payload['sale_id'] = $linked['sale_id'];
+            $payload['sale_item_id'] = $linked['sale_item_id'];
+            if (\Illuminate\Support\Facades\Schema::hasColumn('service_laborer_earnings', 'customer_name')) {
+                $payload['customer_name'] = $linked['customer_name'];
+            }
+        }
+
+        $earning = ServiceLaborerEarning::create($payload);
 
         return response()->json(['data' => $earning], 201);
+    }
+
+    public function storeServiceEarnings(Request $request)
+    {
+        $this->ensureEnabled($request);
+        $data = $request->validate([
+            'branch_id' => ['nullable', 'integer', 'min:1'],
+            'work_date' => ['required', 'date_format:Y-m-d'],
+            'sale_item_id' => ['required', 'integer', 'min:1'],
+            'laborers' => ['required', 'array', 'min:1', 'max:20'],
+            'laborers.*.service_laborer_id' => ['required', 'integer', 'min:1', 'distinct'],
+            'laborers.*.amount' => ['required', 'numeric', 'min:0.01', 'max:9999999999999.99'],
+            'description' => ['nullable', 'string', 'max:200'],
+        ]);
+        $organizationId = (int) $this->access->organizationId($request->user(), $request);
+        $branchId = $this->resolveBranchId($request, $data['branch_id'] ?? null);
+        $saved = [];
+        foreach ($data['laborers'] as $row) {
+            $laborer = $this->laborerForBranch($organizationId, (int) $row['service_laborer_id'], $branchId);
+            abort_if(! $laborer->is_active, 422, 'Inactive labourers cannot receive new earnings.');
+            $linked = $this->serviceSaleLink(
+                $organizationId,
+                $branchId,
+                $data['work_date'],
+                (int) $data['sale_item_id'],
+                (int) $laborer->id,
+            );
+            $description = isset($data['description']) ? (trim($data['description']) ?: null) : null;
+            $payload = [
+                'organization_id' => $organizationId,
+                'branch_id' => $branchId,
+                'service_laborer_id' => $laborer->id,
+                'work_date' => $data['work_date'],
+                'amount' => round((float) $row['amount'], 2),
+                'description' => $description ?? ($linked['description'] ?? null),
+                'recorded_by' => (int) $request->user()->id,
+                'sale_id' => $linked['sale_id'],
+                'sale_item_id' => $linked['sale_item_id'],
+            ];
+            if (\Illuminate\Support\Facades\Schema::hasColumn('service_laborer_earnings', 'customer_name')) {
+                $payload['customer_name'] = $linked['customer_name'];
+            }
+            $saved[] = ServiceLaborerEarning::create($payload);
+        }
+
+        return response()->json(['data' => $saved], 201);
+    }
+
+    /**
+     * @return array{sale_id: int, sale_item_id: int, customer_name: string, description: string}|null
+     */
+    private function serviceSaleLink(
+        int $organizationId,
+        int $branchId,
+        string $workDate,
+        mixed $saleItemId,
+        int $laborerId,
+    ): ?array {
+        if ($saleItemId === null || (int) $saleItemId <= 0) {
+            return null;
+        }
+
+        $item = SaleItem::query()->whereKey((int) $saleItemId)->first();
+        $sale = $item ? Sale::query()->with('customer')->whereKey($item->sale_id)->first() : null;
+        if (! $item || ! $sale
+            || (int) $sale->organization_id !== $organizationId
+            || (int) $sale->branch_id !== $branchId
+            || $sale->cancelled_at !== null
+            || optional($sale->created_at)->toDateString() !== $workDate) {
+            throw ValidationException::withMessages([
+                'sale_item_id' => ['Choose a service sold on this date at this branch.'],
+            ]);
+        }
+
+        $already = ServiceLaborerEarning::query()
+            ->where('organization_id', $organizationId)
+            ->where('service_laborer_id', $laborerId)
+            ->where('sale_item_id', $item->id)
+            ->whereNull('reversed_at')
+            ->exists();
+        if ($already) {
+            throw ValidationException::withMessages([
+                'sale_item_id' => ['This casual is already recorded for that service.'],
+            ]);
+        }
+
+        $customerName = $sale->customerDisplayName();
+        $serviceName = trim((string) ($item->product_name ?: 'Service'));
+
+        return [
+            'sale_id' => (int) $sale->id,
+            'sale_item_id' => (int) $item->id,
+            'customer_name' => $customerName,
+            'description' => mb_substr($serviceName.' for '.$customerName, 0, 200),
+        ];
     }
 
     public function storePayout(Request $request, int $laborerId)
@@ -420,6 +559,8 @@ class ServiceLaborerPaymentsController extends Controller
             'amount' => ['required', 'numeric', 'min:0.01', 'max:9999999999999.99'],
             'expense_group_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'payment_method_id' => ['required', 'integer', 'min:1'],
+            'waive_loan_deduction' => ['sometimes', 'boolean'],
+            'loan_deduction_amount' => ['nullable', 'numeric', 'min:0', 'max:9999999999999.99'],
         ]);
         [$periodStart, $periodEnd, $weekStart] = $this->periodBounds($data);
         $organizationId = (int) $this->access->organizationId($request->user(), $request);
@@ -427,6 +568,17 @@ class ServiceLaborerPaymentsController extends Controller
         $user = $request->user();
         $laborer = $this->laborerForBranch($organizationId, $laborerId, $branchId);
         $amount = round((float) $data['amount'], 2);
+        $loanDeduction = app(\App\Services\Sales\CasualLoanService::class)->deductionForPayout(
+            $organizationId,
+            $branchId,
+            (int) $laborer->id,
+            $amount,
+            (bool) ($data['waive_loan_deduction'] ?? false),
+            array_key_exists('loan_deduction_amount', $data) && $data['loan_deduction_amount'] !== null
+                ? round((float) $data['loan_deduction_amount'], 2)
+                : null,
+        );
+        $netAmount = round($amount - $loanDeduction, 2);
         $data['expense_group_id'] = (int) app(\App\Services\Accounting\CasualPaymentExpenseCategoryService::class)
             ->ensure($organizationId)
             ->id;
@@ -439,13 +591,15 @@ class ServiceLaborerPaymentsController extends Controller
                 $periodStart->toDateString(),
                 $periodEnd->toDateString(),
             ),
-            'expense_amount' => $amount,
+            'expense_amount' => $netAmount,
             'expense_date' => $data['paid_on'],
             'payment_method_id' => (int) $data['payment_method_id'],
             'billable_status' => 1,
         ];
         $approval = app(ExpenseApprovalService::class);
-        $approval->validateCreateDataForUser($user, $expenseData);
+        if ($netAmount >= 0.01) {
+            $approval->validateCreateDataForUser($user, $expenseData);
+        }
         $paymentMethodName = PaymentMethod::query()
             ->where('organization_id', $organizationId)
             ->forBranch($branchId)
@@ -459,7 +613,8 @@ class ServiceLaborerPaymentsController extends Controller
             422,
             'Select an active expense category for this organization.',
         );
-        $requiresApproval = ! $approval->canApprove($user)
+        $requiresApproval = $netAmount >= 0.01
+            && ! $approval->canApprove($user)
             && ! $approval->autoApprovalEnabledForClient($request, $user);
 
         $payout = DB::transaction(function () use (
@@ -474,6 +629,8 @@ class ServiceLaborerPaymentsController extends Controller
             $periodStart,
             $periodEnd,
             $amount,
+            $loanDeduction,
+            $netAmount,
             $paymentMethodName,
             $requiresApproval,
             $user,
@@ -497,14 +654,30 @@ class ServiceLaborerPaymentsController extends Controller
                 ]);
             }
 
+            $loanDeduction = app(\App\Services\Sales\CasualLoanService::class)->deductionForPayout(
+                $organizationId,
+                $branchId,
+                (int) $laborer->id,
+                $amount,
+                (bool) ($data['waive_loan_deduction'] ?? false),
+                array_key_exists('loan_deduction_amount', $data) && $data['loan_deduction_amount'] !== null
+                    ? round((float) $data['loan_deduction_amount'], 2)
+                    : null,
+            );
+            $netAmount = round($amount - $loanDeduction, 2);
+            $expenseData['expense_amount'] = $netAmount;
+            $requiresApproval = $netAmount >= 0.01
+                && ! $approval->canApprove($user)
+                && ! $approval->autoApprovalEnabledForClient($request, $user);
+
             $actionRequestId = null;
             $expenseId = null;
             $status = 'paid';
-            if ($requiresApproval) {
+            if ($netAmount >= 0.01 && $requiresApproval) {
                 $actionRequest = $approval->requestCreate($user, $expenseData);
                 $actionRequestId = (int) $actionRequest->id;
                 $status = 'pending';
-            } else {
+            } elseif ($netAmount >= 0.01) {
                 $expense = Expense::create([
                     ...$expenseData,
                     'organization_id' => $organizationId,
@@ -518,7 +691,7 @@ class ServiceLaborerPaymentsController extends Controller
                 $expenseId = (int) $expense->id;
             }
 
-            return ServiceLaborerPayout::create([
+            $payoutPayload = [
                 'organization_id' => $organizationId,
                 'branch_id' => $branchId,
                 'service_laborer_id' => $laborer->id,
@@ -534,15 +707,31 @@ class ServiceLaborerPaymentsController extends Controller
                 'action_request_id' => $actionRequestId,
                 'status' => $status,
                 'recorded_by' => (int) $user->id,
-            ]);
+            ];
+            if (\Illuminate\Support\Facades\Schema::hasColumn('service_laborer_payouts', 'loan_deduction')) {
+                $payoutPayload['loan_deduction'] = $loanDeduction;
+            }
+            $payout = ServiceLaborerPayout::create($payoutPayload);
+            app(\App\Services\Sales\CasualLoanService::class)->applyPayoutDeduction(
+                $organizationId,
+                $branchId,
+                (int) $laborer->id,
+                $data['paid_on'],
+                $loanDeduction,
+                (int) $data['payment_method_id'],
+                (int) $user->id,
+                (int) $payout->id,
+            );
+
+            return $payout;
         });
 
         $statusCode = $payout->status === 'pending' ? 202 : 201;
 
         return response()->json([
             'message' => $payout->status === 'pending'
-                ? 'Weekly payout submitted for expense approval.'
-                : 'Weekly payout recorded and posted as an expense.',
+                ? 'Casual payout submitted for expense approval.'
+                : 'Casual payout recorded and posted as an expense.',
             'pending_approval' => $payout->status === 'pending',
             'data' => $payout,
         ], $statusCode);
@@ -565,6 +754,11 @@ class ServiceLaborerPaymentsController extends Controller
             'branch_payment_methods' => ['nullable', 'array', 'min:1'],
             'branch_payment_methods.*.branch_id' => ['required', 'integer', 'min:1', 'distinct'],
             'branch_payment_methods.*.payment_method_id' => ['required', 'integer', 'min:1'],
+            'laborer_loan_deductions' => ['nullable', 'array'],
+            'laborer_loan_deductions.*.laborer_id' => ['required', 'integer', 'min:1'],
+            'laborer_loan_deductions.*.branch_id' => ['nullable', 'integer', 'min:1'],
+            'laborer_loan_deductions.*.waive_loan_deduction' => ['sometimes', 'boolean'],
+            'laborer_loan_deductions.*.loan_deduction_amount' => ['nullable', 'numeric', 'min:0', 'max:9999999999999.99'],
         ]);
         [$periodStart, $periodEnd, $weekStart] = $this->periodBounds($data);
         $weekDescription = isset($data['period_start'])
@@ -780,10 +974,25 @@ class ServiceLaborerPaymentsController extends Controller
                     ]);
                 }
 
+                $loanInstruction = $this->loanDeductionInstruction(
+                    $data['laborer_loan_deductions'] ?? [],
+                    $laborerId,
+                    $branchId,
+                );
+                $loanDeduction = app(\App\Services\Sales\CasualLoanService::class)->deductionForPayout(
+                    $organizationId,
+                    $branchId,
+                    $laborerId,
+                    $amount,
+                    $loanInstruction['waive'],
+                    $loanInstruction['amount'],
+                );
+
                 $unpaidRows->push([
                     'branch_id' => $branchId,
                     'laborer' => $laborer,
                     'amount' => $amount,
+                    'loan_deduction' => $loanDeduction,
                     'payment_method_id' => $paymentMethodId,
                 ]);
             }
@@ -798,11 +1007,13 @@ class ServiceLaborerPaymentsController extends Controller
             foreach ($unpaidRows->groupBy('branch_id') as $branchId => $branchRows) {
                 $branchId = (int) $branchId;
                 $paymentMethodId = (int) $branchRows->first()['payment_method_id'];
+                $loanDeductionTotal = round((float) $branchRows->sum('loan_deduction'), 2);
+                $netAmount = round((float) $branchRows->sum('amount') - $loanDeductionTotal, 2);
                 $expenseData = [
                     'branch_id' => $branchId,
                     'expense_group_id' => $expenseGroupId,
                     'description' => $weekDescription,
-                    'expense_amount' => round((float) $branchRows->sum('amount'), 2),
+                    'expense_amount' => $netAmount,
                     'expense_date' => $data['paid_on'],
                     'payment_method_id' => $paymentMethodId,
                     'billable_status' => 1,
@@ -810,11 +1021,11 @@ class ServiceLaborerPaymentsController extends Controller
                 $actionRequestId = null;
                 $expenseId = null;
                 $status = 'paid';
-                if ($requiresApproval) {
+                if ($netAmount >= 0.01 && $requiresApproval) {
                     $actionRequest = $approval->requestCreate($user, $expenseData);
                     $actionRequestId = (int) $actionRequest->id;
                     $status = 'pending';
-                } else {
+                } elseif ($netAmount >= 0.01) {
                     $expense = Expense::create([
                         ...$expenseData,
                         'organization_id' => $organizationId,
@@ -828,14 +1039,14 @@ class ServiceLaborerPaymentsController extends Controller
                     $expenseId = (int) $expense->id;
                 }
 
-                $weeklyPayoutGroup = ServiceLaborerWeeklyPayoutGroup::create([
+                $weeklyGroupPayload = [
                     'organization_id' => $organizationId,
                     'branch_id' => $branchId,
                     'week_start' => $weekStart->toDateString(),
                     'period_start' => $periodStart->toDateString(),
                     'period_end' => $periodEnd->toDateString(),
                     'paid_on' => $data['paid_on'],
-                    'amount' => $expenseData['expense_amount'],
+                    'amount' => $netAmount,
                     'expense_group_id' => $expenseGroupId,
                     'payment_method_id' => $paymentMethodId,
                     'payment_method_name' => $paymentMethodNamesByBranch[$branchId],
@@ -843,10 +1054,14 @@ class ServiceLaborerPaymentsController extends Controller
                     'action_request_id' => $actionRequestId,
                     'status' => $status,
                     'recorded_by' => (int) $user->id,
-                ]);
+                ];
+                if (\Illuminate\Support\Facades\Schema::hasColumn('service_laborer_weekly_payout_groups', 'loan_deduction')) {
+                    $weeklyGroupPayload['loan_deduction'] = $loanDeductionTotal;
+                }
+                $weeklyPayoutGroup = ServiceLaborerWeeklyPayoutGroup::create($weeklyGroupPayload);
 
                 foreach ($branchRows as $row) {
-                    $payout = ServiceLaborerPayout::create([
+                    $payoutPayload = [
                         'organization_id' => $organizationId,
                         'branch_id' => $branchId,
                         'service_laborer_id' => $row['laborer']->id,
@@ -861,7 +1076,21 @@ class ServiceLaborerPaymentsController extends Controller
                         'weekly_payout_group_id' => $weeklyPayoutGroup->id,
                         'status' => $status,
                         'recorded_by' => (int) $user->id,
-                    ]);
+                    ];
+                    if (\Illuminate\Support\Facades\Schema::hasColumn('service_laborer_payouts', 'loan_deduction')) {
+                        $payoutPayload['loan_deduction'] = $row['loan_deduction'];
+                    }
+                    $payout = ServiceLaborerPayout::create($payoutPayload);
+                    app(\App\Services\Sales\CasualLoanService::class)->applyPayoutDeduction(
+                        $organizationId,
+                        $branchId,
+                        (int) $row['laborer']->id,
+                        $data['paid_on'],
+                        (float) $row['loan_deduction'],
+                        $paymentMethodId,
+                        (int) $user->id,
+                        (int) $payout->id,
+                    );
                     $payout->setAttribute('expense_id', $expenseId);
                     $payout->setAttribute('action_request_id', $actionRequestId);
                     $createdPayouts->push($payout);
@@ -887,6 +1116,8 @@ class ServiceLaborerPaymentsController extends Controller
                 'payout_count' => $payouts->count(),
                 'branch_count' => $payouts->pluck('branch_id')->unique()->count(),
                 'payout_total' => round((float) $payouts->sum('amount'), 2),
+                'loan_deduction_total' => round((float) $payouts->sum(fn (ServiceLaborerPayout $payout): float => (float) ($payout->loan_deduction ?? 0)), 2),
+                'net_total' => round((float) $payouts->sum(fn (ServiceLaborerPayout $payout): float => (float) $payout->amount - (float) ($payout->loan_deduction ?? 0)), 2),
                 'pending_total' => round((float) $payouts->where('status', 'pending')->sum('amount'), 2),
                 'paid_total' => round((float) $payouts->where('status', 'paid')->sum('amount'), 2),
             ],
@@ -1057,6 +1288,31 @@ class ServiceLaborerPaymentsController extends Controller
         $weekStart = $this->weekStart((string) ($data['week_start'] ?? ''));
 
         return [$weekStart, $weekStart->copy()->addDays(6), $weekStart];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $instructions
+     * @return array{waive: bool, amount: float|null}
+     */
+    private function loanDeductionInstruction(array $instructions, int $laborerId, int $branchId): array
+    {
+        foreach ($instructions as $instruction) {
+            if ((int) ($instruction['laborer_id'] ?? 0) !== $laborerId) {
+                continue;
+            }
+            if (isset($instruction['branch_id']) && (int) $instruction['branch_id'] !== $branchId) {
+                continue;
+            }
+
+            return [
+                'waive' => (bool) ($instruction['waive_loan_deduction'] ?? false),
+                'amount' => array_key_exists('loan_deduction_amount', $instruction) && $instruction['loan_deduction_amount'] !== null
+                    ? round((float) $instruction['loan_deduction_amount'], 2)
+                    : null,
+            ];
+        }
+
+        return ['waive' => false, 'amount' => null];
     }
 
     private function weekStart(string $value): Carbon

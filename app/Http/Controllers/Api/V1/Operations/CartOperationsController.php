@@ -646,6 +646,11 @@ class CartOperationsController extends Controller
             'lines.*.service_expenses' => 'sometimes|array|max:50',
             'lines.*.service_expenses.*.description' => 'required|string|max:200',
             'lines.*.service_expenses.*.amount' => 'required|numeric|gt:0|max:1000000000',
+            'lines.*.service_expenses.*.quantity' => 'nullable|numeric|gt:0|max:1000000000',
+            'lines.*.service_expenses.*.is_paid' => 'nullable|boolean',
+            'lines.*.service_expenses.*.supplier_id' => 'nullable|integer|min:1',
+            'lines.*.service_expenses.*.taken_by_casuals' => 'nullable|boolean',
+            'lines.*.service_expenses.*.taken_by_name' => 'nullable|string|max:120',
             'order_discount' => 'nullable|numeric|min:0',
             'update_no' => 'nullable|integer|min:0',
         ]);
@@ -2485,49 +2490,11 @@ class CartOperationsController extends Controller
 
     /**
      * @param  array<string, mixed>  $line
-     * @return list<array{description: string, amount: float}>|null
+     * @return list<array<string, mixed>>|null
      */
     protected function normalizeServiceExpenses(Product $service, array $line): ?array
     {
-        if (! array_key_exists('service_expenses', $line) || $line['service_expenses'] === null) {
-            return null;
-        }
-        if (! $service->is_service) {
-            throw ValidationException::withMessages([
-                'service_expenses' => ['Only service products can record service expenses.'],
-            ]);
-        }
-
-        $normalized = [];
-        $total = 0.0;
-        foreach ($line['service_expenses'] as $expense) {
-            $description = trim((string) ($expense['description'] ?? ''));
-            $amount = (float) ($expense['amount'] ?? 0);
-            if ($description === '' || strlen($description) > 200
-                || ! is_finite($amount) || $amount <= 0 || $amount > 1000000000) {
-                throw ValidationException::withMessages([
-                    'service_expenses' => ['Each service expense needs a description and a valid positive amount.'],
-                ]);
-            }
-            $amount = round($amount, 2);
-            if ($amount <= 0) {
-                throw ValidationException::withMessages([
-                    'service_expenses' => ['Enter an amount of at least 0.01 for each service expense.'],
-                ]);
-            }
-            $total += $amount;
-            if ($total > 1000000000) {
-                throw ValidationException::withMessages([
-                    'service_expenses' => ['The total service expense cannot exceed 1,000,000,000.'],
-                ]);
-            }
-            $normalized[] = [
-                'description' => $description,
-                'amount' => $amount,
-            ];
-        }
-
-        return $normalized;
+        return app(\App\Services\Sales\ServiceExpenseNormalizer::class)->normalize($service, $line);
     }
 
     protected function addCartLine(

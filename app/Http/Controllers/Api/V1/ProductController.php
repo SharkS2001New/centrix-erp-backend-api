@@ -127,6 +127,8 @@ class ProductController extends BaseResourceController
             }
             $data['service_casual_rates'] = app(\App\Services\Sales\ServiceCasualPayService::class)
                 ->presentRates($product);
+            $data['service_payment_rule'] = app(\App\Services\Sales\ServicePaymentRuleService::class)
+                ->presentForProduct($product);
         }
         if (! $this->canManageProductCost($request)) {
             unset($data['last_cost_price']);
