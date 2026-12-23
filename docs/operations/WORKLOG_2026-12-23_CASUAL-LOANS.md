@@ -66,6 +66,17 @@ Casuals can take a company loan and repay it from later wage payouts.
   backend loan and casual payment suites above are the verification for
   this pass.
 
+## 2026-12-24 — Casual statement layout
+
+- Restyled the individual and period casual statements on mobile and web.
+  Opening and closing balances are paired cards, activity is a dated ledger
+  with wage/payment/loan labels and running unpaid/loan figures, and the
+  period statement shows summary totals above the casual rows.
+- Export CSV/PDF payloads are unchanged.
+- `flutter test test/casual_statement_screen_test.dart` passed. Web lint on
+  `labourers.jsx` was clean. The live web statement modal was not opened
+  here because the local app redirected to login.
+
 ## Deploy
 
 - Not committed or pushed.
