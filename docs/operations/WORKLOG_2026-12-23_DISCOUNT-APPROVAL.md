@@ -58,4 +58,17 @@ backoffice-only.
 
 ## Verification
 
-Pending local test run in this session.
+- Backend: `php artisan test --filter=DiscountApprovalCheckoutTest` —
+  17 passed (186 assertions), including
+  `test_discount_request_notifies_approver_and_increments_pending_count`.
+  The runner exited 1 because PHPUnit printed existing suite-overlap
+  warnings; the DiscountApprovalCheckoutTest cases themselves all passed.
+- Web: `npx vitest run src/lib/permission-matrix-filters.test.js src/lib/sales-settings.test.js`
+  — 56 passed.
+- Mobile: `dart analyze` on the changed screens/prefs passed.
+  `flutter test --no-pub test/industry_role_permissions_test.dart`,
+  `test/mobile_ui_prefs_test.dart`, and `test/approvals_screen_test.dart`
+  passed.
+
+Nothing was committed or pushed. Oracle validation is still required
+before any later commit.
