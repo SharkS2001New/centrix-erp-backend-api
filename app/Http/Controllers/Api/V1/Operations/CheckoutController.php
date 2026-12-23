@@ -2192,6 +2192,7 @@ class CheckoutController extends Controller
                 'pos_order_date' => null,
                 'fulfillment_meta' => $meta,
             ]);
+            $this->releaseSaleReservations((int) $existing->id);
 
             app(\App\Services\Accounting\ReferenceJournalReversalService::class)->reverseIfEnabled(
                 'sale',
@@ -2620,6 +2621,8 @@ class CheckoutController extends Controller
             $meta['cancelled_via_empty_previous_order_edit'] = true;
             $meta['cancelled_via_empty_previous_order_edit_at'] = now()->toIso8601String();
             $meta = $idempotency->stampFulfillmentMeta($meta, $input);
+
+            $this->restoreCancelledSaleStock($sale, $user);
 
             $orderNum = (int) ($cart->held_order_num ?? $sale->order_num);
             $allocator = app(OrderNumberAllocator::class);

@@ -104,13 +104,9 @@ class StockOnHandReportService
         $storeRetailValueSql = $this->valuation->stockRetailValueSql($storeValuationQtySql, 'p', 'u');
         $totalRetailValueSql = $this->valuation->stockRetailValueSql($totalValuationQtySql, 'p', 'u');
 
-        $reservedSub = DB::table('stock_reservations as sr')
-            ->whereNull('sr.released_at')
-            ->where(function ($query) {
-                $query->whereNull('sr.expires_at')
-                    ->orWhere('sr.expires_at', '>', now());
-            })
-            ->whereIn('sr.branch_id', $branchIds);
+        $reservedSub = DB::table('stock_reservations as sr');
+        app(\App\Services\Inventory\BranchStockService::class)->constrainActiveReservations($reservedSub, 'sr');
+        $reservedSub->whereIn('sr.branch_id', $branchIds);
         if ($repStockEnabled && ! $canManageRepStock) {
             $reservedSub->where('sr.reserved_by', $user->id);
         } elseif ($canManageRepStock) {

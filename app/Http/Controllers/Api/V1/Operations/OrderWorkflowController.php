@@ -430,6 +430,12 @@ class OrderWorkflowController extends Controller
             $sale = $sale->fresh();
         }
 
+        if (! $sale->stock_balanced) {
+            app(\App\Services\Sales\CheckoutFinalizationService::class)
+                ->deductDeferredSaleStockIfDue($sale->fresh(['items', 'dispatchTrips']) ?? $sale, $user, $gate);
+            $sale = $sale->fresh();
+        }
+
         $this->notifyWorkflowTransition($sale, $from, $toStatus, $user);
 
         return $sale;

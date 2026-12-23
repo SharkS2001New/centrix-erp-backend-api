@@ -274,12 +274,16 @@ class MobileDriverService
         }
 
         if ($outcome === 'failed') {
-            $sale->update([
-                'status' => 'cancelled',
-                'cancelled_at' => now(),
-                'cancelled_by' => $user->id,
-                'fulfillment_meta' => $meta,
-            ]);
+            DB::transaction(function () use ($sale, $user, $meta) {
+                app(\App\Services\Sales\SaleInventoryRestorer::class)->restore($sale, $user);
+                $sale->update([
+                    'status' => 'cancelled',
+                    'cancelled_at' => now(),
+                    'cancelled_by' => $user->id,
+                    'stock_balanced' => 0,
+                    'fulfillment_meta' => $meta,
+                ]);
+            });
             $sale = $sale->fresh(['items.product', 'customer']);
         } elseif ((string) $sale->status !== 'delivered') {
             app(OrderWorkflowController::class)->transitionSaleForUser(

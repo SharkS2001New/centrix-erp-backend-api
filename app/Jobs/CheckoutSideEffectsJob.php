@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Services\Audit\OperationalAuditService;
 use App\Services\Fulfillment\AutoTripAssignmentService;
 use App\Services\Notifications\CustomerNotificationService;
+use App\Services\Sales\CheckoutFinalizationService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Foundation\Queue\Queueable;
@@ -16,7 +17,9 @@ use Throwable;
 
 /**
  * Non-critical checkout side effects (notifications, audit, trip assign).
- * Stock deduction / AR / journals stay on FinalizeSaleAfterCheckoutJob (afterResponse).
+ * Journals stay on FinalizeSaleAfterCheckoutJob (afterResponse). Trip assign
+ * and due deferred stock deduct also run there so a stopped queue cannot
+ * leave finished orders holding shop/store stock.
  */
 class CheckoutSideEffectsJob implements ShouldQueue
 {
@@ -69,6 +72,18 @@ class CheckoutSideEffectsJob implements ShouldQueue
             }
         } catch (Throwable $e) {
             Log::warning('Queued auto-trip assignment failed', [
+                'sale_id' => $sale->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        try {
+            app(CheckoutFinalizationService::class)->deductDeferredSaleStockIfDue(
+                $sale->fresh(['items', 'dispatchTrips']) ?? $sale,
+                $user,
+            );
+        } catch (Throwable $e) {
+            Log::warning('Queued deferred sale stock deduction failed', [
                 'sale_id' => $sale->id,
                 'error' => $e->getMessage(),
             ]);

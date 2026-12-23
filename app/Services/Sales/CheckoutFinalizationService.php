@@ -106,8 +106,13 @@ class CheckoutFinalizationService
             ]);
         }
 
-        // Notifications / audit / trip assign are non-critical — queue when a real
-        // queue driver is configured so cashiers are not blocked; otherwise run inline.
+        // Trip assign + due stock deduct must run even when the checkout queue
+        // has no worker. Otherwise paid orders that will never be picked keep
+        // shop/store holds and later sales see insufficient stock.
+        $this->assignTripAndDeductDueStock($sale, $user);
+
+        // Notifications / audit are non-critical — queue when a real queue
+        // driver is configured so cashiers are not blocked; otherwise run inline.
         if (config('queue.default') !== 'sync') {
             \App\Jobs\CheckoutSideEffectsJob::dispatch((int) $sale->id, (int) $user->id);
         } else {
@@ -123,6 +128,29 @@ class CheckoutFinalizationService
             }
         } catch (Throwable $e) {
             Log::warning('Deferred checkout cache invalidation failed', [
+                'sale_id' => $sale->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    protected function assignTripAndDeductDueStock(Sale $sale, User $user): void
+    {
+        try {
+            if ($sale->status !== 'pending_approval') {
+                app(AutoTripAssignmentService::class)->tryAssignSale($sale, $user);
+            }
+        } catch (Throwable $e) {
+            Log::warning('Deferred auto-trip assignment failed', [
+                'sale_id' => $sale->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        try {
+            $this->deductDeferredSaleStockIfDue($sale->fresh(['items', 'dispatchTrips']) ?? $sale, $user);
+        } catch (Throwable $e) {
+            Log::warning('Deferred sale stock deduction after trip assignment failed', [
                 'sale_id' => $sale->id,
                 'error' => $e->getMessage(),
             ]);
@@ -152,16 +180,68 @@ class CheckoutFinalizationService
             ]);
         }
 
+        $this->assignTripAndDeductDueStock($sale, $user);
+    }
+
+    /**
+     * Trip-timed stock stays reserved while a draft/loading trip can still pick it.
+     * Finished orders, and orders that will never join an open trip, must reduce
+     * shop/store on-hand so later sales can use the remaining stock.
+     */
+    public function deferredSaleStockIsDue(Sale $sale, CapabilityGate $gate): bool
+    {
+        if ((int) $sale->stock_balanced === 1) {
+            return false;
+        }
+
+        if (in_array((string) $sale->status, ['cancelled', 'expired', 'draft', 'held', 'pending_approval'], true)) {
+            return false;
+        }
+
+        if (! $gate->shouldDeferStockToTrip((string) $sale->channel)) {
+            return false;
+        }
+
+        // A sale can sit on an older draft trip and a later in-transit trip.
+        // Relationship order is stop_seq, so ->first() is not the latest trip.
+        $trips = ($sale->relationLoaded('dispatchTrips')
+            ? $sale->dispatchTrips
+            : $sale->dispatchTrips()->get())
+            ->filter(fn ($trip) => (string) $trip->status !== 'cancelled');
+
+        if ($trips->contains(fn ($trip) => in_array((string) $trip->status, ['in_transit', 'completed'], true))) {
+            return true;
+        }
+
+        if ($trips->contains(fn ($trip) => in_array((string) $trip->status, ['draft', 'loading'], true))) {
+            return in_array((string) $sale->status, ['completed', 'delivered'], true);
+        }
+
+        return in_array((string) $sale->status, ['processed', 'paid', 'delivered', 'completed'], true);
+    }
+
+    public function deductDeferredSaleStockIfDue(Sale $sale, User $user, ?CapabilityGate $gate = null): bool
+    {
+        $gate ??= $this->erp->gateForUser($user);
+        $sale->loadMissing(['items', 'dispatchTrips']);
+
+        if (! $this->deferredSaleStockIsDue($sale, $gate)) {
+            return false;
+        }
+
         try {
-            if ($sale->status !== 'pending_approval') {
-                app(AutoTripAssignmentService::class)->tryAssignSale($sale, $user);
-            }
+            $this->deductSaleStock($sale, $user, $gate);
         } catch (Throwable $e) {
-            Log::warning('Deferred auto-trip assignment failed', [
+            // Finished / departed orders must not keep holds on SKUs that still
+            // have on-hand qty just because one line is short.
+            Log::warning('Deferred sale stock deduct hit a shortage; taking remaining on-hand', [
                 'sale_id' => $sale->id,
                 'error' => $e->getMessage(),
             ]);
+            $this->deductSaleStock($sale->fresh(['items']) ?? $sale, $user, $gate, true);
         }
+
+        return true;
     }
 
     /**
@@ -262,7 +342,7 @@ class CheckoutFinalizationService
         });
     }
 
-    public function deductSaleStock(Sale $sale, User $user, CapabilityGate $gate): void
+    public function deductSaleStock(Sale $sale, User $user, CapabilityGate $gate, bool $allowShortage = false): void
     {
         if ($sale->stock_balanced) {
             $this->clearPendingStockDeductFlag($sale);
@@ -285,6 +365,7 @@ class CheckoutFinalizationService
             $salesSettings,
             $txnType,
             $allowBelowStock,
+            $allowShortage,
         ) {
             $locked = Sale::query()->lockForUpdate()->find($sale->id);
             if (! $locked || $locked->stock_balanced) {
@@ -298,8 +379,13 @@ class CheckoutFinalizationService
                 ->get()
                 ->groupBy('service_product_code');
 
+            $shortages = [];
+
             foreach ($items as $item) {
                 $product = $this->orgProduct((int) $user->organization_id, (string) $item->product_code);
+                if (abs((float) $item->quantity) < 0.0001) {
+                    continue;
+                }
                 if (! $product?->is_service) {
                     if ($product && ! $product->manage_stock) {
                         continue;
@@ -319,6 +405,26 @@ class CheckoutFinalizationService
                             (bool) $item->on_wholesale_retail,
                         );
 
+                    $requestedQty = abs((float) $item->quantity);
+                    $deductQty = $this->deferredDeductQty(
+                        (string) $item->product_code,
+                        (int) $sale->branch_id,
+                        $location,
+                        $requestedQty,
+                        $allowShortage,
+                    );
+                    if ($deductQty + 0.0001 < $requestedQty) {
+                        $shortages[] = [
+                            'product_code' => (string) $item->product_code,
+                            'location' => $location,
+                            'requested' => $requestedQty,
+                            'deducted' => $deductQty,
+                        ];
+                    }
+                    if ($deductQty < 0.0001) {
+                        continue;
+                    }
+
                     $unitCost = max(0, (float) ($product?->last_cost_price ?? 0));
                     app(\App\Services\Inventory\SerializedInventoryService::class)
                         ->markSaleUnitSold($item, $sale, (int) $user->id);
@@ -330,7 +436,7 @@ class CheckoutFinalizationService
                         'transaction_type' => $txnType,
                         'reference_type' => 'sale',
                         'reference_id' => $sale->id,
-                        'quantity_change' => -abs((float) $item->quantity),
+                        'quantity_change' => -$deductQty,
                         'serial_unit_ids' => $item->serial_unit_id !== null
                             ? [(int) $item->serial_unit_id]
                             : [],
@@ -379,6 +485,25 @@ class CheckoutFinalizationService
                         $component,
                         (bool) $item->on_wholesale_retail,
                     );
+                    $requestedQty = abs($quantityPerService * (float) $item->quantity);
+                    $deductQty = $this->deferredDeductQty(
+                        (string) $component->product_code,
+                        (int) $sale->branch_id,
+                        $componentLocation,
+                        $requestedQty,
+                        $allowShortage,
+                    );
+                    if ($deductQty + 0.0001 < $requestedQty) {
+                        $shortages[] = [
+                            'product_code' => (string) $component->product_code,
+                            'location' => $componentLocation,
+                            'requested' => $requestedQty,
+                            'deducted' => $deductQty,
+                        ];
+                    }
+                    if ($deductQty < 0.0001) {
+                        continue;
+                    }
                     $this->postStockLedger([
                         'branch_id' => $sale->branch_id,
                         'product_code' => $component->product_code,
@@ -386,7 +511,7 @@ class CheckoutFinalizationService
                         'transaction_type' => $txnType,
                         'reference_type' => 'sale',
                         'reference_id' => $sale->id,
-                        'quantity_change' => -abs($quantityPerService * (float) $item->quantity),
+                        'quantity_change' => -$deductQty,
                         'unit_cost' => max(0, (float) ($component->last_cost_price ?? 0)) ?: null,
                         'created_by' => $user->id,
                     ], $allowBelowStock);
@@ -396,7 +521,29 @@ class CheckoutFinalizationService
             $locked->update(['stock_balanced' => 1]);
             $this->releaseSaleReservations((int) $locked->id);
             $this->clearPendingStockDeductFlag($locked);
+            if ($shortages !== []) {
+                $meta = is_array($locked->fulfillment_meta) ? $locked->fulfillment_meta : [];
+                $meta['stock_deduct_shortages'] = $shortages;
+                $locked->update(['fulfillment_meta' => $meta]);
+            }
         }, 5);
+    }
+
+    protected function deferredDeductQty(
+        string $productCode,
+        int $branchId,
+        string $location,
+        float $requestedQty,
+        bool $allowShortage,
+    ): float {
+        if (! $allowShortage) {
+            return $requestedQty;
+        }
+
+        $this->lockCurrentStockForUpdate($productCode, $branchId);
+        $onHand = max(0, $this->stockOnHand($productCode, $branchId, $location));
+
+        return min($requestedQty, $onHand);
     }
 
     protected function clearPendingStockDeductFlag(Sale $sale): void

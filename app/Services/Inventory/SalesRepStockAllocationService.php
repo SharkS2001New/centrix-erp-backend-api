@@ -588,11 +588,9 @@ class SalesRepStockAllocationService
 
         $reserved = DB::table('stock_reservations as sr')
             ->whereIn('sr.branch_id', $branchIds)
-            ->whereIn('sr.product_code', $codes)
-            ->whereNull('sr.released_at')
-            ->where(function ($query) {
-                $query->whereNull('sr.expires_at')->orWhere('sr.expires_at', '>', now());
-            })
+            ->whereIn('sr.product_code', $codes);
+        app(BranchStockService::class)->constrainActiveReservations($reserved, 'sr');
+        $reserved
             ->when(
                 $usesUnassignedPool,
                 fn ($query) => $query->join('users as reservation_users', 'reservation_users.id', '=', 'sr.reserved_by')
@@ -676,11 +674,9 @@ class SalesRepStockAllocationService
             );
         $reservations = DB::table('stock_reservations')
             ->where('reserved_by', $user->id)
-            ->whereIn('branch_id', $branchIds)
-            ->whereNull('released_at')
-            ->where(function ($builder) {
-                $builder->whereNull('expires_at')->orWhere('expires_at', '>', now());
-            })
+            ->whereIn('branch_id', $branchIds);
+        app(BranchStockService::class)->constrainActiveReservations($reservations);
+        $reservations
             ->groupBy('product_code')
             ->selectRaw(
                 "product_code, SUM(CASE WHEN stock_location = 'shop' THEN quantity ELSE 0 END) AS reserved_shop, ".
@@ -757,11 +753,9 @@ class SalesRepStockAllocationService
             );
         $reservations = DB::table('stock_reservations')
             ->where('reserved_by', $user->id)
-            ->whereIn('branch_id', $branchIds)
-            ->whereNull('released_at')
-            ->where(function ($builder) {
-                $builder->whereNull('expires_at')->orWhere('expires_at', '>', now());
-            })
+            ->whereIn('branch_id', $branchIds);
+        app(BranchStockService::class)->constrainActiveReservations($reservations);
+        $reservations
             ->groupBy('product_code')
             ->selectRaw(
                 "product_code, SUM(CASE WHEN stock_location = 'shop' THEN quantity ELSE 0 END) AS reserved_shop, ".
@@ -952,11 +946,9 @@ class SalesRepStockAllocationService
             ]);
         $reservations = DB::table('stock_reservations')
             ->where('reserved_by', $user->id)
-            ->whereIn('branch_id', $branchIds)
-            ->whereNull('released_at')
-            ->where(function ($query) {
-                $query->whereNull('expires_at')->orWhere('expires_at', '>', now());
-            })
+            ->whereIn('branch_id', $branchIds);
+        app(BranchStockService::class)->constrainActiveReservations($reservations);
+        $reservations
             ->groupBy('product_code')
             ->select([
                 'product_code',
@@ -1206,11 +1198,8 @@ class SalesRepStockAllocationService
         $query = DB::table('stock_reservations as sr')
             ->where('sr.branch_id', $branchId)
             ->where('sr.product_code', $productCode)
-            ->where('sr.stock_location', $location)
-            ->whereNull('sr.released_at')
-            ->where(function ($active) {
-                $active->whereNull('sr.expires_at')->orWhere('sr.expires_at', '>', now());
-            });
+            ->where('sr.stock_location', $location);
+        app(BranchStockService::class)->constrainActiveReservations($query, 'sr');
 
         if ($userId !== null) {
             $query->where('sr.reserved_by', $userId);

@@ -172,12 +172,9 @@ class StockValuationService
         $shopCostValueSql = $this->stockCostValueSql($shopAvailableSql, 'p', 'b', 'u');
         $storeCostValueSql = $this->stockCostValueSql($storeAvailableSql, 'p', 'b', 'u');
 
-        $reservedSub = DB::table('stock_reservations')
-            ->whereNull('released_at')
-            ->where(function ($query) {
-                $query->whereNull('expires_at')
-                    ->orWhere('expires_at', '>', now());
-            })
+        $reservedSub = DB::table('stock_reservations');
+        app(BranchStockService::class)->constrainActiveReservations($reservedSub);
+        $reservedSub
             ->when($branchId !== null, fn ($q) => $q->where('branch_id', $branchId))
             ->groupBy('branch_id', 'product_code')
             ->select([
@@ -230,12 +227,9 @@ class StockValuationService
         ];
 
         if ($branchIds !== []) {
-            $healthReservedSub = DB::table('stock_reservations')
-                ->whereNull('released_at')
-                ->where(function ($query) {
-                    $query->whereNull('expires_at')
-                        ->orWhere('expires_at', '>', now());
-                })
+            $healthReservedSub = DB::table('stock_reservations');
+            app(BranchStockService::class)->constrainActiveReservations($healthReservedSub);
+            $healthReservedSub
                 ->whereIn('branch_id', $branchIds)
                 ->groupBy('branch_id', 'product_code')
                 ->select([

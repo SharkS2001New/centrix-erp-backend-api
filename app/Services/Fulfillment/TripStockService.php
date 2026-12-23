@@ -65,6 +65,27 @@ class TripStockService
         }
     }
 
+    /** Deduct any trip sale that left the warehouse without a pick/load deduct. */
+    public function deductUnbalancedTripSales(DispatchTrip $trip, User $user): void
+    {
+        $trip->loadMissing(['sales.items']);
+        $finalizer = app(\App\Services\Sales\CheckoutFinalizationService::class);
+        $gate = $this->erp->gateForUser($user);
+        $deductedAny = false;
+
+        foreach ($trip->sales as $sale) {
+            if ((int) $sale->stock_balanced === 1) {
+                continue;
+            }
+            $finalizer->deductSaleStock($sale, $user, $gate);
+            $deductedAny = true;
+        }
+
+        if ($deductedAny && ! $trip->stock_deducted_at) {
+            $trip->update(['stock_deducted_at' => now()]);
+        }
+    }
+
     protected function deductSaleStockIfNeeded(Sale $sale, User $user): void
     {
         if ($sale->stock_balanced) {
@@ -84,6 +105,9 @@ class TripStockService
                 ->where('product_code', $item->product_code)
                 ->first();
             if ($product && ! $product->manage_stock) {
+                continue;
+            }
+            if (abs((float) $item->quantity) < 0.0001) {
                 continue;
             }
             $location = $product

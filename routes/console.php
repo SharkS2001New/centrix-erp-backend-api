@@ -46,6 +46,11 @@ Schedule::command('inventory:finalize-pending-sale-stock --limit=50')
     ->withoutOverlapping()
     ->appendOutputTo(storage_path('logs/finalize-pending-sale-stock.log'));
 
+Schedule::command('inventory:deduct-due-deferred-sale-stock --limit=100')
+    ->everyFiveMinutes()
+    ->withoutOverlapping()
+    ->appendOutputTo(storage_path('logs/deduct-due-deferred-sale-stock.log'));
+
 Schedule::command('erp:expire-stale-orders')
     ->hourly()
     ->withoutOverlapping()

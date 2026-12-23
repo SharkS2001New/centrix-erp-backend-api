@@ -323,13 +323,9 @@ class BranchStockService
             ->join('current_stock as cs', function ($join) use ($branchId) {
                 $join->on('cs.product_code', '=', 'sr.product_code')
                     ->where('cs.branch_id', '=', $branchId);
-            })
-            ->whereNull('sr.released_at')
-            ->where(function ($inner) {
-                $inner->whereNull('sr.expires_at')
-                    ->orWhere('sr.expires_at', '>', now());
-            })
-            ->where('sr.branch_id', $branchId)
+            });
+        $this->constrainActiveReservations($sub, 'sr');
+        $sub->where('sr.branch_id', $branchId)
             ->whereRaw('(COALESCE(cs.shop_quantity, 0) + COALESCE(cs.store_quantity, 0)) > 0')
             ->groupBy('sr.product_code')
             ->selectRaw("
@@ -533,6 +529,36 @@ class BranchStockService
     }
 
     /**
+     * Unreleased, unexpired holds that still belong to a live cart or sale.
+     * Cancelled / expired / deleted orders must not keep blocking sellable qty.
+     *
+     * @param  \Illuminate\Database\Query\Builder|\Illuminate\Database\Eloquent\Builder  $query
+     */
+    public function constrainActiveReservations($query, ?string $alias = null): void
+    {
+        $col = static fn (string $name): string => $alias ? "{$alias}.{$name}" : $name;
+        $saleIdColumn = $alias ? "{$alias}.sale_id" : 'stock_reservations.sale_id';
+
+        $query->whereNull($col('released_at'))
+            ->where(function ($inner) use ($col) {
+                $inner->whereNull($col('expires_at'))
+                    ->orWhere($col('expires_at'), '>', now());
+            })
+            ->where(function ($inner) use ($col, $saleIdColumn) {
+                $inner->whereNull($col('sale_id'))
+                    ->orWhereNotExists(function ($sub) use ($saleIdColumn) {
+                        $sub->selectRaw('1')
+                            ->from('sales')
+                            ->whereColumn('sales.id', $saleIdColumn)
+                            ->where(function ($dead) {
+                                $dead->whereIn('sales.status', ['cancelled', 'expired'])
+                                    ->orWhereNotNull('sales.deleted_at');
+                            });
+                    });
+            });
+    }
+
+    /**
      * Active reserved qty by product, summed across the given branches.
      *
      * @param  list<string>  $productCodes
@@ -568,14 +594,11 @@ class BranchStockService
             }
         }
 
-        $rows = DB::table('stock_reservations')
-            ->whereNull('released_at')
-            ->where(function ($query) {
-                $query->whereNull('expires_at')
-                    ->orWhere('expires_at', '>', now());
-            })
+        $reservationQuery = DB::table('stock_reservations')
             ->whereIn('branch_id', $branchIds)
-            ->whereIn('product_code', $productCodes)
+            ->whereIn('product_code', $productCodes);
+        $this->constrainActiveReservations($reservationQuery);
+        $rows = $reservationQuery
             ->groupBy('product_code', 'stock_location')
             ->selectRaw('product_code, stock_location, COALESCE(SUM(quantity), 0) AS qty')
             ->get();

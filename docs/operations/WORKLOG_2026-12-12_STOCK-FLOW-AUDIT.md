@@ -305,3 +305,18 @@ made.
   `mobile_ui_prefs_test.dart` shop-only and store-inventory cases: 2 passed.
 - Local web app was not running, so the Kisumu stock page was not opened in a
   browser. No production data was changed. No commit or push.
+
+## Follow-up 2026-12-23 — stock totals as summary cards
+
+- Items currently in stock no longer shows the filtered base-unit line
+  `Total stocks (filtered · base units)`.
+- Total purchasing cost of goods and Total selling price of goods now render
+  as two summary cards in one row on desktop. Shop-only orgs still show the
+  shop amount only; when both shop and store are enabled the card hint keeps
+  the shop/store breakdown. Cost cards still require cost-price permission.
+- Local browser check on Head Office (MOON) confirmed the base-unit line was
+  gone, the cards sat on one row, and a KENSALT search updated both card
+  amounts to the filtered Shop value sum (KES 21,600.00 selling). Kisumu
+  amounts from the live screenshot were not reproduced locally. Temporary
+  local login token used for the check was revoked. No production data was
+  changed. No commit or push.

@@ -942,12 +942,49 @@ trait HandlesInventory
 
     protected function activeStockReservationQuery()
     {
-        return DB::table('stock_reservations')
+        $query = DB::table('stock_reservations');
+        app(\App\Services\Inventory\BranchStockService::class)->constrainActiveReservations($query);
+
+        return $query;
+    }
+
+    /**
+     * Release holds left behind by cancelled/expired/deleted sales and missing carts.
+     */
+    protected function releaseOrphanedStockReservations(): int
+    {
+        $releasedAt = now();
+        $saleHolds = StockReservation::query()
             ->whereNull('released_at')
+            ->whereNotNull('sale_id')
             ->where(function ($query) {
-                $query->whereNull('expires_at')
-                    ->orWhere('expires_at', '>', now());
-            });
+                $query->whereExists(function ($sub) {
+                    $sub->selectRaw('1')
+                        ->from('sales')
+                        ->whereColumn('sales.id', 'stock_reservations.sale_id')
+                        ->where(function ($dead) {
+                            $dead->whereIn('sales.status', ['cancelled', 'expired'])
+                                ->orWhereNotNull('sales.deleted_at');
+                        });
+                })->orWhereNotExists(function ($sub) {
+                    $sub->selectRaw('1')
+                        ->from('sales')
+                        ->whereColumn('sales.id', 'stock_reservations.sale_id');
+                });
+            })
+            ->update(['released_at' => $releasedAt]);
+
+        $cartHolds = StockReservation::query()
+            ->whereNull('released_at')
+            ->whereNotNull('cart_id')
+            ->whereNotExists(function ($sub) {
+                $sub->selectRaw('1')
+                    ->from('temporary_carts')
+                    ->whereColumn('temporary_carts.id', 'stock_reservations.cart_id');
+            })
+            ->update(['released_at' => $releasedAt]);
+
+        return (int) $saleHolds + (int) $cartHolds;
     }
 
     /**

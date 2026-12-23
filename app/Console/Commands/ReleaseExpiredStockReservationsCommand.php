@@ -11,13 +11,14 @@ class ReleaseExpiredStockReservationsCommand extends Command
 
     protected $signature = 'erp:release-expired-stock-reservations';
 
-    protected $description = 'Release stock reservations past their expiry time';
+    protected $description = 'Release stock reservations past their expiry time, plus holds left on cancelled sales or missing carts';
 
     public function handle(): int
     {
-        $released = $this->releaseExpiredReservations();
+        $expired = $this->releaseExpiredReservations();
+        $orphaned = $this->releaseOrphanedStockReservations();
 
-        $this->info("Released {$released} expired stock reservation(s).");
+        $this->info("Released {$expired} expired and {$orphaned} orphaned stock reservation(s).");
 
         return self::SUCCESS;
     }

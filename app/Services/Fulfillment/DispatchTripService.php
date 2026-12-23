@@ -578,6 +578,8 @@ class DispatchTripService
             'expected_cash' => $expectedCash,
         ]);
 
+        $this->tripStock->deductUnbalancedTripSales($trip->fresh(['sales.items']) ?? $trip, $user);
+
         $org = Organization::find($user->organization_id);
         if ($org) {
             $this->notifications->notifyTripDispatch($trip->fresh(['sales', 'route']), $org);
@@ -598,6 +600,7 @@ class DispatchTripService
         }
 
         $this->finalizeDeliveredOrdersOnTripClose($trip, $user);
+        $this->tripStock->deductUnbalancedTripSales($trip->fresh(['sales.items']) ?? $trip, $user);
 
         $trip->update([
             'status' => 'completed',

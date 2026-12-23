@@ -57,12 +57,9 @@ class StockValuationReportService
         $totalCostValueSql = $this->valuation->stockCostValueSql($availableTotalSql, 'p', 'b', 'u', 'lrc');
         $retailValueSql = $this->valuation->stockRetailValueSql($availableTotalSql, 'p', 'u');
 
-        $reservedSub = DB::table('stock_reservations')
-            ->whereNull('released_at')
-            ->where(function ($query) {
-                $query->whereNull('expires_at')
-                    ->orWhere('expires_at', '>', now());
-            })
+        $reservedSub = DB::table('stock_reservations');
+        app(BranchStockService::class)->constrainActiveReservations($reservedSub);
+        $reservedSub
             ->whereIn('branch_id', $branchIds)
             ->groupBy('branch_id', 'product_code')
             ->select([
