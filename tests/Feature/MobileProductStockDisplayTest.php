@@ -85,13 +85,16 @@ class MobileProductStockDisplayTest extends TestCase
 
     protected function loginMobile(User $user): string
     {
-        return $this->postJson('/api/v1/auth/login', [
+        $token = $this->postJson('/api/v1/auth/login', [
             'company_code' => 'DEMO',
             'username' => $user->username,
             'password' => 'password',
             'client_id' => 'MOBILE_STOCK_'.uniqid(),
             'login_channel' => 'mobile',
         ])->assertOk()->json('token');
+        $user->forceFill(['must_change_pin' => false])->save();
+
+        return $token;
     }
 
     public function test_mobile_product_list_excludes_out_of_stock_products(): void

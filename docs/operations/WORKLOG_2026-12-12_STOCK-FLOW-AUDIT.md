@@ -340,3 +340,23 @@ made.
   passed 18 tests and 240 assertions, including a new catalog case that keeps an
   active reservation of 2 and ignores a released hold of 1. No production data
   was changed. No commit or push.
+
+## Follow-up 2026-12-23 — stock and allocated-stock validation
+
+- Commit `ebc9ee58` contains the catalog reservation assignment fix.
+- `SalesRepStockAllocationTest` passed again: 18 tests. Covered allocate,
+  rep-only catalog balance, intermediary catalog, transfer, sale decrement and
+  reversal, reservation hold, and admin inability to reserve allocated stock.
+- Local `centrix_erp` has no `sales_rep_stock_allocations` rows and no org with
+  `sales_rep_stock_enabled`, so allocated stock was validated in `pos_erp_test`.
+- Local MOON `GET /api/v1/products`, `sales_stock=1`,
+  `/reports/stock-on-hand`, and `/current-stock` returned 200 for branch 3.
+  Temporary token `stock-e2e-check` was revoked.
+- Local MOON `current_stock` has 357 rows; 161 have a negative shop or store
+  quantity. Product `808314` showed shop `-13621.5` on the stock report and
+  `0` when `sales_stock=1`. No stock quantities were changed.
+- `MobileProductStockDisplayTest` first failed with 403 because mobile login
+  set `must_change_pin`. After the test login clears that flag, stock cases
+  passed: out-of-stock filter, split shop/store, and store-only stock. One
+  remaining failure is a catalogue `COUNT(*)` assertion, not a quantity check.
+  No production data was changed. No commit or push.
