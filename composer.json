@@ -12,7 +12,7 @@
         "laravel/sanctum": "^4.0",
         "laravel/tinker": "^2.9",
         "league/flysystem-aws-s3-v3": "^3.0",
-        "openspout/openspout": "^4.28",
+        "openspout/openspout": "^5.16.1",
         "phpoffice/phpspreadsheet": "^2.4.8",
         "predis/predis": "^3.8",
         "smalot/pdfparser": "^2.15",
