@@ -542,6 +542,10 @@ class ProductController extends BaseResourceController
                 'products.uses_expenses',
                 'products.sell_by_amount_quantity',
                 'products.sell_by_amount_price',
+                'products.sell_by_amount_measurement',
+                'products.sell_by_amount_width',
+                'products.sell_by_amount_height',
+                'products.sell_by_amount_dimension_unit',
                 'products.manage_stock',
                 'products.track_imei',
                 'products.track_batch_expiry',
@@ -1011,6 +1015,10 @@ class ProductController extends BaseResourceController
         $rules['track_batch_expiry'] = 'sometimes|boolean';
         $rules['sell_by_amount_quantity'] = 'sometimes|nullable|numeric|min:0.0001';
         $rules['sell_by_amount_price'] = 'sometimes|nullable|numeric|min:0.01';
+        $rules['sell_by_amount_measurement'] = 'sometimes|in:quantity,area';
+        $rules['sell_by_amount_width'] = 'sometimes|nullable|numeric|gt:0';
+        $rules['sell_by_amount_height'] = 'sometimes|nullable|numeric|gt:0';
+        $rules['sell_by_amount_dimension_unit'] = 'sometimes|nullable|in:cm,m';
         $rules['opening_stock'] = 'nullable|array';
         $rules['opening_stock.branch_id'] = 'required_with:opening_stock|integer|exists:branches,id';
         $rules['opening_stock.shop_quantity'] = 'nullable|numeric|min:0';
@@ -1272,6 +1280,10 @@ class ProductController extends BaseResourceController
         $rules['track_batch_expiry'] = 'sometimes|boolean';
         $rules['sell_by_amount_quantity'] = 'sometimes|nullable|numeric|min:0.0001';
         $rules['sell_by_amount_price'] = 'sometimes|nullable|numeric|min:0.01';
+        $rules['sell_by_amount_measurement'] = 'sometimes|in:quantity,area';
+        $rules['sell_by_amount_width'] = 'sometimes|nullable|numeric|gt:0';
+        $rules['sell_by_amount_height'] = 'sometimes|nullable|numeric|gt:0';
+        $rules['sell_by_amount_dimension_unit'] = 'sometimes|nullable|in:cm,m';
         $rules['shelf_location'] = 'nullable|string|max:50';
         $rules['size_label'] = 'sometimes|nullable|string|max:40';
         $rules['style_code'] = 'sometimes|nullable|string|max:80';
@@ -1943,6 +1955,10 @@ class ProductController extends BaseResourceController
         $data['sell_by_amount'] = false;
         $data['sell_by_amount_quantity'] = null;
         $data['sell_by_amount_price'] = null;
+        $data['sell_by_amount_measurement'] = 'quantity';
+        $data['sell_by_amount_width'] = null;
+        $data['sell_by_amount_height'] = null;
+        $data['sell_by_amount_dimension_unit'] = null;
 
         return $data;
     }
@@ -1996,7 +2012,7 @@ class ProductController extends BaseResourceController
      */
     protected function assertSellByAmountConfiguration(
         Request $request,
-        array $data,
+        array &$data,
         ?Product $existing = null,
     ): void {
         $enabled = array_key_exists('sell_by_amount', $data)
@@ -2023,6 +2039,60 @@ class ProductController extends BaseResourceController
             ]);
         }
 
+        $measurement = (string) (
+            $data['sell_by_amount_measurement']
+            ?? $existing?->sell_by_amount_measurement
+            ?? 'quantity'
+        );
+        $data['sell_by_amount_measurement'] = $measurement;
+
+        if ($measurement === 'area') {
+            $width = $data['sell_by_amount_width'] ?? $existing?->sell_by_amount_width;
+            $height = $data['sell_by_amount_height'] ?? $existing?->sell_by_amount_height;
+            $dimensionUnit = strtolower(trim((string) (
+                $data['sell_by_amount_dimension_unit']
+                ?? $existing?->sell_by_amount_dimension_unit
+                ?? ''
+            )));
+            $areaUnit = $this->sellByAmountAreaUnit($uom);
+
+            if (! is_numeric($width) || (float) $width <= 0) {
+                throw ValidationException::withMessages([
+                    'sell_by_amount_width' => ['Enter a positive minimum cut width.'],
+                ]);
+            }
+            if (! is_numeric($height) || (float) $height <= 0) {
+                throw ValidationException::withMessages([
+                    'sell_by_amount_height' => ['Enter a positive minimum cut height.'],
+                ]);
+            }
+            if (! in_array($dimensionUnit, ['cm', 'm'], true)) {
+                throw ValidationException::withMessages([
+                    'sell_by_amount_dimension_unit' => ['Choose cm or m for the cut dimensions.'],
+                ]);
+            }
+            if ($areaUnit === null) {
+                throw ValidationException::withMessages([
+                    'unit_id' => ['Choose an area unit such as m² with cm² as its base unit.'],
+                ]);
+            }
+
+            $dimensionMeters = $dimensionUnit === 'cm' ? 0.01 : 1.0;
+            $baseUnitMeters = $areaUnit === 'cm' ? 0.01 : 1.0;
+            $data['sell_by_amount_quantity'] = round(
+                ((float) $width * $dimensionMeters / $baseUnitMeters)
+                    * ((float) $height * $dimensionMeters / $baseUnitMeters),
+                4,
+            );
+            $data['sell_by_amount_width'] = $width;
+            $data['sell_by_amount_height'] = $height;
+            $data['sell_by_amount_dimension_unit'] = $dimensionUnit;
+        } else {
+            $data['sell_by_amount_width'] = null;
+            $data['sell_by_amount_height'] = null;
+            $data['sell_by_amount_dimension_unit'] = null;
+        }
+
         $referenceQuantity = array_key_exists('sell_by_amount_quantity', $data)
             ? $data['sell_by_amount_quantity']
             : $existing?->sell_by_amount_quantity;
@@ -2040,6 +2110,22 @@ class ProductController extends BaseResourceController
                 'sell_by_amount_price' => ['Enter a minimum sale amount greater than zero.'],
             ]);
         }
+    }
+
+    private function sellByAmountAreaUnit(Uom $uom): ?string
+    {
+        foreach ([$uom->small_packaging_label, $uom->uom_type, $uom->measure_name] as $label) {
+            $normalized = strtolower(trim((string) $label));
+            $normalized = str_replace(['²', '^2', ' '], ['2', '2', ''], $normalized);
+            if (in_array($normalized, ['cm2', 'sqcm', 'squarecentimeter', 'squarecentimetre'], true)) {
+                return 'cm';
+            }
+            if (in_array($normalized, ['m2', 'sqm', 'squaremeter', 'squaremetre'], true)) {
+                return 'm';
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -2120,6 +2206,11 @@ class ProductController extends BaseResourceController
 
             return $data;
         }
+
+        $data['sell_by_amount_measurement'] = 'quantity';
+        $data['sell_by_amount_width'] = null;
+        $data['sell_by_amount_height'] = null;
+        $data['sell_by_amount_dimension_unit'] = null;
 
         $unitPrice = array_key_exists('unit_price', $data)
             ? $data['unit_price']

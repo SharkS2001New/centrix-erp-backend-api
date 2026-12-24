@@ -77,6 +77,46 @@ class ProductSellByAmountTest extends TestCase
         ]);
     }
 
+    public function test_area_amount_sales_derive_stock_quantity_from_minimum_dimensions(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $uom = Uom::query()->create([
+            'conversion_factor' => 10000,
+            'full_name' => 'Square metre',
+            'measure_name' => 'm²',
+            'small_packaging_label' => 'cm²',
+            'uom_type' => 'area',
+            'organization_id' => $user->organization_id,
+            'created_by' => $user->id,
+        ]);
+        $code = 'AREA-AMOUNT-'.uniqid();
+
+        $response = $this->postJson('/api/v1/products', [
+            'product_code' => $code,
+            'product_name' => 'Cut paper',
+            'subcategory_id' => 1,
+            'unit_id' => $uom->id,
+            'vat_id' => 1,
+            'sell_by_amount' => true,
+            'sell_by_amount_measurement' => 'area',
+            'sell_by_amount_width' => 4,
+            'sell_by_amount_height' => 4,
+            'sell_by_amount_dimension_unit' => 'cm',
+            'sell_by_amount_price' => 200,
+        ])->assertCreated();
+
+        $response->assertJsonPath('sell_by_amount_measurement', 'area');
+        $response->assertJsonPath('sell_by_amount_width', '4.0000');
+        $response->assertJsonPath('sell_by_amount_height', '4.0000');
+        $response->assertJsonPath('sell_by_amount_quantity', '16.0000');
+        $this->assertDatabaseHas('products', [
+            'product_code' => $code,
+            'sell_by_amount_quantity' => 16,
+            'sell_by_amount_measurement' => 'area',
+        ]);
+    }
+
     public function test_organization_can_disable_sell_by_amount_product_configuration(): void
     {
         $user = User::where('username', 'admin')->firstOrFail();
