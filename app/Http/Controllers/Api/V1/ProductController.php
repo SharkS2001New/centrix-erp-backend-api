@@ -995,6 +995,9 @@ class ProductController extends BaseResourceController
         $rules['sell_by_amount'] = 'sometimes|boolean';
         $rules['sell_on_retail'] = 'sometimes|boolean';
         $rules['is_service'] = 'sometimes|boolean';
+        $rules['unit_id'] = $request->boolean('is_service')
+            ? 'nullable'
+            : 'required|integer|exists:uoms,id';
         $rules['uses_expenses'] = 'sometimes|boolean';
         $rules['service_components'] = 'sometimes|array';
         $rules['service_components.*.product_code'] = 'required|string|max:200|distinct';
@@ -1055,6 +1058,11 @@ class ProductController extends BaseResourceController
         }
         $data = $this->filterProductWriteData($request, $data);
         $isService = (bool) ($data['is_service'] ?? false);
+        if (! $isService && ($data['unit_id'] ?? null) === null) {
+            throw ValidationException::withMessages([
+                'unit_id' => ['Select a unit of measure for products.'],
+            ]);
+        }
         if (! $isService && (bool) ($data['uses_expenses'] ?? false)) {
             throw ValidationException::withMessages([
                 'uses_expenses' => ['Only service products can be marked as using expenses.'],
@@ -1250,6 +1258,7 @@ class ProductController extends BaseResourceController
         $rules['sell_by_amount'] = 'sometimes|boolean';
         $rules['sell_on_retail'] = 'sometimes|boolean';
         $rules['is_service'] = 'sometimes|boolean';
+        $rules['unit_id'] = 'sometimes|nullable|integer|exists:uoms,id';
         $rules['uses_expenses'] = 'sometimes|boolean';
         $rules['service_components'] = 'sometimes|array';
         $rules['service_components.*.product_code'] = 'required|string|max:200|distinct';
@@ -1275,6 +1284,11 @@ class ProductController extends BaseResourceController
         $willBeService = array_key_exists('is_service', $data)
             ? (bool) $data['is_service']
             : (bool) $model->is_service;
+        if (! $willBeService && ($data['unit_id'] ?? $model->unit_id) === null) {
+            throw ValidationException::withMessages([
+                'unit_id' => ['Select a unit of measure for products.'],
+            ]);
+        }
         if (! $willBeService && (bool) ($data['uses_expenses'] ?? false)) {
             throw ValidationException::withMessages([
                 'uses_expenses' => ['Only service products can be marked as using expenses.'],
@@ -1942,6 +1956,7 @@ class ProductController extends BaseResourceController
     protected function normalizeServiceProductData(array $data): array
     {
         return array_replace($data, [
+            'unit_id' => null,
             'manage_stock' => false,
             'track_imei' => false,
             'track_batch_expiry' => false,

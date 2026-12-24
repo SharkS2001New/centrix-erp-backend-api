@@ -68,10 +68,13 @@ class SalesCartCheckoutStockTest extends TestCase
         $this->assertEquals($before - 5, $this->availableShop());
     }
 
-    public function test_spa_service_products_have_uom_defaults_and_do_not_track_imei(): void
+    public function test_spa_service_products_do_not_have_a_uom_or_track_imei(): void
     {
         $organization = $this->user->organization;
         $organization->update(['deployment_profile' => 'spa_kinyozi']);
+        $uomCount = Uom::query()
+            ->where('organization_id', $this->user->organization_id)
+            ->count();
         Uom::query()
             ->where('organization_id', $this->user->organization_id)
             ->update(['is_active' => false]);
@@ -95,7 +98,10 @@ class SalesCartCheckoutStockTest extends TestCase
         );
 
         $product = Product::query()->where('product_code', 'svc-'.$service->id)->firstOrFail();
-        $this->assertNotNull($product->unit_id);
+        $this->assertNull($product->unit_id);
+        $this->assertSame($uomCount, Uom::query()
+            ->where('organization_id', $this->user->organization_id)
+            ->count());
         $this->assertNotNull($product->vat_id);
         $this->assertNotNull($product->subcategory_id);
         $this->assertFalse((bool) $product->track_imei);

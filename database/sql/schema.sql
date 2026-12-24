@@ -317,7 +317,7 @@ CREATE TABLE products (
     style_code              VARCHAR(80)   NULL,
     size_label              VARCHAR(40)   NULL,
     subcategory_id          INT           NOT NULL,
-    unit_id                 INT           NOT NULL,
+    unit_id                 INT           NULL,
     unit_price              FLOAT         NULL,
     last_selling_price      FLOAT         DEFAULT 0,
     last_cost_price         FLOAT,

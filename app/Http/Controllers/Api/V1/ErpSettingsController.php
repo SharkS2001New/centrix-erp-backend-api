@@ -893,7 +893,6 @@ class ErpSettingsController extends Controller
 
         if (! filter_var($nextSales['enable_retail_pricing'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
             $nextSales['enable_retail_package_selling'] = false;
-            $nextSales['enable_sell_by_amount'] = false;
             $nextSales['retail_shop_wholesale_store_stock'] = false;
             if (
                 empty($nextSales['allow_sell_from_shop'])
@@ -904,9 +903,6 @@ class ErpSettingsController extends Controller
             }
         }
 
-        if (filter_var($nextSales['service_sales_enabled'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
-            $nextSales['enable_sell_by_amount'] = false;
-        }
     }
 
     public function finance(Request $request)

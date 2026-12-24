@@ -3,7 +3,6 @@
 namespace Tests\Feature;
 
 use App\Models\Organization;
-use App\Models\Uom;
 use App\Models\User;
 use Laravel\Sanctum\Sanctum;
 use Tests\Concerns\RefreshesErpDatabase;
@@ -40,7 +39,9 @@ class ServicePaymentRuleTest extends TestCase
         $created = $this->postJson('/api/v1/sales/service-payment-rules/services', [
             'product_name' => 'Take away stickers',
             'unit_price' => 1200,
-        ])->assertCreated()->json('data');
+        ])->assertCreated()
+            ->assertJsonPath('data.unit_id', null)
+            ->json('data');
         $takeAwayCode = $created['product_code'];
 
         $this->postJson('/api/v1/sales/service-payment-rules', [
@@ -76,23 +77,17 @@ class ServicePaymentRuleTest extends TestCase
             ->whereNull('reversed_at')
             ->sum('amount'));
 
-        $uom = Uom::query()->where('organization_id', $user->organization_id)->first()
-            ?? Uom::query()->create([
-                'organization_id' => $user->organization_id,
-                'uom_name' => 'service',
-                'uom_code' => 'SVC'.substr(uniqid(), -4),
-            ]);
         $tintCode = 'TINT-SVC-'.uniqid();
         $this->postJson('/api/v1/products', [
             'product_code' => $tintCode,
             'product_name' => 'Side ceramic tint',
             'subcategory_id' => 1,
-            'unit_id' => $uom->id,
             'unit_price' => 1000,
             'vat_id' => 1,
             'is_service' => true,
             'branch_id' => $user->branch_id,
-        ])->assertCreated();
+        ])->assertCreated()
+            ->assertJsonPath('data.unit_id', null);
 
         $this->postJson('/api/v1/sales/service-payment-rules', [
             'product_code' => $tintCode,
@@ -106,7 +101,7 @@ class ServicePaymentRuleTest extends TestCase
 
         $quote = $this->postJson('/api/v1/sales/service-payment-rules/quote', [
             'product_code' => $tintCode,
-            'quantity' => 2,
+            'quantity' => 1,
             'unit_price' => 1000,
             'branch_id' => $user->branch_id,
             'service_casuals' => [
@@ -114,15 +109,48 @@ class ServicePaymentRuleTest extends TestCase
                 ['service_laborer_id' => $intern['id']],
             ],
         ])->assertOk();
-        $this->assertSame(300.0, (float) $quote->json('data.total'));
+        $this->assertSame(150.0, (float) $quote->json('data.total'));
+        $this->assertSame(100.0, (float) $quote->json('data.casuals.0.amount'));
+        $this->assertSame(50.0, (float) $quote->json('data.casuals.1.amount'));
+
+        $this->postJson('/api/v1/sales/service-payment-rules/quote', [
+            'product_code' => $tintCode,
+            'quantity' => 2,
+            'unit_price' => 1000,
+            'branch_id' => $user->branch_id,
+            'service_casuals' => [
+                ['service_laborer_id' => $pro['id']],
+            ],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('quantity');
+
+        $singleCasualQuote = $this->postJson('/api/v1/sales/service-payment-rules/quote', [
+            'product_code' => $tintCode,
+            'quantity' => 1,
+            'unit_price' => 1000,
+            'branch_id' => $user->branch_id,
+            'service_casuals' => [
+                ['service_laborer_id' => $pro['id']],
+            ],
+        ])->assertOk();
+        $this->assertSame(150.0, (float) $singleCasualQuote->json('data.total'));
+        $this->assertSame(150.0, (float) $singleCasualQuote->json('data.casuals.0.amount'));
 
         $this->checkoutService($user, $tintCode, [
             ['service_laborer_id' => $pro['id']],
             ['service_laborer_id' => $intern['id']],
-        ], 2);
+        ]);
         $this->assertDatabaseHas('service_laborer_earnings', [
             'service_laborer_id' => $intern['id'],
-            'amount' => 100,
+            'amount' => 50,
+        ]);
+
+        $this->checkoutService($user, $tintCode, [
+            ['service_laborer_id' => $pro['id']],
+        ]);
+        $this->assertDatabaseHas('service_laborer_earnings', [
+            'service_laborer_id' => $pro['id'],
+            'amount' => 150,
         ]);
 
         $wrap = $this->postJson('/api/v1/sales/service-payment-rules/services', [
@@ -142,7 +170,7 @@ class ServicePaymentRuleTest extends TestCase
         $this->checkoutService($user, $wrap['product_code'], [
             ['service_laborer_id' => $pro['id']],
         ]);
-        $this->assertSame(10500.0, (float) \Illuminate\Support\Facades\DB::table('service_laborer_earnings')
+        $this->assertSame(10550.0, (float) \Illuminate\Support\Facades\DB::table('service_laborer_earnings')
             ->where('service_laborer_id', $pro['id'])
             ->whereNull('reversed_at')
             ->sum('amount'));
@@ -150,6 +178,23 @@ class ServicePaymentRuleTest extends TestCase
             'service_laborer_id' => $pro['id'],
             'amount' => 10000,
         ]);
+
+        $invalidCart = $this->postJson('/api/v1/sales/carts', [
+            'channel' => 'pos',
+            'branch_id' => $user->branch_id,
+        ])->assertCreated()->json();
+        $this->postJson("/api/v1/sales/carts/{$invalidCart['id']}/lines", [
+            'product_code' => $tintCode,
+            'quantity' => 2,
+            'service_casuals' => [
+                ['service_laborer_id' => $pro['id']],
+            ],
+        ])->assertCreated();
+        $this->postJson("/api/v1/sales/carts/{$invalidCart['id']}/checkout", [
+            'status' => 'completed',
+            'payment_method_code' => 'CASH',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('quantity');
     }
 
     private function checkoutService(User $user, string $serviceCode, array $casuals, float $quantity = 1): void

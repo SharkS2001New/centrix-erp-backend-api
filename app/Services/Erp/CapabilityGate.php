@@ -681,9 +681,7 @@ class CapabilityGate
             $sellByAmount = array_key_exists('enable_sell_by_amount', $custom)
                 ? filter_var($custom['enable_sell_by_amount'], FILTER_VALIDATE_BOOLEAN)
                 : filter_var($merged['enable_retail_pricing'] ?? false, FILTER_VALIDATE_BOOLEAN);
-            $merged['enable_sell_by_amount'] = $sellByAmount
-                && filter_var($merged['enable_retail_pricing'] ?? false, FILTER_VALIDATE_BOOLEAN)
-                && ! $this->serviceSalesEnabled();
+            $merged['enable_sell_by_amount'] = $sellByAmount;
             $merged = \App\Services\Sales\DiscountApprovalService::normalizeDiscountApprovalSettings(
                 $merged,
                 $custom,

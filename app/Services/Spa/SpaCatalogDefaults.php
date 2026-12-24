@@ -8,8 +8,7 @@ use App\Models\Uom;
 use App\Models\Vat;
 
 /**
- * A salon sale still stores each service as a product, which requires a unit,
- * a VAT rate, and a subcategory. Create one of each when the shop has none.
+ * Supplies catalog defaults for Spa-generated products.
  */
 class SpaCatalogDefaults
 {
@@ -22,6 +21,18 @@ class SpaCatalogDefaults
 
         return [
             'unit_id' => $this->unitId($orgId, $createdBy),
+            ...$this->serviceIds($orgId, $userId),
+        ];
+    }
+
+    /**
+     * @return array{vat_id: int, subcategory_id: int}
+     */
+    public function serviceIds(int $orgId, int $userId = 0): array
+    {
+        $createdBy = $userId > 0 ? $userId : null;
+
+        return [
             'vat_id' => $this->vatId($orgId, $createdBy),
             'subcategory_id' => $this->subcategoryId($orgId, $createdBy),
         ];

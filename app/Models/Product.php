@@ -33,6 +33,15 @@ class Product extends Model
 
     protected $appends = ['image_url', 'image_version'];
 
+    protected static function booted(): void
+    {
+        static::saving(static function (Product $product): void {
+            if ($product->is_service) {
+                $product->unit_id = null;
+            }
+        });
+    }
+
     public function unit()
     {
         return $this->belongsTo(Uom::class, 'unit_id');

@@ -1449,12 +1449,13 @@ class CheckoutController extends Controller
                 $serviceComponentsUsed = $line->service_components_used ?? null;
                 $serviceExpenses = $line->service_expenses ?? null;
                 if ($product?->is_service) {
+                    $casualPay = app(\App\Services\Sales\ServiceCasualPayService::class);
+                    $casualPay->assertSingleServiceQuantity((float) $line->quantity);
                     if (! $gate->serviceSalesEnabled()) {
                         throw ValidationException::withMessages([
                             'service_laborer_id' => ['Services and labourer sales are not enabled for this organization.'],
                         ]);
                     }
-                    $casualPay = app(\App\Services\Sales\ServiceCasualPayService::class);
                     $lineInput = [
                         'service_casuals' => $line->service_casuals ?? $line->service_casual_assignments ?? null,
                     ];

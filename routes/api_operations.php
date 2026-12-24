@@ -263,6 +263,10 @@ Route::middleware('auth:sanctum')->group(function () {
             ->middleware('erp.permission:sales.create|centrix_as_mobile.orders_card.create');
         Route::post('service-laborer-payments/payouts', [ServiceLaborerPaymentsController::class, 'storeWeeklyPayout'])
             ->middleware('erp.permission:admin.manage|accounting.manage|centrix_as_mobile.casual_payouts.create');
+        Route::post('service-laborer-payments/payouts/{payoutId}/undo', [ServiceLaborerPaymentsController::class, 'undoPayout'])
+            ->middleware('erp.permission:admin.manage|accounting.manage|centrix_as_mobile.casual_payouts.create');
+        Route::post('service-laborer-payments/weekly-payout-groups/{groupId}/undo', [ServiceLaborerPaymentsController::class, 'undoWeeklyPayoutGroup'])
+            ->middleware('erp.permission:admin.manage|accounting.manage|centrix_as_mobile.casual_payouts.create');
         Route::post('service-laborers/{laborerId}/payouts', [ServiceLaborerPaymentsController::class, 'storePayout'])
             ->middleware('erp.permission:admin.manage|accounting.manage|centrix_as_mobile.casual_payouts.create');
         Route::get('service-laborer-payments/statement', [ServiceLaborerAccountController::class, 'periodStatement'])

@@ -262,7 +262,7 @@ class TenantOrganizationSettingsTest extends TestCase
             ->assertJsonPath('inventory.enable_retail_package_selling', false);
     }
 
-    public function test_sell_by_amount_defaults_with_retail_and_is_disabled_for_service_sales(): void
+    public function test_sell_by_amount_can_be_enabled_independently_of_retail_and_service_sales(): void
     {
         $orgAdmin = User::where('username', 'admin')->firstOrFail();
         Sanctum::actingAs($orgAdmin);
@@ -283,6 +283,13 @@ class TenantOrganizationSettingsTest extends TestCase
         ])->assertOk()
             ->assertJsonPath('inventory.enable_sell_by_amount', false);
 
+        $this->patchJson('/api/v1/erp/settings/inventory', [
+            'enable_retail_pricing' => false,
+            'enable_sell_by_amount' => true,
+        ])->assertOk()
+            ->assertJsonPath('inventory.enable_retail_pricing', false)
+            ->assertJsonPath('inventory.enable_sell_by_amount', true);
+
         $org->refresh();
         $settings = $org->module_settings ?? [];
         $settings['sales']['service_sales_enabled'] = true;
@@ -291,7 +298,12 @@ class TenantOrganizationSettingsTest extends TestCase
         $this->patchJson('/api/v1/erp/settings/inventory', [
             'enable_sell_by_amount' => true,
         ])->assertOk()
-            ->assertJsonPath('inventory.enable_sell_by_amount', false);
+            ->assertJsonPath('inventory.enable_sell_by_amount', true);
+
+        $this->getJson('/api/v1/erp/settings/inventory')
+            ->assertOk()
+            ->assertJsonPath('inventory.enable_retail_pricing', false)
+            ->assertJsonPath('inventory.enable_sell_by_amount', true);
     }
 
     public function test_shop_only_stock_settings_align_receiving_and_sales_defaults_to_shop(): void

@@ -3962,7 +3962,7 @@ class CartOperationsController extends Controller
             return;
         }
 
-        $defaults = app(SpaCatalogDefaults::class)->ids($orgId, $userId);
+        $defaults = app(SpaCatalogDefaults::class)->serviceIds($orgId, $userId);
 
         foreach ($services as $service) {
             $code = 'svc-'.$service->id;
@@ -3972,6 +3972,7 @@ class CartOperationsController extends Controller
                 ->first();
             $attributes = [
                 'product_name' => $service->name,
+                'unit_id' => null,
                 'unit_price' => $service->price,
                 'manage_stock' => false,
                 'track_imei' => false,
@@ -3992,6 +3993,7 @@ class CartOperationsController extends Controller
                 ...$attributes,
                 'product_code' => $code,
                 ...$defaults,
+                'unit_id' => null,
                 'created_by' => $userId > 0 ? $userId : null,
             ]);
         }

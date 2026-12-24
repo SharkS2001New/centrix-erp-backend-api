@@ -5,7 +5,6 @@ namespace App\Services\Sales;
 use App\Models\Product;
 use App\Models\ServiceLaborerLevel;
 use App\Models\SubCategory;
-use App\Models\Uom;
 use App\Models\User;
 use App\Models\Vat;
 use App\Services\Catalog\ProductCatalogScopeService;
@@ -310,13 +309,6 @@ class ServicePaymentRuleService
                 ->orderBy('id')
                 ->value('id');
         }
-        $unitId = (int) ($input['unit_id'] ?? 0);
-        if ($unitId <= 0) {
-            $unitId = (int) Uom::query()
-                ->where('organization_id', $organizationId)
-                ->orderBy('id')
-                ->value('id');
-        }
         $vatId = (int) ($input['vat_id'] ?? 0);
         if ($vatId <= 0) {
             $vatId = (int) Vat::query()
@@ -327,9 +319,9 @@ class ServicePaymentRuleService
         if ($vatId <= 0) {
             $vatId = (int) Vat::query()->orderBy('id')->value('id');
         }
-        if ($subcategoryId <= 0 || $unitId <= 0 || $vatId <= 0) {
+        if ($subcategoryId <= 0 || $vatId <= 0) {
             throw ValidationException::withMessages([
-                'product_name' => ['Add a category, unit, and VAT rate before registering a service here.'],
+                'product_name' => ['Add a category and VAT rate before registering a service here.'],
             ]);
         }
 
@@ -342,7 +334,6 @@ class ServicePaymentRuleService
             'product_code' => Product::generateNextProductCode($organizationId),
             'product_name' => $name,
             'subcategory_id' => $subcategoryId,
-            'unit_id' => $unitId,
             'unit_price' => $price,
             'last_selling_price' => $price,
             'vat_id' => $vatId,

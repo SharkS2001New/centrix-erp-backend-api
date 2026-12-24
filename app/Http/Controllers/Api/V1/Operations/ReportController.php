@@ -1945,7 +1945,7 @@ class ReportController extends Controller
                     $join->on('p.product_code', '=', 'si.product_code')
                         ->on('p.organization_id', '=', 's.organization_id');
                 })
-                ->join('uoms as uom', 'uom.id', '=', 'p.unit_id')
+                ->leftJoin('uoms as uom', 'uom.id', '=', 'p.unit_id')
                 ->whereIn('s.status', $metricStatuses)
                 ->where('s.archived', 0)
                 ->when($cashierId, fn ($q) => $q->where('s.cashier_id', $cashierId))
@@ -4884,7 +4884,7 @@ class ReportController extends Controller
         abort_if(! $orgId, 403, 'Organization context is required.');
 
         $query = DB::table('products as p')
-            ->join('uoms as u', 'p.unit_id', '=', 'u.id')
+            ->leftJoin('uoms as u', 'p.unit_id', '=', 'u.id')
             ->leftJoin('retail_package_settings as r', function ($join): void {
                 $join->on('p.id', '=', 'r.product_id')
                     ->on('p.organization_id', '=', 'r.organization_id');

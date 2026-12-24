@@ -24,6 +24,8 @@ class ServiceLaborerWeeklyPayoutGroup extends Model
         'action_request_id',
         'status',
         'recorded_by',
+        'reversed_at',
+        'reversed_by',
     ];
 
     protected $casts = [
@@ -31,5 +33,6 @@ class ServiceLaborerWeeklyPayoutGroup extends Model
         'paid_on' => 'date',
         'amount' => 'decimal:2',
         'loan_deduction' => 'decimal:2',
+        'reversed_at' => 'datetime',
     ];
 }

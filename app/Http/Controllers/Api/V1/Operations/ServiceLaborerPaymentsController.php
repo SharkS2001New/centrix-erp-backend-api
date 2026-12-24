@@ -15,6 +15,7 @@ use App\Models\ServiceLaborerPayout;
 use App\Models\ServiceLaborerWeeklyPayoutGroup;
 use App\Services\Accounting\ExpenseApprovalService;
 use App\Services\Accounting\ExpenseJournalService;
+use App\Services\Accounting\ReferenceJournalReversalService;
 use App\Services\Auth\UserAccessService;
 use App\Services\Erp\ErpContext;
 use Carbon\Carbon;
@@ -221,6 +222,7 @@ class ServiceLaborerPaymentsController extends Controller
             'period_start' => $rangeStart->toDateString(),
             'period_end' => $weekEnd->toDateString(),
             'branch_id' => $scope === 'branch' ? $branchIds[0] : null,
+            'undoable_payments' => $this->undoablePayments($organizationId, $branchIds),
             'branches' => $branchSummaries,
             'data' => $rows,
             'days' => $days,
@@ -559,6 +561,7 @@ class ServiceLaborerPaymentsController extends Controller
             'amount' => ['required', 'numeric', 'min:0.01', 'max:9999999999999.99'],
             'expense_group_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'payment_method_id' => ['required', 'integer', 'min:1'],
+            'confirm_paid' => ['sometimes', 'boolean'],
             'waive_loan_deduction' => ['sometimes', 'boolean'],
             'loan_deduction_amount' => ['nullable', 'numeric', 'min:0', 'max:9999999999999.99'],
         ]);
@@ -566,6 +569,7 @@ class ServiceLaborerPaymentsController extends Controller
         $organizationId = (int) $this->access->organizationId($request->user(), $request);
         $branchId = $this->resolveBranchId($request, $data['branch_id'] ?? null);
         $user = $request->user();
+        $confirmPaid = (bool) ($data['confirm_paid'] ?? false);
         $laborer = $this->laborerForBranch($organizationId, $laborerId, $branchId);
         $amount = round((float) $data['amount'], 2);
         $loanDeduction = app(\App\Services\Sales\CasualLoanService::class)->deductionForPayout(
@@ -613,7 +617,8 @@ class ServiceLaborerPaymentsController extends Controller
             422,
             'Select an active expense category for this organization.',
         );
-        $requiresApproval = $netAmount >= 0.01
+        $requiresApproval = ! $confirmPaid
+            && $netAmount >= 0.01
             && ! $approval->canApprove($user)
             && ! (bool) $user->is_admin
             && ! (bool) $user->is_super_admin
@@ -635,6 +640,7 @@ class ServiceLaborerPaymentsController extends Controller
             $netAmount,
             $paymentMethodName,
             $requiresApproval,
+            $confirmPaid,
             $user,
         ): ServiceLaborerPayout {
             ServiceLaborer::query()
@@ -668,8 +674,11 @@ class ServiceLaborerPaymentsController extends Controller
             );
             $netAmount = round($amount - $loanDeduction, 2);
             $expenseData['expense_amount'] = $netAmount;
-            $requiresApproval = $netAmount >= 0.01
+            $requiresApproval = ! $confirmPaid
+                && $netAmount >= 0.01
                 && ! $approval->canApprove($user)
+                && ! (bool) $user->is_admin
+                && ! (bool) $user->is_super_admin
                 && ! $approval->autoApprovalEnabledForClient($request, $user);
 
             $actionRequestId = null;
@@ -752,6 +761,7 @@ class ServiceLaborerPaymentsController extends Controller
             'paid_on' => ['required', 'date_format:Y-m-d'],
             'expense_group_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'payment_method_mode' => ['sometimes', 'in:shared,per_branch'],
+            'confirm_paid' => ['sometimes', 'boolean'],
             'payment_method_id' => ['nullable', 'integer', 'min:1'],
             'branch_payment_methods' => ['nullable', 'array', 'min:1'],
             'branch_payment_methods.*.branch_id' => ['required', 'integer', 'min:1', 'distinct'],
@@ -774,6 +784,7 @@ class ServiceLaborerPaymentsController extends Controller
             ? ($data['payment_method_mode'] ?? 'per_branch')
             : 'branch';
         $user = $request->user();
+        $confirmPaid = (bool) ($data['confirm_paid'] ?? false);
         $expenseGroupId = (int) app(\App\Services\Accounting\CasualPaymentExpenseCategoryService::class)
             ->ensure($organizationId)
             ->id;
@@ -890,7 +901,8 @@ class ServiceLaborerPaymentsController extends Controller
             422,
             'Select an active expense category for this organization.',
         );
-        $requiresApproval = ! $approval->canApprove($user)
+        $requiresApproval = ! $confirmPaid
+            && ! $approval->canApprove($user)
             && ! (bool) $user->is_admin
             && ! (bool) $user->is_super_admin
             && ! $approval->autoApprovalEnabledForClient($request, $user);
@@ -1127,6 +1139,271 @@ class ServiceLaborerPaymentsController extends Controller
             ],
             'data' => $payouts->values(),
         ], $pending ? 202 : 201);
+    }
+
+    public function undoPayout(Request $request, int $payoutId)
+    {
+        $this->ensureEnabled($request);
+        $user = $request->user();
+        $organizationId = (int) $this->access->organizationId($user, $request);
+
+        $payout = DB::transaction(function () use ($request, $user, $organizationId, $payoutId): ServiceLaborerPayout {
+            $payout = ServiceLaborerPayout::query()
+                ->where('organization_id', $organizationId)
+                ->whereKey($payoutId)
+                ->lockForUpdate()
+                ->firstOrFail();
+            $this->resolveBranchId($request, (int) $payout->branch_id);
+            if ($payout->weekly_payout_group_id !== null) {
+                throw ValidationException::withMessages([
+                    'payout' => ['Undo this payment from its weekly payout group.'],
+                ]);
+            }
+            $this->assertPayoutCanBeUndone($payout, $user);
+
+            $this->reversePayoutExpense(
+                $user,
+                $organizationId,
+                (int) $payout->branch_id,
+                $payout->expense_id === null ? null : (int) $payout->expense_id,
+            );
+            app(\App\Services\Sales\CasualLoanService::class)
+                ->reversePayoutDeduction((int) $payout->id);
+            $payout->forceFill([
+                'status' => 'reversed',
+                'reversed_at' => now(),
+                'reversed_by' => (int) $user->id,
+            ])->save();
+
+            return $payout->fresh();
+        });
+
+        return response()->json([
+            'message' => 'Payout undone. The casual wages are available to pay again.',
+            'data' => $payout,
+        ]);
+    }
+
+    public function undoWeeklyPayoutGroup(Request $request, int $groupId)
+    {
+        $this->ensureEnabled($request);
+        $user = $request->user();
+        $organizationId = (int) $this->access->organizationId($user, $request);
+
+        $result = DB::transaction(function () use ($request, $user, $organizationId, $groupId): array {
+            $group = ServiceLaborerWeeklyPayoutGroup::query()
+                ->where('organization_id', $organizationId)
+                ->whereKey($groupId)
+                ->lockForUpdate()
+                ->firstOrFail();
+            $this->resolveBranchId($request, (int) $group->branch_id);
+            $this->assertPayoutCanBeUndone($group, $user);
+
+            $payouts = ServiceLaborerPayout::query()
+                ->where('organization_id', $organizationId)
+                ->where('branch_id', $group->branch_id)
+                ->where('weekly_payout_group_id', $group->id)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+            if ($payouts->isEmpty() || $payouts->contains(fn (ServiceLaborerPayout $payout): bool => $payout->status !== 'paid')) {
+                throw ValidationException::withMessages([
+                    'payout' => ['Only a fully paid weekly payout can be undone.'],
+                ]);
+            }
+
+            ServiceLaborer::query()
+                ->where('organization_id', $organizationId)
+                ->whereIn('id', $payouts->pluck('service_laborer_id')->unique())
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get(['id']);
+            $this->reversePayoutExpense(
+                $user,
+                $organizationId,
+                (int) $group->branch_id,
+                $group->expense_id === null ? null : (int) $group->expense_id,
+            );
+
+            $loanService = app(\App\Services\Sales\CasualLoanService::class);
+            foreach ($payouts as $payout) {
+                $loanService->reversePayoutDeduction((int) $payout->id);
+                $payout->forceFill([
+                    'status' => 'reversed',
+                    'reversed_at' => now(),
+                    'reversed_by' => (int) $user->id,
+                ])->save();
+            }
+            $group->forceFill([
+                'status' => 'reversed',
+                'reversed_at' => now(),
+                'reversed_by' => (int) $user->id,
+            ])->save();
+
+            return [
+                'group' => $group->fresh(),
+                'payouts' => $payouts->map(fn (ServiceLaborerPayout $payout): ServiceLaborerPayout => $payout->fresh())->values(),
+            ];
+        });
+
+        return response()->json([
+            'message' => 'Weekly payout undone. The casual wages are available to pay again.',
+            'data' => $result,
+        ]);
+    }
+
+    private function assertPayoutCanBeUndone(
+        ServiceLaborerPayout|ServiceLaborerWeeklyPayoutGroup $payout,
+        \App\Models\User $user,
+    ): void {
+        if ($payout->status !== 'paid') {
+            throw ValidationException::withMessages([
+                'payout' => ['Only a paid payout can be undone.'],
+            ]);
+        }
+
+        $createdAt = $payout->created_at;
+        if ($createdAt === null || now()->greaterThan(Carbon::parse($createdAt)->addHours(2))) {
+            throw ValidationException::withMessages([
+                'payout' => ['A payout can only be undone within 2 hours of being paid.'],
+            ]);
+        }
+
+        $isPrivileged = (bool) $user->is_admin
+            || (bool) $user->is_super_admin
+            || app(ExpenseApprovalService::class)->canApprove($user);
+        if ((int) $payout->recorded_by !== (int) $user->id && ! $isPrivileged) {
+            abort(403, 'Only the user who recorded this payout or an administrator can undo it.');
+        }
+    }
+
+    private function reversePayoutExpense(
+        \App\Models\User $user,
+        int $organizationId,
+        int $branchId,
+        ?int $expenseId,
+    ): void {
+        if ($expenseId === null) {
+            return;
+        }
+
+        $expense = Expense::withTrashed()
+            ->where('organization_id', $organizationId)
+            ->where('branch_id', $branchId)
+            ->whereKey($expenseId)
+            ->lockForUpdate()
+            ->firstOrFail();
+        if ($expense->trashed()) {
+            throw ValidationException::withMessages([
+                'expense' => ['The payout expense has already been deleted.'],
+            ]);
+        }
+
+        app(ReferenceJournalReversalService::class)->reverseIfEnabled(
+            'expense',
+            (int) $expense->id,
+            $user,
+            $this->erp->gateForUser($user),
+        );
+        $expense->deleted_by = (int) $user->id;
+        $expense->save();
+        $expense->delete();
+    }
+
+    /**
+     * @param  list<int>  $branchIds
+     * @return list<array<string, mixed>>
+     */
+    private function undoablePayments(int $organizationId, array $branchIds): array
+    {
+        $now = now();
+        $cutoff = $now->copy()->subHours(2);
+        $weeklyGroups = DB::table('service_laborer_weekly_payout_groups as groups')
+            ->join('branches', function ($join) use ($organizationId): void {
+                $join->on('branches.id', '=', 'groups.branch_id')
+                    ->where('branches.organization_id', '=', $organizationId);
+            })
+            ->where('groups.organization_id', $organizationId)
+            ->whereIn('groups.branch_id', $branchIds)
+            ->where('groups.status', 'paid')
+            ->whereBetween('groups.created_at', [$cutoff, $now])
+            ->orderByDesc('groups.created_at')
+            ->limit(50)
+            ->get([
+                'groups.id',
+                'groups.branch_id',
+                'branches.branch_name',
+                'groups.amount',
+                'groups.created_at',
+            ])
+            ->map(fn ($row): array => $this->undoablePaymentRow(
+                'weekly',
+                $row,
+                (float) $row->amount,
+            ));
+
+        $loanDeductionColumn = \Illuminate\Support\Facades\Schema::hasColumn(
+            'service_laborer_payouts',
+            'loan_deduction',
+        ) ? 'payouts.loan_deduction' : DB::raw('0 as loan_deduction');
+        $individualPayouts = DB::table('service_laborer_payouts as payouts')
+            ->join('branches', function ($join) use ($organizationId): void {
+                $join->on('branches.id', '=', 'payouts.branch_id')
+                    ->where('branches.organization_id', '=', $organizationId);
+            })
+            ->join('service_laborers as laborers', function ($join) use ($organizationId): void {
+                $join->on('laborers.id', '=', 'payouts.service_laborer_id')
+                    ->where('laborers.organization_id', '=', $organizationId);
+            })
+            ->where('payouts.organization_id', $organizationId)
+            ->whereIn('payouts.branch_id', $branchIds)
+            ->whereNull('payouts.weekly_payout_group_id')
+            ->where('payouts.status', 'paid')
+            ->whereBetween('payouts.created_at', [$cutoff, $now])
+            ->orderByDesc('payouts.created_at')
+            ->limit(50)
+            ->get([
+                'payouts.id',
+                'payouts.branch_id',
+                'branches.branch_name',
+                'laborers.full_name',
+                'payouts.amount',
+                $loanDeductionColumn,
+                'payouts.created_at',
+            ])
+            ->map(fn ($row): array => $this->undoablePaymentRow(
+                'individual',
+                $row,
+                max(0, (float) $row->amount - (float) $row->loan_deduction),
+                ['laborer_name' => (string) $row->full_name],
+            ));
+
+        return $weeklyGroups
+            ->concat($individualPayouts)
+            ->sortByDesc('created_at')
+            ->take(50)
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @param  array<string, mixed>  $extra
+     * @return array<string, mixed>
+     */
+    private function undoablePaymentRow(string $kind, object $row, float $amount, array $extra = []): array
+    {
+        $createdAt = Carbon::parse($row->created_at);
+
+        return [
+            'kind' => $kind,
+            'id' => (int) $row->id,
+            'branch_id' => (int) $row->branch_id,
+            'branch_name' => (string) $row->branch_name,
+            'amount' => round($amount, 2),
+            'created_at' => $createdAt->toIso8601String(),
+            'undo_expires_at' => $createdAt->copy()->addHours(2)->toIso8601String(),
+            ...$extra,
+        ];
     }
 
     private function ensureEnabled(Request $request): void

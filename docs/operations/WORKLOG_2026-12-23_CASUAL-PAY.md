@@ -14,7 +14,8 @@ Casual wage handling across this backend, `centrix-erp-frontend-web`, and
 - Each service can store casual pay per level. Selling a service can assign
   more than one casual. Same-level casuals share that level’s rate; mixed
   levels use each level’s rate. The poster can override amounts when they
-  still add up to the computed total. Quantity multiplies the rates.
+  still add up to the computed total. Each service sale is one job; product
+  and material quantities are separate from service labour pay.
 - Completed checkout creates casual earnings when amounts exist. Cancelling a
   sale reverses unpaid sale earnings and blocks if those earnings were already
   paid out.
@@ -99,7 +100,7 @@ Implemented a generic Service payments module across this API,
   Migration `2026_12_31_000001_create_service_payment_rules.php` is additive
   and already applied on local `centrix_erp`.
 - Calc types: `flat`, `price_band`, `per_unit`. Blank `level_id` is shared
-  job pay, split equally and multiplied by quantity. Per-level rows use the
+  job pay, split equally among assigned casuals. Per-level rows use the
   existing same-level split. Price bands are inclusive; a blank max is
   open-ended; overlapping bands are rejected.
 - Existing `product_service_casual_rates` remain the fallback when a service
@@ -122,8 +123,8 @@ Implemented a generic Service payments module across this API,
   wrap labour `pay_now` paid 10,000; a second registered service appeared
   on the list. Per-unit quote for Pro 100 + Intern 50 at quantity 2 totalled
   300.
-- `ServicePaymentRuleTest` passed 33 assertions. The wrap assertion now
-  expects 10,500 because the same Pro also earned 200 on the tint sale.
+- `ServicePaymentRuleTest` passed 33 assertions. The wrap assertion expects
+  10,500 because the same Pro also earned 200 on the tint sale.
 - `CasualLevelsAndPayoutPeriodTest` passed 22 assertions.
 - Web ESLint on the Service payments screen passed. Mobile
   `test/industry_profiles_test.dart` passed. `dart analyze` on the new
@@ -169,3 +170,58 @@ existing dropdown deprecation infos. Mobile industry profile tests passed.
 
 Deploy still needs the API commit/push, the additive migration, and a new
 mobile build. Nothing was committed or pushed in this pass.
+
+## Follow-up — immediate casual payout and undo window (2026-12-24)
+
+The mobile app now sends `confirm_paid` after the user confirms a payout.
+The API records those payouts as paid immediately and creates the linked
+expense without an expense-approval queue. Callers that omit the optional
+field keep the prior approval behavior.
+
+- Added two-hour, server-enforced undo for single and weekly payouts. Undo
+  reverses the linked expense journal, soft-deletes the expense, restores
+  casual loan deductions, marks the payout/group reversed, and makes wages
+  available again.
+- The payment summary now includes recent undoable payments scoped to the
+  user's organization and accessible branches. The mobile app shows an Undo
+  action and warns to recover money already handed out first.
+- The undo action is limited to the user who recorded the payout, an admin, or
+  an expense approver; branch access and organization scoping are rechecked.
+- Added additive reversal audit columns/indexes in
+  `2026_12_31_000002_add_reversal_tracking_to_casual_payouts.php`.
+- Existing payouts already pending approval are not auto-converted: the
+  system cannot infer whether money was actually handed out. New mobile
+  confirmations use the direct-paid flow.
+
+### Verification
+
+- Mobile `flutter test test/service_laborer_payments_test.dart` passed (10
+  tests), including request/UI coverage for direct-paid payouts and undo.
+- Backend PHP syntax checks passed, and Pint passed for the new migration.
+- The backend feature run completed with 9 passed and 4 failed. Both new
+  direct-paid/undo cases passed. The failures were test-environment or existing
+  fixture issues: missing `permissions` table, duplicate `cache_locks` table,
+  missing S3 bucket configuration while seeding product images, and the
+  existing duplicate `Shared M-Pesa tender` unique-key conflict.
+
+### Deploy
+
+The migration must be applied before deploying the backend code and mobile
+build. No commit, push, or deployment was made. Existing payouts that are
+already pending approval remain pending for explicit resolution; they are not
+automatically treated as paid.
+
+## Follow-up — POS service price and solo casual allocation (2026-12-24)
+
+- The POS collects the final service price before opening the casual picker.
+  The picker now also displays the exact selling price used to quote pay.
+- When a job has configured pay for multiple levels but only one casual is
+  assigned, that casual receives the sum of all configured level amounts for
+  the one service. When multiple casuals are assigned, the existing
+  per-level allocation remains in effect.
+- Service quantity is restricted to one job per sale line; add another
+  service as a separate line.
+- Verification: `flutter test test/pos_category_filter_test.dart` passed.
+  The focused `ServicePaymentRuleTest` passed (52 assertions), including
+  quantity rejection at quote and checkout; PHP syntax and `git diff --check`
+  passed.

@@ -787,6 +787,152 @@ class ServiceLaborerPaymentsTest extends TestCase
         ]);
     }
 
+    public function test_confirmed_weekly_payout_is_paid_immediately_and_can_be_undone(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::query()->findOrFail($admin->organization_id);
+        $this->enableServiceSales($organization);
+        $branchId = (int) $admin->branch_id;
+        $laborer = $this->createLaborer($admin, 'Undo weekly payout', $branchId);
+        $weekStart = '2026-12-14';
+        $paymentMethodId = (int) PaymentMethod::query()
+            ->where('organization_id', $organization->id)
+            ->forBranch($branchId)
+            ->value('id');
+
+        Sanctum::actingAs($admin);
+        $this->postJson("/api/v1/sales/service-laborers/{$laborer->id}/earnings", [
+            'branch_id' => $branchId,
+            'work_date' => $weekStart,
+            'amount' => 500,
+        ])->assertCreated();
+        $loan = app(\App\Services\Sales\CasualLoanService::class)->issue(
+            (int) $organization->id,
+            $branchId,
+            (int) $laborer->id,
+            '2026-12-10',
+            200,
+            $paymentMethodId,
+            'Test loan',
+            (int) $admin->id,
+            100,
+        );
+
+        $requester = $this->createExpenseRequester($admin, canPayCasuals: true);
+        Sanctum::actingAs($requester);
+        $response = $this->postJson('/api/v1/sales/service-laborer-payments/payouts', [
+            'branch_id' => $branchId,
+            'week_start' => $weekStart,
+            'paid_on' => '2026-12-20',
+            'payment_method_id' => $paymentMethodId,
+            'confirm_paid' => true,
+            'laborer_loan_deductions' => [[
+                'laborer_id' => $laborer->id,
+                'branch_id' => $branchId,
+                'loan_deduction_amount' => 50,
+            ]],
+        ])->assertCreated()
+            ->assertJsonPath('pending_approval', false)
+            ->assertJsonPath('data.0.status', 'paid');
+
+        $payoutId = (int) $response->json('data.0.id');
+        $groupId = (int) $response->json('data.0.weekly_payout_group_id');
+        $expenseId = (int) $response->json('data.0.expense_id');
+        $this->assertGreaterThan(0, $groupId);
+        $this->assertGreaterThan(0, $expenseId);
+        $this->assertDatabaseHas('service_laborer_loan_repayments', [
+            'payout_id' => $payoutId,
+            'amount' => 50,
+        ]);
+        $this->assertSame(150.0, (float) $loan->fresh()->balance);
+        $this->assertDatabaseMissing('action_requests', [
+            'type' => 'expense_action',
+            'requested_by' => $requester->id,
+        ]);
+
+        $summary = $this->getJson(
+            "/api/v1/sales/service-laborer-payments?week_start={$weekStart}&branch_id={$branchId}",
+        )->assertOk();
+        $this->assertSame('weekly', $summary->json('undoable_payments.0.kind'));
+        $this->assertSame($groupId, $summary->json('undoable_payments.0.id'));
+        $this->assertSame(500.0, (float) $summary->json('data.0.paid_total'));
+
+        $this->postJson(
+            "/api/v1/sales/service-laborer-payments/weekly-payout-groups/{$groupId}/undo",
+        )->assertOk();
+
+        $this->assertDatabaseHas('service_laborer_weekly_payout_groups', [
+            'id' => $groupId,
+            'status' => 'reversed',
+            'reversed_by' => $requester->id,
+        ]);
+        $this->assertDatabaseHas('service_laborer_payouts', [
+            'id' => $payoutId,
+            'status' => 'reversed',
+            'reversed_by' => $requester->id,
+        ]);
+        $this->assertSoftDeleted('expenses', ['id' => $expenseId]);
+        $this->assertDatabaseMissing('service_laborer_loan_repayments', [
+            'payout_id' => $payoutId,
+        ]);
+        $this->assertSame(200.0, (float) $loan->fresh()->balance);
+
+        $afterUndo = $this->getJson(
+            "/api/v1/sales/service-laborer-payments?week_start={$weekStart}&branch_id={$branchId}",
+        )->assertOk();
+        $this->assertSame(0.0, (float) $afterUndo->json('data.0.paid_total'));
+        $this->assertSame(500.0, (float) $afterUndo->json('data.0.available_to_pay'));
+        $this->assertSame([], $afterUndo->json('undoable_payments'));
+    }
+
+    public function test_confirmed_individual_payout_undo_expires_after_two_hours(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::query()->findOrFail($admin->organization_id);
+        $this->enableServiceSales($organization);
+        $branchId = (int) $admin->branch_id;
+        $laborer = $this->createLaborer($admin, 'Undo individual payout', $branchId);
+        $weekStart = '2026-12-14';
+        $paymentMethodId = (int) PaymentMethod::query()
+            ->where('organization_id', $organization->id)
+            ->forBranch($branchId)
+            ->value('id');
+
+        Sanctum::actingAs($admin);
+        $this->postJson("/api/v1/sales/service-laborers/{$laborer->id}/earnings", [
+            'branch_id' => $branchId,
+            'work_date' => $weekStart,
+            'amount' => 250,
+        ])->assertCreated();
+
+        $requester = $this->createExpenseRequester($admin, canPayCasuals: true);
+        Sanctum::actingAs($requester);
+        $response = $this->postJson("/api/v1/sales/service-laborers/{$laborer->id}/payouts", [
+            'branch_id' => $branchId,
+            'week_start' => $weekStart,
+            'paid_on' => '2026-12-20',
+            'amount' => 250,
+            'payment_method_id' => $paymentMethodId,
+            'confirm_paid' => true,
+        ])->assertCreated()
+            ->assertJsonPath('pending_approval', false)
+            ->assertJsonPath('data.status', 'paid');
+
+        $payoutId = (int) $response->json('data.id');
+        DB::table('service_laborer_payouts')
+            ->where('id', $payoutId)
+            ->update(['created_at' => now()->subHours(3)]);
+
+        $this->postJson(
+            "/api/v1/sales/service-laborer-payments/payouts/{$payoutId}/undo",
+        )->assertUnprocessable()
+            ->assertJsonValidationErrors('payout');
+        $this->assertDatabaseHas('service_laborer_payouts', [
+            'id' => $payoutId,
+            'status' => 'paid',
+        ]);
+    }
+
     private function createExpenseRequester(
         User $admin,
         bool $canPayCasuals = false,
