@@ -615,6 +615,8 @@ class ServiceLaborerPaymentsController extends Controller
         );
         $requiresApproval = $netAmount >= 0.01
             && ! $approval->canApprove($user)
+            && ! (bool) $user->is_admin
+            && ! (bool) $user->is_super_admin
             && ! $approval->autoApprovalEnabledForClient($request, $user);
 
         $payout = DB::transaction(function () use (
@@ -889,6 +891,8 @@ class ServiceLaborerPaymentsController extends Controller
             'Select an active expense category for this organization.',
         );
         $requiresApproval = ! $approval->canApprove($user)
+            && ! (bool) $user->is_admin
+            && ! (bool) $user->is_super_admin
             && ! $approval->autoApprovalEnabledForClient($request, $user);
 
         $payouts = DB::transaction(function () use (

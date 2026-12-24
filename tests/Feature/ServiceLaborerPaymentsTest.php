@@ -728,6 +728,65 @@ class ServiceLaborerPaymentsTest extends TestCase
         return $laborer;
     }
 
+    public function test_admin_weekly_payout_posts_directly_without_expense_approval_permission(): void
+    {
+        $admin = User::where('username', 'admin')->firstOrFail();
+        $organization = Organization::query()->findOrFail($admin->organization_id);
+        $this->enableServiceSales($organization);
+        $branchId = (int) $admin->branch_id;
+        $laborer = $this->createLaborer($admin, 'Admin direct payout', $branchId);
+        $weekStart = '2026-12-14';
+
+        Sanctum::actingAs($admin);
+        $this->postJson("/api/v1/sales/service-laborers/{$laborer->id}/earnings", [
+            'branch_id' => $branchId,
+            'work_date' => $weekStart,
+            'amount' => 500,
+        ])->assertCreated();
+
+        $requester = $this->createExpenseRequester($admin, canPayCasuals: true);
+        $requester->update(['is_admin' => true]);
+        $this->assertSame(
+            0,
+            DB::table('role_permissions')
+                ->join('permissions', 'permissions.id', '=', 'role_permissions.permission_id')
+                ->where('role_permissions.role_id', $requester->role_id)
+                ->where('permissions.permission_code', 'accounting.manage')
+                ->count(),
+        );
+        Sanctum::actingAs($requester);
+
+        $expenseGroupId = (int) ExpenseGroup::query()
+            ->where('organization_id', $organization->id)
+            ->value('id');
+        $paymentMethodId = (int) PaymentMethod::query()
+            ->where('organization_id', $organization->id)
+            ->forBranch($branchId)
+            ->value('id');
+        $response = $this->postJson('/api/v1/sales/service-laborer-payments/payouts', [
+            'branch_id' => $branchId,
+            'week_start' => $weekStart,
+            'paid_on' => '2026-12-20',
+            'expense_group_id' => $expenseGroupId,
+            'payment_method_id' => $paymentMethodId,
+        ])->assertCreated()
+            ->assertJsonPath('pending_approval', false)
+            ->assertJsonPath('data.0.status', 'paid');
+
+        $expenseId = (int) $response->json('data.0.expense_id');
+        $this->assertGreaterThan(0, $expenseId);
+        $this->assertDatabaseHas('expenses', [
+            'id' => $expenseId,
+            'organization_id' => $organization->id,
+            'branch_id' => $branchId,
+            'expense_amount' => 500,
+        ]);
+        $this->assertDatabaseMissing('action_requests', [
+            'type' => 'expense_action',
+            'requested_by' => $requester->id,
+        ]);
+    }
+
     private function createExpenseRequester(
         User $admin,
         bool $canPayCasuals = false,
