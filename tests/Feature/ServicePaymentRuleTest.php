@@ -197,6 +197,61 @@ class ServicePaymentRuleTest extends TestCase
             ->assertJsonValidationErrors('quantity');
     }
 
+    public function test_organization_wide_casual_can_save_level_and_receive_configured_service_pay(): void
+    {
+        $user = User::where('username', 'admin')->firstOrFail();
+        Sanctum::actingAs($user);
+        $organization = Organization::query()->findOrFail($user->organization_id);
+        $this->enableServiceSales($organization);
+
+        $levels = $this->getJson('/api/v1/sales/service-laborer-levels')
+            ->assertOk()
+            ->json('data');
+        $proId = (int) collect($levels)->firstWhere('name', 'Pro')['id'];
+        $laborer = $this->postJson('/api/v1/sales/service-laborers', [
+            'full_name' => 'Organization-wide Ken',
+            'is_org_wide' => true,
+            'branch_ids' => [],
+        ])->assertCreated()->json('data');
+
+        $this->patchJson('/api/v1/sales/service-laborers/'.$laborer['id'], [
+            'full_name' => 'Organization-wide Ken',
+            'level_id' => $proId,
+            'is_org_wide' => true,
+            'branch_ids' => [],
+        ])->assertOk()
+            ->assertJsonPath('data.is_org_wide', true)
+            ->assertJsonPath('data.level_id', $proId)
+            ->assertJsonPath('data.branch_ids', []);
+
+        $service = $this->postJson('/api/v1/sales/service-payment-rules/services', [
+            'product_name' => 'Organization-wide casual test service',
+            'unit_price' => 1000,
+        ])->assertCreated()->json('data');
+        $this->postJson('/api/v1/sales/service-payment-rules', [
+            'product_code' => $service['product_code'],
+            'calc_type' => 'flat',
+            'lines' => [
+                ['level_id' => $proId, 'amount' => 250],
+            ],
+        ])->assertCreated();
+
+        $quote = $this->postJson('/api/v1/sales/service-payment-rules/quote', [
+            'product_code' => $service['product_code'],
+            'quantity' => 1,
+            'unit_price' => 1000,
+            'branch_id' => $user->branch_id,
+            'service_casuals' => [
+                ['service_laborer_id' => $laborer['id']],
+            ],
+        ])->assertOk();
+        $this->assertSame(250.0, (float) $quote->json('data.total'));
+        $this->assertSame(
+            250.0,
+            (float) $quote->json('data.casuals.0.amount'),
+        );
+    }
+
     private function checkoutService(User $user, string $serviceCode, array $casuals, float $quantity = 1): void
     {
         $cart = $this->postJson('/api/v1/sales/carts', [

@@ -135,10 +135,6 @@ class ServiceLaborerController extends Controller
             'branch_ids' => ['sometimes', 'array', 'max:100'],
             'branch_ids.*' => ['required', 'integer', 'distinct', 'min:1'],
         ]);
-        $branchIds = array_key_exists('branch_ids', $data)
-            ? $this->resolveBranchIds($request, $data['branch_ids'])
-            : null;
-        unset($data['branch_ids']);
         if (array_key_exists('full_name', $data)) {
             $data['full_name'] = trim($data['full_name']);
             abort_if($data['full_name'] === '', 422, 'Enter the labourer name.');
